@@ -68,6 +68,16 @@ while preparing, executing or finalizing a run. A one-hour run does not require
 requesting more than one hour from AgentBox to cover hooks and cleanup. If the
 worker stops renewing, AgentBox auto-pauses the sandbox when the lease expires;
 after a run, Orpheus deletes a single-run sandbox or pauses a reusable one.
+
+If command/RPC observation fails after execution started, the worker can read
+the known native journal through the independent file API (10 seconds, 32 MiB).
+Only an explicitly completed turn matching the saved context and turn IDs is
+reconciled. A missing/incomplete journal, refusal of access or a mismatched ID
+keeps normal reconnection active. Recovery never resubmits model work or bypasses
+service credentials and finalization hooks. Native command output is marked
+incomplete when only its last chunk is available; existing complete results stay
+intact. The worker logs `Completed turn recovered through file observation` with
+session and run IDs, without message or tool contents.
 The AgentBox plan's maximum uninterrupted sandbox lifetime still applies:
 lease renewal does not extend that limit.
 

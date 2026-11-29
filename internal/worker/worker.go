@@ -516,7 +516,7 @@ func (e *Executor) tick(ctx context.Context) error {
 		}
 	}
 	if err := e.ensureHarness(ctx, &record, run); err != nil {
-		return err
+		return e.recoverObservation(ctx, record, *run, err)
 	}
 	if e.driver == nil {
 		return nil
@@ -527,7 +527,7 @@ func (e *Executor) tick(ctx context.Context) error {
 	}
 	if run.ExecutionStartedAt != nil || run.Number > 1 {
 		if err := e.refresh(ctx, record); err != nil {
-			return err
+			return e.recoverObservation(ctx, record, *run, err)
 		}
 	}
 	record, run, err = e.read(ctx)
