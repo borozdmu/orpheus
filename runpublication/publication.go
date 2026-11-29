@@ -123,8 +123,9 @@ func parsePayload(payload []byte, agent string, now time.Time) (Receipt, error) 
 	}
 	ids := make(map[uuid.UUID]bool, len(p.Messages))
 	for _, m := range p.Messages {
-		if m.ID == uuid.Nil || ids[m.ID] || m.CreatedAt.IsZero() || len(m.Text) > 512<<10 ||
-			!(m.Role == "user" && m.Kind == "" || m.Role == "assistant" && slices.Contains([]string{"answer", "progress"}, m.Kind)) {
+		visible := m.Role == "user" && m.Kind == "" ||
+			m.Role == "assistant" && slices.Contains([]string{"answer", "progress"}, m.Kind)
+		if !visible || m.ID == uuid.Nil || ids[m.ID] || m.CreatedAt.IsZero() || len(m.Text) > 512<<10 {
 			return Receipt{}, ErrUnavailable
 		}
 		ids[m.ID] = true
