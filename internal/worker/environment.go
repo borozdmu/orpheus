@@ -399,6 +399,38 @@ func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) erro
 	e.driver.Committed()
 	return nil
 }
+
+func (e *Executor) recoverObservation(ctx context.Context, record store.SessionRecord, run store.RunRecord, cause error) error {
+	_, failed := errors.AsType[*harness.ExecutionError](cause)
+	if failed || ctx.Err() != nil || errors.Is(cause, errStoreAccess) || errors.Is(cause, harness.ErrRejected) ||
+		errors.Is(cause, harness.ErrNotFound) || e.sandbox == nil || run.ExecutionStartedAt == nil ||
+		run.NativeTurnID == nil || record.ThreadID == nil || record.HistoryPath == nil {
+		return cause
+	}
+	driver := e.NewDriver(e.sandbox)
+	defer func() { _ = driver.Close() }()
+	reader, ok := driver.(harness.TerminalRecoverer)
+	if !ok {
+		return cause
+	}
+	snapshot, err := reader.RecoverTerminal(ctx, *record.ThreadID, *record.HistoryPath, *run.NativeTurnID)
+	if err != nil {
+		return cause
+	}
+	if len(snapshot.Turns) != 1 || snapshot.Turns[0].NativeID != *run.NativeTurnID ||
+		snapshot.Turns[0].Status != session.Completed || snapshot.Path == nil ||
+		*snapshot.Path != *record.HistoryPath || snapshot.Offset < record.HistoryOffset {
+		return cause
+	}
+	if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		return store.Reconcile(ctx, tx, r, snapshot)
+	}); err != nil {
+		return errors.Join(errStoreAccess, err)
+	}
+	e.snapshot = snapshot
+	slog.WarnContext(ctx, "Completed turn recovered through file observation", "session_id", e.ID, "run_id", run.ID)
+	return nil
+}
 func (e *Executor) settleEnvironment(ctx context.Context, record store.SessionRecord) error {
 	outstanding, err := openCreate(ctx, e.Store.Pool, e.ID)
 	if err != nil {

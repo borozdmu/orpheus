@@ -116,6 +116,12 @@ type Driver interface {
 	Close() error
 }
 
+// TerminalRecoverer reads a completed, already known turn through an independent
+// file channel. It must never start/resume a model turn or infer completion.
+type TerminalRecoverer interface {
+	RecoverTerminal(context.Context, string, string, string) (Snapshot, error)
+}
+
 // LaunchPreparer performs idempotent setup before the durable sending boundary.
 // Once Launch is invoked its process-start outcome may be unknown and it must
 // not be blindly retried. Other drivers need not implement preparation.
