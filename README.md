@@ -208,6 +208,8 @@ directory. Use `migrate --dir /path/to/migrations up` or
 
 For the transport-independent corporate assignment, repeated current-audience
 checks and durable token revocation, see [corporate agent access](docs/corporate-agents.md).
+For a long-running report, the connector can bind each stage to one authenticated
+task and reuse its original grant. See [continuing a protected report](docs/service-credentials.md#continuing-a-protected-report).
 
 Private Skillum workers use a role-specific HTTPS Work issuer configured with
 `ORPHEUS_WORK_ISSUER_URL` and `ORPHEUS_WORK_ISSUER_TOKEN`. Provision these

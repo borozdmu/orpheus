@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -85,23 +84,11 @@ func (c Client) CheckSourceRead(ctx context.Context, entry Entry, access session
 		return false, denied
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
-	if err != nil || a.InvocationID != r.Invocation || a.Confirmation.Digest != r.Assignment ||
+	if err != nil || a.InvocationID != r.Invocation || a.Confirmation.Digest != r.Assignment || (a.ReportJob != nil && a.ReportJob.JobID.String() != r.Job) ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID {
 		return false, denied
 	}
-	connector := AudienceConnector{Endpoint: entry.Config.AudienceEndpoint, SecretEnv: entry.Config.AudienceSecretEnv}
-	if len(entry.Config.AudienceConnectors) > 0 {
-		var ok bool
-		connector, ok = entry.Config.AudienceConnectors[a.Delivery.Connector+"/"+a.Delivery.Source]
-		if !ok {
-			return false, denied
-		}
-	}
-	lookup := c.LookupSecret
-	if lookup == nil {
-		lookup = os.Getenv
-	}
-	key := lookup(connector.SecretEnv)
+	key := c.connectorKey(entry.Config, a.Delivery)
 	if len(key) < 32 || a.Verify(key, time.Now()) != nil {
 		return false, denied
 	}
@@ -112,8 +99,7 @@ func (c Client) CheckSourceRead(ctx context.Context, entry Entry, access session
 		return false, denied
 	}
 	check := sourceCheck{"mcp_source_read", r.Source, r.Revision}
-	// The issuer reconfirms this stored assignment through its owning connector,
-	// checks current entitlements, seals the decision and audits the request.
+	// The issuer resolves the stored grant and audits this specific transfer.
 	raw, err := c.request(ctx, entry.Config, map[string]any{
 		"operation": "check_assignment", "service": "kord", "request_id": r.Request,
 		"invocation_id": r.Invocation, "credential_id": entry.Grant.CredentialID,

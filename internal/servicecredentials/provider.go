@@ -222,13 +222,20 @@ func (c Client) Issue(ctx context.Context, cfg Config, service string, access se
 		body["selected_services"] = selected
 	}
 	if cfg.Protocol == agentcontract.Version {
-		a, witness, err := c.confirm(ctx, cfg, access)
+		a, witness, err := c.confirm(ctx, cfg, service, access, true)
 		if err != nil {
 			return Grant{}, err
 		}
 		body["operation"] = "issue_assignment"
 		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": a.Audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": a.Author, "readers": a.Readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
 		body["context_observed_at"] = witness.ObservedAt
+		if a.ReportJob != nil && service == "kord" {
+			if !c.VerifyReportAssignment(cfg, a) {
+				return Grant{}, session.Problem(403, "report_job_unconfirmed", "Report assignment could not be confirmed.")
+			}
+			body["report_job"] = map[string]any{"job_id": a.ReportJob.JobID, "binding_sha256": a.ReportJob.BindingSHA256,
+				"previous_invocation_id": a.ReportJob.PreviousInvocationID}
+		}
 		return c.call(ctx, cfg, body)
 	}
 	// Keep the provider's projection separate from core-only run authority.
@@ -279,7 +286,7 @@ func (s State) Expired(now time.Time) bool {
 	return false
 }
 
-func (c Client) confirm(ctx context.Context, cfg Config, access session.AccessContext) (agentcontract.Assignment, agentcontract.Witness, error) {
+func (c Client) confirm(ctx context.Context, cfg Config, service string, access session.AccessContext, issuing bool) (agentcontract.Assignment, agentcontract.Witness, error) {
 	var a agentcontract.Assignment
 	if cfg.Validate() != nil {
 		return a, agentcontract.Witness{}, session.Problem(503, "service_credentials_unavailable", "Invalid stored provider configuration.")
@@ -311,7 +318,11 @@ func (c Client) confirm(ctx context.Context, cfg Config, access session.AccessCo
 			return a, agentcontract.Witness{}, denied
 		}
 	}
-	witness, err := agentcontract.Confirm(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
+	witnessFn := agentcontract.Confirm
+	if service == "kord" && a.ReportJob != nil && (!issuing || a.ReportJob.PreviousInvocationID != nil) {
+		witnessFn = agentcontract.ConfirmReportStage
+	}
+	witness, err := witnessFn(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
 	if err != nil {
 		return a, witness, denied
 	}
@@ -319,7 +330,7 @@ func (c Client) confirm(ctx context.Context, cfg Config, access session.AccessCo
 }
 func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant) (Grant, error) {
 	if cfg.Protocol == agentcontract.Version {
-		if _, _, err := c.confirm(ctx, cfg, access); err != nil {
+		if _, _, err := c.confirm(ctx, cfg, service, access, false); err != nil {
 			return Grant{}, err
 		}
 	}
@@ -342,7 +353,7 @@ func (c Client) Revoke(ctx context.Context, cfg Config, service string, invocati
 	return nil
 }
 
-func (c Client) Confirm(ctx context.Context, cfg Config, access session.AccessContext) error {
-	_, _, err := c.confirm(ctx, cfg, access)
+func (c Client) Confirm(ctx context.Context, cfg Config, service string, access session.AccessContext) error {
+	_, _, err := c.confirm(ctx, cfg, service, access, false)
 	return err
 }

@@ -89,6 +89,9 @@ func (s *Server) CreateSession(ctx context.Context, r api.CreateSessionRequestOb
 	if err = json.Unmarshal(b, &in); err != nil {
 		return nil, err
 	}
+	if err = s.verifyReportEnvelope(ctx, in.AccessContext, id, value(r.Params.XOrpheusReportRequest, "")); err != nil {
+		return nil, err
+	}
 	in.Messages = inputMessages(r.Body.Messages)
 	a, err := s.Store.Admit(ctx, store.Admission{Create: &in, Key: id})
 	if err != nil {

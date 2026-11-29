@@ -53,6 +53,7 @@ type Assignment struct {
 	Attachments     []Attachment               `json:"attachments"`
 	Delivery        Route                      `json:"delivery"`
 	Confirmation    Confirmation               `json:"confirmation"`
+	ReportJob       *ReportJob                 `json:"report_job,omitzero"`
 }
 
 func plain(s string) bool {
@@ -61,6 +62,9 @@ func plain(s string) bool {
 func (a Assignment) Validate() error {
 	fail := errors.New("invalid corporate assignment")
 	if a.Audience.Validate() != nil || a.Audience.ChannelID != a.Delivery.Chat {
+		return fail
+	}
+	if a.ReportJob != nil && (!a.ReportJob.valid(a.InvocationID) || (a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost")) {
 		return fail
 	}
 	if a.Schema != Version || a.InvocationID == uuid.Nil || !plain(a.Agent) || !plain(a.Author.PrincipalID) || !plain(a.Author.ID) || !plain(a.Author.Namespace) || a.Confirmation.ObservedAt.IsZero() || len(a.Readers) == 0 || len(a.Readers) > 4096 || len(a.Text) > 1<<20 || len(a.Attachments) > 128 {

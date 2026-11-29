@@ -1,0 +1,47 @@
+package httpserver
+
+import (
+	"context"
+	"crypto/sha256"
+
+	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/api"
+	"github.com/orpheus-agents/orpheus/internal/session"
+)
+
+func (s *Server) CloseReportJob(ctx context.Context, request api.CloseReportJobRequestObject) (api.CloseReportJobResponseObject, error) {
+	b := request.Body
+	if b == nil {
+		return nil, session.Problem(422, "invalid_request", "A report closure receipt is required.")
+	}
+	r := agentcontract.ReportJobClose{RequestID: b.RequestID, InvocationID: b.InvocationID, JobID: b.JobID,
+		BindingSHA256: b.BindingSha256, Outcome: string(b.Outcome), Signature: b.Signature, Connector: string(b.Connector), Source: b.Source, PreviousInvocationID: b.PreviousInvocationID}
+	if err := s.Store.CloseReportJob(ctx, r); err != nil {
+		return nil, err
+	}
+	return api.CloseReportJob200JSONResponse{Closed: true, RequestID: r.RequestID, InvocationID: r.InvocationID,
+		JobID: r.JobID, BindingSha256: r.BindingSHA256}, nil
+}
+
+// reportBodyDigestKey carries a digest from the size-limited HTTP boundary.
+type reportBodyDigestKey struct{}
+
+func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, signature string) error {
+	if access == nil || access.Assignment == nil {
+		return nil
+	}
+	a, err := agentcontract.Decode(*access.Assignment)
+	if err != nil {
+		return session.Problem(422, "invalid_assignment", "Invalid corporate assignment.")
+	}
+	if a.ReportJob == nil {
+		return nil
+	}
+	digest, ok := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
+	cfg := s.Store.Profiles.Services["kord"].Provider
+	if !ok || cfg == nil || !s.Store.CredentialClient.VerifyReportEnvelope(*cfg, a, key, digest, signature) {
+		return session.Problem(403, "report_job_unconfirmed", "The connector did not sign this report session.")
+	}
+	return nil
+}
