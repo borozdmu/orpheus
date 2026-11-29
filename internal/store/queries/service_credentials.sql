@@ -45,3 +45,11 @@ AND report_stage_intents.provider_config = EXCLUDED.provider_config;
 
 -- name: GetReportStageIntent :one
 SELECT * FROM report_stage_intents WHERE invocation_id = $1;
+
+-- name: RememberReportCancellation :exec
+-- A cancellation receipt can reach Core before the connector's create request.
+-- The empty assignment digest prevents admission of that cancelled invocation.
+INSERT INTO report_stage_intents
+    (invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config)
+VALUES ($1,$2,$3,$4,'',$5,$6,$7)
+ON CONFLICT DO NOTHING;

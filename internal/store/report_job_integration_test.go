@@ -141,7 +141,7 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	if issues.Load() != 2 || full.Load() != 1 || stage.Load() != 1 {
 		t.Fatalf("unexpected issued stages: %d", issues.Load())
 	}
-	r := agentcontract.ReportJobClose{RequestID: uuid.New(), InvocationID: continued.InvocationID, JobID: j.JobID, BindingSHA256: j.BindingSHA256, Outcome: "delivered"}
+	r := agentcontract.NewReportJobClose(uuid.New(), continued, "delivered")
 	if err = r.Seal(key); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	if _, err = admit(orphan, "Hello"); err == nil {
 		t.Fatal("issuer failure accepted")
 	}
-	r.InvocationID, r.JobID, r.Outcome = orphan.InvocationID, orphanJob.JobID, "delivered"
+	r = agentcontract.NewReportJobClose(uuid.New(), orphan, "delivered")
 	if err = r.Seal(key); err != nil {
 		t.Fatal(err)
 	}
@@ -176,5 +176,49 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	}
 	if closes.Load() != 3 {
 		t.Fatalf("unexpected closures: %d", closes.Load())
+	}
+	// The connector persisted its send, but the POST never reached Core. Closing
+	// a child must retire its admitted predecessor and fence a later replay.
+	earlyChild := continued
+	earlyChild.InvocationID = uuid.New()
+	childReceipt := agentcontract.NewReportJobClose(uuid.New(), earlyChild, "cancelled")
+	if err := childReceipt.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseReportJob(t.Context(), childReceipt); err != nil {
+		t.Fatal("early child", err)
+	}
+	if err := s.CloseReportJob(t.Context(), childReceipt); err != nil {
+		t.Fatal("early child retry", err)
+	}
+	dropIssue.Store(false)
+	before := issues.Load()
+	_, err = admit(earlyChild, "Hello")
+	requireCode(t, err, "report_job_unconfirmed")
+	earlyRoot := first
+	earlyRoot.InvocationID = uuid.New()
+	rootJob := job
+	rootJob.JobID = uuid.New()
+	earlyRoot.ReportJob = &rootJob
+	firstCancel := agentcontract.NewReportJobClose(uuid.New(), earlyRoot, "cancelled")
+	if err := firstCancel.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseReportJob(t.Context(), firstCancel); err != nil {
+		t.Fatal("early root", err)
+	}
+	_, err = admit(earlyRoot, "Hello")
+	requireCode(t, err, "report_job_unconfirmed")
+	earlyRoot.InvocationID = uuid.New()
+	_, err = admit(earlyRoot, "Hello")
+	requireCode(t, err, "report_job_unconfirmed")
+	childReceipt.PreviousInvocationID = new(uuid.New())
+	childReceipt.InvocationID = uuid.New()
+	if err := childReceipt.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, s.CloseReportJob(t.Context(), childReceipt), "report_job_unconfirmed")
+	if issues.Load() != before || closes.Load() != 6 {
+		t.Fatal("cancelled work reached the issuer or unknown parent closed a task")
 	}
 }

@@ -36,21 +36,39 @@ func ReportInputSHA256(text string) string {
 // ReportJobClose attests the original connector's terminal receipt or explicit cancellation.
 // It can close the named job but carries no authority to read, publish, or start another stage.
 type ReportJobClose struct {
-	RequestID     uuid.UUID `json:"request_id"`
-	InvocationID  uuid.UUID `json:"invocation_id"`
-	JobID         uuid.UUID `json:"job_id"`
-	BindingSHA256 string    `json:"binding_sha256"`
-	Outcome       string    `json:"outcome"`
-	Signature     string    `json:"signature"`
+	Connector            string     `json:"connector"`
+	Source               string     `json:"source"`
+	PreviousInvocationID *uuid.UUID `json:"previous_invocation_id"`
+	RequestID            uuid.UUID  `json:"request_id"`
+	InvocationID         uuid.UUID  `json:"invocation_id"`
+	JobID                uuid.UUID  `json:"job_id"`
+	BindingSHA256        string     `json:"binding_sha256"`
+	Outcome              string     `json:"outcome"`
+	Signature            string     `json:"signature"`
+}
+
+// NewReportJobClose binds the receipt to the same native issuer and predecessor as the stage.
+func NewReportJobClose(requestID uuid.UUID, a Assignment, outcome string) ReportJobClose {
+	r := ReportJobClose{RequestID: requestID, InvocationID: a.InvocationID, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Outcome: outcome}
+	if a.ReportJob != nil {
+		r.JobID, r.BindingSHA256, r.PreviousInvocationID = a.ReportJob.JobID, a.ReportJob.BindingSHA256, a.ReportJob.PreviousInvocationID
+	}
+	return r
 }
 
 func (r ReportJobClose) signature(secret string) ([]byte, error) {
 	if len(secret) < 32 || r.RequestID == uuid.Nil || r.InvocationID == uuid.Nil || r.JobID == uuid.Nil ||
+		(r.Connector != "telegram" && r.Connector != "mattermost") || !plain(r.Source) ||
+		(r.PreviousInvocationID != nil && (*r.PreviousInvocationID == uuid.Nil || *r.PreviousInvocationID == r.InvocationID)) ||
 		!reportHash.MatchString(r.BindingSHA256) || (r.Outcome != "delivered" && r.Outcome != "cancelled") {
 		return nil, errors.New("invalid report closure")
 	}
-	message, err := json.Marshal([]string{"orpheus.report-job.close.v1", r.RequestID.String(), r.InvocationID.String(),
-		r.JobID.String(), r.BindingSHA256, r.Outcome})
+	previous := ""
+	if r.PreviousInvocationID != nil {
+		previous = r.PreviousInvocationID.String()
+	}
+	message, err := json.Marshal([]string{"orpheus.report-job.close.v2", r.RequestID.String(), r.InvocationID.String(),
+		r.JobID.String(), r.BindingSHA256, r.Outcome, r.Connector, r.Source, previous})
 	if err != nil {
 		return nil, err
 	}

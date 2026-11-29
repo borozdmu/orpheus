@@ -168,6 +168,38 @@ func (q *Queries) PendingCredentialRevocations(ctx context.Context) ([]PendingCr
 	return items, nil
 }
 
+const rememberReportCancellation = `-- name: RememberReportCancellation :exec
+INSERT INTO report_stage_intents
+    (invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config)
+VALUES ($1,$2,$3,$4,'',$5,$6,$7)
+ON CONFLICT DO NOTHING
+`
+
+type RememberReportCancellationParams struct {
+	InvocationID         uuid.UUID       `json:"invocation_id"`
+	JobID                uuid.UUID       `json:"job_id"`
+	PreviousInvocationID *uuid.UUID      `json:"previous_invocation_id"`
+	BindingSha256        string          `json:"binding_sha256"`
+	Connector            string          `json:"connector"`
+	Source               string          `json:"source"`
+	ProviderConfig       json.RawMessage `json:"provider_config"`
+}
+
+// A cancellation receipt can reach Core before the connector's create request.
+// The empty assignment digest prevents admission of that cancelled invocation.
+func (q *Queries) RememberReportCancellation(ctx context.Context, arg RememberReportCancellationParams) error {
+	_, err := q.db.Exec(ctx, rememberReportCancellation,
+		arg.InvocationID,
+		arg.JobID,
+		arg.PreviousInvocationID,
+		arg.BindingSha256,
+		arg.Connector,
+		arg.Source,
+		arg.ProviderConfig,
+	)
+	return err
+}
+
 const rememberReportStageIntent = `-- name: RememberReportStageIntent :execrows
 INSERT INTO report_stage_intents
     (invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config)

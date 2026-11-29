@@ -52,13 +52,14 @@ func TestReportJobIsPartOfSignedAssignment(t *testing.T) {
 
 func TestReportJobClosureBindsEveryField(t *testing.T) {
 	key := strings.Repeat("r", 32)
-	r := ReportJobClose{RequestID: uuid.New(), InvocationID: uuid.New(), JobID: uuid.New(), BindingSHA256: strings.Repeat("b", 64), Outcome: "delivered"}
+	r := ReportJobClose{Connector: "telegram", Source: "source", RequestID: uuid.New(), InvocationID: uuid.New(), JobID: uuid.New(), BindingSHA256: strings.Repeat("b", 64), Outcome: "delivered"}
 	if err := r.Seal(key); err != nil || !r.Verify(key) {
 		t.Fatal("failed to seal valid receipt", err)
 	}
 	for _, edit := range []func(*ReportJobClose){
 		func(x *ReportJobClose) { x.RequestID = uuid.New() }, func(x *ReportJobClose) { x.InvocationID = uuid.New() },
 		func(x *ReportJobClose) { x.JobID = uuid.New() }, func(x *ReportJobClose) { x.BindingSHA256 = strings.Repeat("c", 64) },
+		func(x *ReportJobClose) { x.Source = "other" }, func(x *ReportJobClose) { x.Connector = "mattermost" }, func(x *ReportJobClose) { x.PreviousInvocationID = new(uuid.New()) },
 		func(x *ReportJobClose) { x.Outcome = "cancelled" }, func(x *ReportJobClose) { x.Signature = "corrupt" },
 	} {
 		x := r

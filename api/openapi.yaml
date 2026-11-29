@@ -1661,13 +1661,16 @@ paths:
                         schema:
                             type: object
                             additionalProperties: false
-                            required: [request_id, invocation_id, job_id, binding_sha256, outcome, signature]
+                            required: [request_id, invocation_id, job_id, binding_sha256, outcome, signature, connector, source, previous_invocation_id]
                             properties:
                                 request_id: {type: string, format: uuid}
                                 invocation_id: {type: string, format: uuid}
                                 job_id: {type: string, format: uuid}
                                 binding_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
                                 outcome: {type: string, enum: [delivered, cancelled]}
+                                connector: {type: string, enum: [telegram, mattermost]}
+                                source: {type: string, minLength: 1, maxLength: 256}
+                                previous_invocation_id: {type: [string, 'null'], format: uuid}
                                 signature: {type: string, pattern: '^[a-f0-9]{64}$'}
             responses:
                 '200':

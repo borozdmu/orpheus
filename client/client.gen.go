@@ -841,6 +841,24 @@ func (e TruncatedResultType) Valid() bool {
 	}
 }
 
+// Defines values for CloseReportJobJSONBodyConnector.
+const (
+	Mattermost CloseReportJobJSONBodyConnector = "mattermost"
+	Telegram   CloseReportJobJSONBodyConnector = "telegram"
+)
+
+// Valid indicates whether the value is a known member of the CloseReportJobJSONBodyConnector enum.
+func (e CloseReportJobJSONBodyConnector) Valid() bool {
+	switch e {
+	case Mattermost:
+		return true
+	case Telegram:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CloseReportJobJSONBodyOutcome.
 const (
 	CloseReportJobJSONBodyOutcomeCancelled CloseReportJobJSONBodyOutcome = "cancelled"
@@ -1819,13 +1837,19 @@ type ConfirmAgentAccessJSONBody struct {
 
 // CloseReportJobJSONBody defines parameters for CloseReportJob.
 type CloseReportJobJSONBody struct {
-	BindingSha256 string                        `json:"binding_sha256"`
-	InvocationID  openapi_types.UUID            `json:"invocation_id"`
-	JobID         openapi_types.UUID            `json:"job_id"`
-	Outcome       CloseReportJobJSONBodyOutcome `json:"outcome"`
-	RequestID     openapi_types.UUID            `json:"request_id"`
-	Signature     string                        `json:"signature"`
+	BindingSha256        string                          `json:"binding_sha256"`
+	Connector            CloseReportJobJSONBodyConnector `json:"connector"`
+	InvocationID         openapi_types.UUID              `json:"invocation_id"`
+	JobID                openapi_types.UUID              `json:"job_id"`
+	Outcome              CloseReportJobJSONBodyOutcome   `json:"outcome"`
+	PreviousInvocationID *openapi_types.UUID             `json:"previous_invocation_id"`
+	RequestID            openapi_types.UUID              `json:"request_id"`
+	Signature            string                          `json:"signature"`
+	Source               string                          `json:"source"`
 }
+
+// CloseReportJobJSONBodyConnector defines parameters for CloseReportJob.
+type CloseReportJobJSONBodyConnector string
 
 // CloseReportJobJSONBodyOutcome defines parameters for CloseReportJob.
 type CloseReportJobJSONBodyOutcome string

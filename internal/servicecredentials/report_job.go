@@ -39,16 +39,21 @@ func (c Client) connectorKey(cfg Config, route agentcontract.Route) string {
 	return lookup(env)
 }
 
-func (c Client) CloseReportJob(ctx context.Context, cfg Config, route agentcontract.Route, previous *uuid.UUID, receipt agentcontract.ReportJobClose) error {
-	if cfg.Protocol != agentcontract.Version || !receipt.Verify(c.connectorKey(cfg, route)) {
+func (c Client) VerifyReportClosure(cfg Config, receipt agentcontract.ReportJobClose) bool {
+	route := agentcontract.Route{Connector: receipt.Connector, Source: receipt.Source}
+	return cfg.Protocol == agentcontract.Version && receipt.Verify(c.connectorKey(cfg, route))
+}
+
+func (c Client) CloseReportJob(ctx context.Context, cfg Config, receipt agentcontract.ReportJobClose) error {
+	if !c.VerifyReportClosure(cfg, receipt) {
 		return session.Problem(403, "report_job_unconfirmed", "Report closure could not be confirmed.")
 	}
 	// A terminal receipt closes authority even after the stage token has expired.
 	// Neither an expired token nor the callback creates any new source authority.
 	body := map[string]any{"operation": "close_report_job", "service": "kord", "request_id": receipt.RequestID,
 		"invocation_id": receipt.InvocationID, "job_id": receipt.JobID, "binding_sha256": receipt.BindingSHA256}
-	if previous != nil && receipt.Outcome == "cancelled" {
-		body["previous_invocation_id"] = *previous
+	if receipt.PreviousInvocationID != nil && receipt.Outcome == "cancelled" {
+		body["previous_invocation_id"] = *receipt.PreviousInvocationID
 	}
 	raw, err := c.request(ctx, cfg, body)
 	if err != nil {

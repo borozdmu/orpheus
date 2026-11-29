@@ -16,7 +16,7 @@ func (s *Server) CloseReportJob(ctx context.Context, request api.CloseReportJobR
 		return nil, session.Problem(422, "invalid_request", "A report closure receipt is required.")
 	}
 	r := agentcontract.ReportJobClose{RequestID: b.RequestID, InvocationID: b.InvocationID, JobID: b.JobID,
-		BindingSHA256: b.BindingSha256, Outcome: string(b.Outcome), Signature: b.Signature}
+		BindingSHA256: b.BindingSha256, Outcome: string(b.Outcome), Signature: b.Signature, Connector: string(b.Connector), Source: b.Source, PreviousInvocationID: b.PreviousInvocationID}
 	if err := s.Store.CloseReportJob(ctx, r); err != nil {
 		return nil, err
 	}

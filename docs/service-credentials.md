@@ -241,7 +241,11 @@ After a confirmed final delivery or explicit cancellation, the connector calls
 `POST /api/v1/agent-access/report-job/close` with an `agentcontract.ReportJobClose`
 signed by its audience key. Core verifies the receipt against the stored job
 and asks the issuer to close it. The connector retries until it receives a
-matching acknowledgement. An intermediate checkpoint leaves the job open.
+matching acknowledgement. The signed receipt contains the connector, source
+and previous invocation from the stage. If cancellation arrives before its
+session request, Core records the cancellation under that owner and asks the
+issuer to retire the current stage or its named predecessor. A late request
+cannot start the cancelled invocation. An intermediate checkpoint leaves the job open.
 For uncertain delivery the connector first reconciles its delivery journal.
 
 ### Checking a saved report before transfer

@@ -10,5 +10,7 @@ CREATE TABLE report_stage_intents (
     provider_config jsonb NOT NULL
 );
 
+CREATE UNIQUE INDEX report_job_one_root ON report_stage_intents (job_id) WHERE previous_invocation_id IS NULL;
+
 -- +goose Down
 DROP TABLE report_stage_intents;
