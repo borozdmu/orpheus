@@ -37,6 +37,9 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 		}
 		switch string(in["operation"]) {
 		case `"issue_assignment"`:
+			if string(in["selected_services"]) != `["kord"]` {
+				t.Error("report issue lost the configured run service selection")
+			}
 			var descriptor map[string]json.RawMessage
 			if err := json.Unmarshal(in["report_job"], &descriptor); err != nil || len(descriptor) != 3 || descriptor["job_id"] == nil || descriptor["previous_invocation_id"] == nil || descriptor["binding_sha256"] == nil {
 				t.Error("invalid report authority descriptor", err)
@@ -65,6 +68,7 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	defer server.Close()
 	s.CredentialClient.HTTP = server.Client()
 	cfg := s.Profiles.Services["kord"].Provider
+	cfg.ProjectServices = []string{"kord"}
 	cfg.Protocol, cfg.Endpoint, cfg.ContextFields = agentcontract.Version, server.URL+"/issuer", nil
 	cfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"mattermost/test": {Endpoint: server.URL + "/owner", SecretEnv: "REPORT_OWNER"}}
 	p := agentcontract.Principal{Namespace: "mm", ID: "owner", PrincipalID: "42"}

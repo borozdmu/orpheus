@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,5 +82,19 @@ func TestReportSessionRequiresCompleteConnectorEnvelope(t *testing.T) {
 		other.Header.Set(agentcontract.ReportRequestHeader, original.Header.Get(agentcontract.ReportRequestHeader))
 		send(other, 403)
 	}
+	// A trusted input filter can transform the signed text after wire verification.
+	var filtered atomic.Int32
+	masker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		filtered.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"masked_texts": []string{"filtered input", "filtered instructions"}})
+	}))
+	defer masker.Close()
+	profile := s.Profiles.Profiles["default"]
+	profile.MaskInput = true
+	s.Profiles.Profiles["default"] = profile
+	s.Profiles.InputMasker = config.InputMasker{URL: masker.URL, TimeoutSeconds: 5}
 	send(original, 202)
+	if filtered.Load() != 1 {
+		t.Fatal("report missed the trusted input filter")
+	}
 }
