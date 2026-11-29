@@ -37,3 +37,6 @@ service. An identical retry returns the same digest. Each job and target
 scope has one immutable release. Withdraw it by removing that release from
 the source store. Replacements need their own content-specific registration.
 Readers verify the signature, current key and expiry on every page.
+
+For lasting withdrawal, revoke the recipient's Kord grant before removing
+the release. A custodian can otherwise reinstall a still-valid signed export.
