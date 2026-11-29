@@ -379,7 +379,7 @@ components:
                     type: string
                     format: date-time
                 assignment:
-                    description: Signed transport-independent corporate assignment, checked through the server-configured connector.
+                    description: Signed transport-independent corporate assignment, checked through the server-configured connector. A connector-owned report may bind its next stage to the original job, destination and predecessor invocation.
                     type: object
                     additionalProperties: true
                     x-go-type: json.RawMessage
@@ -1647,6 +1647,48 @@ paths:
                     content:
                         application/json:
                             schema: {$ref: '#/components/schemas/ErrorResponse'}
+    /api/v1/agent-access/report-job/close:
+        post:
+            operationId: closeReportJob
+            summary: Close a connector-owned report after confirmed delivery or cancellation
+            tags: [sessions]
+            security:
+                - HTTPBearer: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [request_id, invocation_id, job_id, binding_sha256, outcome, signature]
+                            properties:
+                                request_id: {type: string, format: uuid}
+                                invocation_id: {type: string, format: uuid}
+                                job_id: {type: string, format: uuid}
+                                binding_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                                outcome: {type: string, enum: [delivered, cancelled]}
+                                signature: {type: string, pattern: '^[a-f0-9]{64}$'}
+            responses:
+                '200':
+                    description: The issuer closed the bound report job
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                additionalProperties: false
+                                required: [request_id, invocation_id, job_id, binding_sha256, closed]
+                                properties:
+                                    request_id: {type: string, format: uuid}
+                                    invocation_id: {type: string, format: uuid}
+                                    job_id: {type: string, format: uuid}
+                                    binding_sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                                    closed: {type: boolean}
+                default:
+                    description: The connector or bound report closure could not be confirmed
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
     /api/v1/profiles:
         get:
             operationId: get_profiles
@@ -2158,6 +2200,13 @@ paths:
                         - type: string
                         - type: "null"
                     title: Idempotency-Key
+                - in: header
+                  name: X-Orpheus-Report-Request
+                  description: Connector signature of a registered report's complete create request.
+                  required: false
+                  schema:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
             requestBody:
                 content:
                     application/json:

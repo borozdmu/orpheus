@@ -14,6 +14,26 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
+const getReportStageIntent = `-- name: GetReportStageIntent :one
+SELECT invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config FROM report_stage_intents WHERE invocation_id = $1
+`
+
+func (q *Queries) GetReportStageIntent(ctx context.Context, invocationID uuid.UUID) (ReportStageIntent, error) {
+	row := q.db.QueryRow(ctx, getReportStageIntent, invocationID)
+	var i ReportStageIntent
+	err := row.Scan(
+		&i.InvocationID,
+		&i.JobID,
+		&i.PreviousInvocationID,
+		&i.BindingSha256,
+		&i.AssignmentDigest,
+		&i.Connector,
+		&i.Source,
+		&i.ProviderConfig,
+	)
+	return i, err
+}
+
 const getServiceCredentials = `-- name: GetServiceCredentials :one
 SELECT run_id, invocation_id, access_context, scopes, ciphertext, revoked_at FROM run_service_credentials WHERE run_id = $1
 `
@@ -146,6 +166,69 @@ func (q *Queries) PendingCredentialRevocations(ctx context.Context) ([]PendingCr
 		return nil, err
 	}
 	return items, nil
+}
+
+const rememberReportStageIntent = `-- name: RememberReportStageIntent :execrows
+INSERT INTO report_stage_intents
+    (invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+ON CONFLICT (invocation_id) DO UPDATE SET assignment_digest = EXCLUDED.assignment_digest
+WHERE report_stage_intents.assignment_digest = EXCLUDED.assignment_digest
+AND report_stage_intents.provider_config = EXCLUDED.provider_config
+`
+
+type RememberReportStageIntentParams struct {
+	InvocationID         uuid.UUID       `json:"invocation_id"`
+	JobID                uuid.UUID       `json:"job_id"`
+	PreviousInvocationID *uuid.UUID      `json:"previous_invocation_id"`
+	BindingSha256        string          `json:"binding_sha256"`
+	AssignmentDigest     string          `json:"assignment_digest"`
+	Connector            string          `json:"connector"`
+	Source               string          `json:"source"`
+	ProviderConfig       json.RawMessage `json:"provider_config"`
+}
+
+func (q *Queries) RememberReportStageIntent(ctx context.Context, arg RememberReportStageIntentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rememberReportStageIntent,
+		arg.InvocationID,
+		arg.JobID,
+		arg.PreviousInvocationID,
+		arg.BindingSha256,
+		arg.AssignmentDigest,
+		arg.Connector,
+		arg.Source,
+		arg.ProviderConfig,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reportInvocationRun = `-- name: ReportInvocationRun :one
+SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
+WHERE c.invocation_id=$1
+`
+
+type ReportInvocationRunRow struct {
+	SessionID         uuid.UUID      `json:"session_id"`
+	ID                uuid.UUID      `json:"id"`
+	Status            session.Status `json:"status"`
+	CancelRequestedAt *time.Time     `json:"cancel_requested_at"`
+}
+
+// Report receipts can outlive the short token of a completed stage.
+func (q *Queries) ReportInvocationRun(ctx context.Context, invocationID uuid.UUID) (ReportInvocationRunRow, error) {
+	row := q.db.QueryRow(ctx, reportInvocationRun, invocationID)
+	var i ReportInvocationRunRow
+	err := row.Scan(
+		&i.SessionID,
+		&i.ID,
+		&i.Status,
+		&i.CancelRequestedAt,
+	)
+	return i, err
 }
 
 const updateServiceCredentials = `-- name: UpdateServiceCredentials :exec

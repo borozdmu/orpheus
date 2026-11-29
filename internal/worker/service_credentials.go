@@ -43,7 +43,7 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	changed := false
 	for code, entry := range state.Entries {
 		if entry.Config.Protocol != "" && !time.Now().Before(e.credentialsRetryAt["audience:"+code]) {
-			if err := e.Store.CredentialClient.Confirm(ctx, entry.Config, state.Context); err != nil {
+			if err := e.Store.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {
 				return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "audience", err))
 			}
 			e.credentialsRetryAt["audience:"+code] = time.Now().Add(15 * time.Second)

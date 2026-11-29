@@ -841,6 +841,24 @@ func (e TruncatedResultType) Valid() bool {
 	}
 }
 
+// Defines values for CloseReportJobJSONBodyOutcome.
+const (
+	CloseReportJobJSONBodyOutcomeCancelled CloseReportJobJSONBodyOutcome = "cancelled"
+	CloseReportJobJSONBodyOutcomeDelivered CloseReportJobJSONBodyOutcome = "delivered"
+)
+
+// Valid indicates whether the value is a known member of the CloseReportJobJSONBodyOutcome enum.
+func (e CloseReportJobJSONBodyOutcome) Valid() bool {
+	switch e {
+	case CloseReportJobJSONBodyOutcomeCancelled:
+		return true
+	case CloseReportJobJSONBodyOutcomeDelivered:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CheckAssignmentSourceReadJSONBodyPurpose.
 const (
 	Publish CheckAssignmentSourceReadJSONBodyPurpose = "publish"
@@ -1007,7 +1025,7 @@ type AccessContext struct {
 	// AllowedInputSubjects Frozen explicit allowlist for SendMessage during this run. Absent or empty denies interactive inputs. The initiating subject need not be listed. Never forwarded to credentials providers.
 	AllowedInputSubjects *[]AccessSubject `json:"allowed_input_subjects,omitempty"`
 
-	// Assignment Signed transport-independent corporate assignment, checked through the server-configured connector.
+	// Assignment Signed transport-independent corporate assignment, checked through the server-configured connector. A connector-owned report may bind its next stage to the original job, destination and predecessor invocation.
 	Assignment        *json.RawMessage   `json:"assignment,omitempty"`
 	ContextObservedAt time.Time          `json:"context_observed_at"`
 	InvocationID      openapi_types.UUID `json:"invocation_id"`
@@ -1799,6 +1817,19 @@ type ConfirmAgentAccessJSONBody struct {
 	InvocationID openapi_types.UUID `json:"invocation_id"`
 }
 
+// CloseReportJobJSONBody defines parameters for CloseReportJob.
+type CloseReportJobJSONBody struct {
+	BindingSha256 string                        `json:"binding_sha256"`
+	InvocationID  openapi_types.UUID            `json:"invocation_id"`
+	JobID         openapi_types.UUID            `json:"job_id"`
+	Outcome       CloseReportJobJSONBodyOutcome `json:"outcome"`
+	RequestID     openapi_types.UUID            `json:"request_id"`
+	Signature     string                        `json:"signature"`
+}
+
+// CloseReportJobJSONBodyOutcome defines parameters for CloseReportJob.
+type CloseReportJobJSONBodyOutcome string
+
 // CheckAssignmentSourceReadJSONBody defines parameters for CheckAssignmentSourceRead.
 type CheckAssignmentSourceReadJSONBody struct {
 	ArtifactSha256   string                                   `json:"artifact_sha256"`
@@ -1889,6 +1920,9 @@ type ListSessionsParamsOrder string
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+
+	// XOrpheusReportRequest Connector signature of a registered report's complete create request.
+	XOrpheusReportRequest *string `json:"X-Orpheus-Report-Request,omitempty"`
 }
 
 // GetEventsParams defines parameters for GetEvents.
@@ -1940,6 +1974,9 @@ type BrowserLoginParams struct {
 
 // ConfirmAgentAccessJSONRequestBody defines body for ConfirmAgentAccess for application/json ContentType.
 type ConfirmAgentAccessJSONRequestBody ConfirmAgentAccessJSONBody
+
+// CloseReportJobJSONRequestBody defines body for CloseReportJob for application/json ContentType.
+type CloseReportJobJSONRequestBody CloseReportJobJSONBody
 
 // CheckAssignmentSourceReadJSONRequestBody defines body for CheckAssignmentSourceRead for application/json ContentType.
 type CheckAssignmentSourceReadJSONRequestBody CheckAssignmentSourceReadJSONBody
@@ -2583,6 +2620,20 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/agent-access/confirm (the `ConfirmAgentAccess` operationId).
 	ConfirmAgentAccess(ctx context.Context, body ConfirmAgentAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CloseReportJobWithBody Close a connector-owned report after confirmed delivery or cancellation
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+	CloseReportJobWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CloseReportJob Close a connector-owned report after confirmed delivery or cancellation
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+	CloseReportJob(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CheckAssignmentSourceReadWithBody Check a current source permission for a connector-owned artifact
 	//
 	// Takes any type of body and a specified content type.
@@ -2791,6 +2842,40 @@ func (c *Client) ConfirmAgentAccessWithBody(ctx context.Context, contentType str
 // Corresponds with POST /api/v1/agent-access/confirm (the `ConfirmAgentAccess` operationId).
 func (c *Client) ConfirmAgentAccess(ctx context.Context, body ConfirmAgentAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewConfirmAgentAccessRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CloseReportJobWithBody Close a connector-owned report after confirmed delivery or cancellation
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+func (c *Client) CloseReportJobWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCloseReportJobRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CloseReportJob Close a connector-owned report after confirmed delivery or cancellation
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+func (c *Client) CloseReportJob(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCloseReportJobRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3275,6 +3360,46 @@ func NewConfirmAgentAccessRequestWithBody(server string, contentType string, bod
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/agent-access/confirm")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCloseReportJobRequest calls the generic CloseReportJob builder with application/json body
+func NewCloseReportJobRequest(server string, body CloseReportJobJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCloseReportJobRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCloseReportJobRequestWithBody constructs an http.Request for the CloseReportJob method, with any body, and a specified content type
+func NewCloseReportJobRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/agent-access/report-job/close")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -3865,6 +3990,17 @@ func NewCreateSessionRequestWithBody(server string, params *CreateSessionParams,
 			}
 
 			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+		if params.XOrpheusReportRequest != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Report-Request", *params.XOrpheusReportRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Report-Request", headerParam1)
 		}
 
 	}
@@ -4703,6 +4839,20 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/agent-access/confirm (the `ConfirmAgentAccess` operationId).
 	ConfirmAgentAccessWithResponse(ctx context.Context, body ConfirmAgentAccessJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmAgentAccessHTTPResponse, error)
 
+	// CloseReportJobWithBodyWithResponse Close a connector-owned report after confirmed delivery or cancellation
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+	CloseReportJobWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CloseReportJobHTTPResponse, error)
+
+	// CloseReportJobWithResponse Close a connector-owned report after confirmed delivery or cancellation
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+	CloseReportJobWithResponse(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*CloseReportJobHTTPResponse, error)
+
 	// CheckAssignmentSourceReadWithBodyWithResponse Check a current source permission for a connector-owned artifact
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -5007,6 +5157,66 @@ func (r ConfirmAgentAccessHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ConfirmAgentAccessHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CloseReportJobHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		BindingSha256 string             `json:"binding_sha256"`
+		Closed        bool               `json:"closed"`
+		InvocationID  openapi_types.UUID `json:"invocation_id"`
+		JobID         openapi_types.UUID `json:"job_id"`
+		RequestID     openapi_types.UUID `json:"request_id"`
+	}
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CloseReportJobHTTPResponse) GetJSON200() *struct {
+	BindingSha256 string             `json:"binding_sha256"`
+	Closed        bool               `json:"closed"`
+	InvocationID  openapi_types.UUID `json:"invocation_id"`
+	JobID         openapi_types.UUID `json:"job_id"`
+	RequestID     openapi_types.UUID `json:"request_id"`
+} {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r CloseReportJobHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r CloseReportJobHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CloseReportJobHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CloseReportJobHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CloseReportJobHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -6780,6 +6990,32 @@ func (c *ClientWithResponses) ConfirmAgentAccessWithResponse(ctx context.Context
 	return ParseConfirmAgentAccessHTTPResponse(rsp)
 }
 
+// CloseReportJobWithBodyWithResponse Close a connector-owned report after confirmed delivery or cancellation
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+func (c *ClientWithResponses) CloseReportJobWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CloseReportJobHTTPResponse, error) {
+	rsp, err := c.CloseReportJobWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCloseReportJobHTTPResponse(rsp)
+}
+
+// CloseReportJobWithResponse Close a connector-owned report after confirmed delivery or cancellation
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
+func (c *ClientWithResponses) CloseReportJobWithResponse(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*CloseReportJobHTTPResponse, error) {
+	rsp, err := c.CloseReportJob(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCloseReportJobHTTPResponse(rsp)
+}
+
 // CheckAssignmentSourceReadWithBodyWithResponse Check a current source permission for a connector-owned artifact
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -7195,6 +7431,45 @@ func ParseConfirmAgentAccessHTTPResponse(rsp *http.Response) (*ConfirmAgentAcces
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
 			Invocation openapi_types.UUID `json:"invocation"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCloseReportJobHTTPResponse parses an HTTP response from a CloseReportJobWithResponse call
+func ParseCloseReportJobHTTPResponse(rsp *http.Response) (*CloseReportJobHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CloseReportJobHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			BindingSha256 string             `json:"binding_sha256"`
+			Closed        bool               `json:"closed"`
+			InvocationID  openapi_types.UUID `json:"invocation_id"`
+			JobID         openapi_types.UUID `json:"job_id"`
+			RequestID     openapi_types.UUID `json:"request_id"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err

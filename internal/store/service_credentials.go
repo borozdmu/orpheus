@@ -10,10 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/orpheus-agents/orpheus/agentcontract"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
@@ -45,6 +44,9 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		if service := s.Profiles.Services[code]; service.Provider != nil || service.BeforeRun != nil {
 			return state, session.Problem(422, "invalid_service_scope", "Services with credentials or before_run hooks must be selected in configuration.sandbox.services.")
 		}
+	}
+	if err := s.prepareReportStage(ctx, a, codes); err != nil {
+		return state, err
 	}
 	paths := map[string]bool{}
 	for _, code := range slices.Sorted(slices.Values(codes)) {
@@ -79,6 +81,12 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 		}
 		if len(saved.Entries) == 0 {
 			return nil
+		}
+		if saved.Context.Assignment != nil && len(a.Messages) != 0 {
+			task, err := agentcontract.Decode(*saved.Context.Assignment)
+			if err != nil || task.ReportJob != nil {
+				return session.Problem(403, "report_job_input_denied", "A new message requires its own assignment.")
+			}
 		}
 		if len(a.InputSubjects) != len(a.Messages) {
 			return session.Problem(422, "access_context_required", "Confirmed input authors are required.")
@@ -258,11 +266,11 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID) err
 		return denied
 	}
 	confirmed := false
-	for _, entry := range state.Entries {
+	for code, entry := range state.Entries {
 		if entry.Config.Protocol == "" {
 			continue
 		}
-		if err = s.CredentialClient.Confirm(ctx, entry.Config, state.Context); err != nil {
+		if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {
 			_, _ = s.Cancel(ctx, row.SessionID, row.ID)
 			return denied
 		}

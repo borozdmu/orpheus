@@ -3,6 +3,7 @@ package httpserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/browserauth"
 	"github.com/orpheus-agents/orpheus/internal/session"
@@ -117,6 +119,9 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						writeError(w, session.Problem(400, "invalid_json", "Invalid request body."))
 						return
 					}
+				}
+				if r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "" {
+					r = r.WithContext(context.WithValue(r.Context(), reportBodyDigestKey{}, sha256.Sum256(raw)))
 				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}

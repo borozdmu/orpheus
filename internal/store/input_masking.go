@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/inputmasker"
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
@@ -39,6 +40,10 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	a.normalize()
 	if err := a.validate(); err != nil {
 		return session.Acceptance{}, err
+	}
+	// The connector signs the wire input, before the trusted privacy filter transforms it.
+	if a.AccessContext != nil && a.AccessContext.Assignment != nil && len(a.Messages) == 1 {
+		a.reportInputDigest = agentcontract.ReportInputSHA256(a.Messages[0].Text)
 	}
 	enabled := false
 	if a.Create != nil {

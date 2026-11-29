@@ -549,21 +549,22 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
-	ModelProfile     *string
-	policySession    *SessionRecord
-	inputMasked      bool
-	requestDigest    string
-	AccessContext    *session.AccessContext
-	InputSubjects    []session.AccessSubject
-	InputFingerprint *string
-	Messages         []session.TextMessage
-	Create           *session.CreateSession
-	Key              uuid.UUID
-	SessionID        uuid.UUID
-	RunID            uuid.UUID
-	Env              map[string]string
-	EnvFrom          []string
-	Services         []string
+	reportInputDigest string
+	ModelProfile      *string
+	policySession     *SessionRecord
+	inputMasked       bool
+	requestDigest     string
+	AccessContext     *session.AccessContext
+	InputSubjects     []session.AccessSubject
+	InputFingerprint  *string
+	Messages          []session.TextMessage
+	Create            *session.CreateSession
+	Key               uuid.UUID
+	SessionID         uuid.UUID
+	RunID             uuid.UUID
+	Env               map[string]string
+	EnvFrom           []string
+	Services          []string
 }
 
 func fingerprint(a Admission) (string, error) {

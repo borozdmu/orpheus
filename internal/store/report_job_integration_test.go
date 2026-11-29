@@ -1,0 +1,176 @@
+//go:build integration
+
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
+)
+
+func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
+	s, base, _, _, _ := protectedFixture(t)
+	key := strings.Repeat("t", 40)
+	t.Setenv("REPORT_OWNER", key)
+	var issues, closes atomic.Int32
+	var dropIssue, wrongAck atomic.Bool
+	mux := http.NewServeMux()
+	var full, stage atomic.Int32
+	mux.Handle("/owner", agentcontract.ReportStageHandler(func() string { return key }, func(context.Context, agentcontract.Assignment) error { full.Add(1); return nil }, func(context.Context, agentcontract.Assignment) error { stage.Add(1); return nil }))
+	mux.HandleFunc("/issuer", func(w http.ResponseWriter, req *http.Request) {
+		var in map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		switch string(in["operation"]) {
+		case `"issue_assignment"`:
+			var descriptor map[string]json.RawMessage
+			if err := json.Unmarshal(in["report_job"], &descriptor); err != nil || len(descriptor) != 3 || descriptor["job_id"] == nil || descriptor["previous_invocation_id"] == nil || descriptor["binding_sha256"] == nil {
+				t.Error("invalid report authority descriptor", err)
+			}
+			issues.Add(1)
+			if dropIssue.Load() {
+				http.Error(w, "retry", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: uuid.NewString(), AccessToken: "synthetic-receipt", ScopeKey: "same-original-scope", ExpiresAt: time.Now().Add(290 * time.Second), RunExpiresAt: time.Now().Add(1100 * time.Second)})
+		case `"close_report_job"`:
+			closes.Add(1)
+			delete(in, "operation")
+			delete(in, "service")
+			delete(in, "previous_invocation_id")
+			if wrongAck.Load() {
+				in["request_id"], _ = json.Marshal(uuid.New())
+			}
+			in["closed"] = json.RawMessage("true")
+			_ = json.NewEncoder(w).Encode(in)
+		default:
+			t.Error("unexpected issuer call")
+		}
+	})
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	s.CredentialClient.HTTP = server.Client()
+	cfg := s.Profiles.Services["kord"].Provider
+	cfg.Protocol, cfg.Endpoint, cfg.ContextFields = agentcontract.Version, server.URL+"/issuer", nil
+	cfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"mattermost/test": {Endpoint: server.URL + "/owner", SecretEnv: "REPORT_OWNER"}}
+	p := agentcontract.Principal{Namespace: "mm", ID: "owner", PrincipalID: "42"}
+	actor := session.AccessSubject{Namespace: p.Namespace, ID: p.ID}
+	job := agentcontract.ReportJob{JobID: uuid.New(), BindingSHA256: strings.Repeat("a", 64), InputSHA256: agentcontract.ReportInputSHA256("Hello")}
+	first := agentcontract.Assignment{Schema: agentcontract.Version, InvocationID: uuid.New(), Agent: "mark", Author: p, Readers: []agentcontract.Principal{p},
+		Delivery: agentcontract.Route{Connector: "mattermost", Source: "test", Chat: "room", Thread: "root", Message: "request"}, Audience: agentcontract.Audience{Kind: "exact", Instance: "test", ChannelID: "room", ChannelType: "P", Complete: true},
+		Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}, ReportJob: &job}
+	admit := func(a agentcontract.Assignment, text string) (session.Acceptance, error) {
+		if err := a.Seal(key); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := base
+		req.Key = uuid.New()
+		create := *req.Create
+		create.AllowMultipleRuns = false
+		req.Create = &create
+		create.Messages = []session.TextMessage{{Text: text}}
+		create.AccessContext = &session.AccessContext{Assignment: new(json.RawMessage(raw)), InvocationID: a.InvocationID, Subject: actor, AllowedInputSubjects: []session.AccessSubject{actor}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
+		return s.Accept(t.Context(), req)
+	}
+	accepted, err := admit(first, "Hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	continued := first
+	continued.InvocationID = uuid.New()
+	j := job
+	j.PreviousInvocationID = new(first.InvocationID)
+	continued.ReportJob = &j
+	_, err = admit(continued, "Hello")
+	requireCode(t, err, "report_job_unconfirmed")
+	if err = s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {
+		run, err := GetRun(t.Context(), tx, r.ID, accepted.RunID)
+		if err != nil {
+			return err
+		}
+		run.Status = session.Running
+		return PublishRun(t.Context(), tx, r, &run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Accept(t.Context(), Admission{Key: uuid.New(), SessionID: accepted.SessionID, RunID: accepted.RunID, Messages: []session.TextMessage{{Text: "other task"}}, InputSubjects: []session.AccessSubject{actor}})
+	requireCode(t, err, "report_job_input_denied")
+	if err = s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {
+		run, err := GetRun(t.Context(), tx, r.ID, accepted.RunID)
+		if err != nil {
+			return err
+		}
+		return Finish(t.Context(), tx, r, &run, session.Completed, nil, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.New(s.Pool).MarkCredentialsRevoked(t.Context(), accepted.RunID); err != nil {
+		t.Fatal(err)
+	}
+	wrong := continued
+	wrong.Delivery.Thread = "other"
+	_, err = admit(wrong, "Hello")
+	requireCode(t, err, "report_job_unconfirmed")
+	_, err = admit(continued, "a different instruction")
+	requireCode(t, err, "report_job_unconfirmed")
+	if _, err = admit(continued, "Hello"); err != nil {
+		t.Fatal("continuation from completed retired stage", err)
+	}
+	if issues.Load() != 2 || full.Load() != 1 || stage.Load() != 1 {
+		t.Fatalf("unexpected issued stages: %d", issues.Load())
+	}
+	r := agentcontract.ReportJobClose{RequestID: uuid.New(), InvocationID: continued.InvocationID, JobID: j.JobID, BindingSHA256: j.BindingSHA256, Outcome: "delivered"}
+	if err = r.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CloseReportJob(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	r.Outcome = "cancelled"
+	requireCode(t, s.CloseReportJob(t.Context(), r), "report_job_unconfirmed")
+	orphan := first
+	orphan.InvocationID = uuid.New()
+	orphanJob := job
+	orphanJob.JobID = uuid.New()
+	orphan.ReportJob = &orphanJob
+	dropIssue.Store(true)
+	if _, err = admit(orphan, "Hello"); err == nil {
+		t.Fatal("issuer failure accepted")
+	}
+	r.InvocationID, r.JobID, r.Outcome = orphan.InvocationID, orphanJob.JobID, "delivered"
+	if err = r.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, s.CloseReportJob(t.Context(), r), "report_job_unconfirmed")
+	r.Outcome, r.RequestID = "cancelled", uuid.New()
+	if err = r.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	wrongAck.Store(true)
+	requireCode(t, s.CloseReportJob(t.Context(), r), "report_job_close_unconfirmed")
+	wrongAck.Store(false)
+	if err = s.CloseReportJob(t.Context(), r); err != nil {
+		t.Fatal("lost admission could not be cancelled", err)
+	}
+	if closes.Load() != 3 {
+		t.Fatalf("unexpected closures: %d", closes.Load())
+	}
+}

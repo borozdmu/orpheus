@@ -176,8 +176,8 @@ model memory. An expired lease stops the sandbox, fails the run with
 `service_credentials_expired` and closes the session to further runs. Unconfirmed
 model state after that stop cannot continue automatically. Cancellation stops
 renewal. Cleanup, cancellation and expiry remove both files before pausing, or delete a single-run
-sandbox. There is no required close/publication callback. Responses and files use
-the invocation's initial rights snapshot; later rights apply to the next run.
+sandbox. For an ordinary invocation, responses and files use its initial rights
+snapshot. A protected report can span several invocations under one assignment.
 
 ## Verification
 
@@ -195,6 +195,41 @@ The pilot's Go 1.27.2 images, x/net 0.60.0 and related toolchain/dependency upda
 address vulnerabilities and Go export-format compatibility found by the normal
 checks.
 
+## Continuing a protected report
+
+The receiving connector creates a job from an authenticated original request.
+It signs the job UUID, a SHA-256 binding to the original task and delivery route,
+the SHA-256 of the exact worker input, and the preceding invocation UUID inside
+the corporate assignment. A stage contains one input message. A new user
+instruction needs a new assignment.
+
+Each stage starts a dedicated single-run session. The connector applies
+`agentcontract.SignReportRequest` to the finished HTTP request. Core checks
+`X-Orpheus-Report-Request` against the idempotency key and the exact received
+body, including instructions, hooks, files and environment. Input masking
+runs after the envelope check.
+
+The first stage presents a null predecessor and goes through normal admission.
+The issuer records the resulting rights for the job. Existing jobs first enroll
+through this same admission when their connector restores a saved checkpoint.
+Core records each signed stage intent before contacting the issuer so that
+a lost response or failed local admission can still be cancelled. The intent
+contains identifiers, the assignment digest and configuration references.
+Each further stage names the last admitted invocation. Core checks its stored
+terminal state, author and route. The issuer admits a single successor and
+issues a fresh short-lived credential for the original job. Kord asks its
+connector for a journal witness on later admissions and grant renewal.
+Other services use their ordinary audience confirmation. Retries, renewal
+and checkpoint restoration use the job's recorded rights. The issuer still
+enforces closure, revocation and availability of the connection.
+
+After a confirmed final delivery or explicit cancellation, the connector calls
+`POST /api/v1/agent-access/report-job/close` with an `agentcontract.ReportJobClose`
+signed by its audience key. Core verifies the receipt against the stored job
+and asks the issuer to close it. The connector retries until it receives a
+matching acknowledgement. An intermediate checkpoint leaves the job open.
+For uncertain delivery the connector first reconciles its delivery journal.
+
 ### Checking a saved report before transfer
 
 A connector that owns a report checks its stored job, assignment, audience, route,
@@ -211,8 +246,9 @@ array, in order:
      job_id, artifact_sha256, source_id, source_revision, purpose]
 
 Core obtains the credential ID and connector configuration from the stored
-invocation. Provider rechecks the active grant and actual source access for the
-current readers. The connector accepts an allow decision only when the returned
+invocation. For an enrolled report the issuer checks its active grant and the
+named source and revision using the job's recorded rights. Ordinary invocations
+use their existing source-access checks. The connector accepts an allow decision only when the returned
 request, invocation, assignment digest and material SHA-256 match that exact
 transfer. After an uncertain external send the connector reconciles its delivery
 journal before attempting another send. A terminal, cancelled or expired run

@@ -105,6 +105,17 @@ type Operation struct {
 	AbandonedAt   *time.Time      `json:"abandoned_at"`
 }
 
+type ReportStageIntent struct {
+	InvocationID         uuid.UUID       `json:"invocation_id"`
+	JobID                uuid.UUID       `json:"job_id"`
+	PreviousInvocationID *uuid.UUID      `json:"previous_invocation_id"`
+	BindingSha256        string          `json:"binding_sha256"`
+	AssignmentDigest     string          `json:"assignment_digest"`
+	Connector            string          `json:"connector"`
+	Source               string          `json:"source"`
+	ProviderConfig       json.RawMessage `json:"provider_config"`
+}
+
 type Run struct {
 	ID                    uuid.UUID         `json:"id"`
 	SessionID             uuid.UUID         `json:"session_id"`

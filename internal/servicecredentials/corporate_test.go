@@ -89,7 +89,7 @@ func TestCorporateIssueRenewReconfirmAndRevoke(t *testing.T) {
 	}
 	cfg.AudienceEndpoint = "http://untrusted.invalid"
 	before := confirmations.Load()
-	if c.Confirm(t.Context(), cfg, a) == nil || confirmations.Load() != before {
+	if c.Confirm(t.Context(), cfg, "kord", a) == nil || confirmations.Load() != before {
 		t.Fatal("invalid configuration reached connector")
 	}
 }

@@ -28,3 +28,20 @@ UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1;
 SELECT r.session_id, r.id, r.status, r.cancel_requested_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1 AND c.revoked_at IS NULL;
+
+-- name: ReportInvocationRun :one
+-- Report receipts can outlive the short token of a completed stage.
+SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
+WHERE c.invocation_id=$1;
+
+-- name: RememberReportStageIntent :execrows
+INSERT INTO report_stage_intents
+    (invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+ON CONFLICT (invocation_id) DO UPDATE SET assignment_digest = EXCLUDED.assignment_digest
+WHERE report_stage_intents.assignment_digest = EXCLUDED.assignment_digest
+AND report_stage_intents.provider_config = EXCLUDED.provider_config;
+
+-- name: GetReportStageIntent :one
+SELECT * FROM report_stage_intents WHERE invocation_id = $1;

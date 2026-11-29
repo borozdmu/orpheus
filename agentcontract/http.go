@@ -20,6 +20,12 @@ type Witness struct {
 // Handler rechecks the signed, frozen assignment through the owning connector.
 // No client may substitute a route, author or roster and obtain a fresh witness.
 func Handler(secret func() string, confirm func(context.Context, Assignment) error) http.Handler {
+	return ReportStageHandler(secret, confirm, nil)
+}
+
+// ReportStageHandler allows a registered report stage to confirm its signed journal entry.
+// The default witness requirement still applies to every other service and assignment.
+func ReportStageHandler(secret func() string, confirm, confirmStage func(context.Context, Assignment) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		key := secret()
@@ -30,8 +36,25 @@ func Handler(secret func() string, confirm func(context.Context, Assignment) err
 		var a Assignment
 		d := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
 		d.DisallowUnknownFields()
-		if r.Method != "POST" || d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || a.Verify(key, time.Now()) != nil || confirm(r.Context(), a) != nil {
+		if r.Method != "POST" || d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || a.Verify(key, time.Now()) != nil {
 			http.Error(w, "audience unconfirmed", http.StatusForbidden)
+			return
+		}
+		verify := confirm
+		switch r.Header.Get("X-Orpheus-Witness") {
+		case "":
+		case "report-job.v1":
+			if a.ReportJob == nil || confirmStage == nil {
+				http.Error(w, "report stage unavailable", http.StatusForbidden)
+				return
+			}
+			verify = confirmStage
+		default:
+			http.Error(w, "unknown witness", http.StatusForbidden)
+			return
+		}
+		if verify(r.Context(), a) != nil {
+			http.Error(w, "assignment unconfirmed", http.StatusForbidden)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -39,6 +62,14 @@ func Handler(secret func() string, confirm func(context.Context, Assignment) err
 	})
 }
 func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
+	return confirm(ctx, client, endpoint, secret, a, "")
+}
+
+// ConfirmReportStage asks the owner to verify the registered job and current stage.
+func ConfirmReportStage(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
+	return confirm(ctx, client, endpoint, secret, a, "report-job.v1")
+}
+func confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment, witnessKind string) (Witness, error) {
 	denied := errors.New("audience confirmation unavailable")
 	var out Witness
 	if len(secret) < 32 {
@@ -54,6 +85,9 @@ func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, 
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("Content-Type", "application/json")
+	if witnessKind != "" {
+		req.Header.Set("X-Orpheus-Witness", witnessKind)
+	}
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
