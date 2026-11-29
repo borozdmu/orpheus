@@ -23,6 +23,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/migrate"
 	"github.com/orpheus-agents/orpheus/internal/store"
 	"github.com/orpheus-agents/orpheus/internal/worker"
+	"github.com/orpheus-agents/orpheus/runpublication"
 )
 
 func main() {
@@ -39,7 +40,32 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|migrate|healthcheck>\nAll application configuration is supplied through environment variables.")
+		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|migrate|healthcheck|accept-run-publication|release-run-publication>\nAll application configuration is supplied through environment variables.")
+		return err
+	}
+	if args[0] == "accept-run-publication" || args[0] == "release-run-publication" {
+		if len(args) != 2 || os.Getenv("RUN_PUBLICATIONS_DIR") == "" {
+			return errors.New("run publication requires an agent and RUN_PUBLICATIONS_DIR")
+		}
+		root, err := os.OpenRoot(os.Getenv("RUN_PUBLICATIONS_DIR"))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = root.Close() }()
+		var id string
+		if args[0] == "release-run-publication" {
+			socket := os.Getenv("ORPHEUS_PUBLICATION_SIGNER_SOCKET")
+			if socket == "" {
+				return errors.New("a source signing socket is required")
+			}
+			id, err = runpublication.Release(root, args[1], os.Stdin, sourceSigner(ctx, socket), time.Now())
+		} else {
+			id, err = runpublication.Accept(root, args[1], os.Stdin, time.Now())
+		}
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, id)
 		return err
 	}
 	if args[0] == "healthcheck" {
