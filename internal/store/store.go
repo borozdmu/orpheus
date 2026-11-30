@@ -946,6 +946,19 @@ func (s *Store) Cancel(ctx context.Context, sid, rid uuid.UUID) (session.Cancell
 					return err
 				}
 			}
+		} else if !run.Status.Terminal() && run.CancelRequestedAt != nil && machineRunLimit(run.StopReason) {
+			// The worker may have requested a stop first. An explicit cancellation
+			// fences a report successor without restarting the stop or final hook.
+			report, err := db.New(tx).IsAcceptedReportRun(ctx, run.ID)
+			if err != nil {
+				return err
+			}
+			if report {
+				run.StopReason = new("user_request")
+				if err := PublishRun(ctx, tx, record, &run); err != nil {
+					return err
+				}
+			}
 		}
 		out = session.Cancellation{RunID: rid, Status: run.Status}
 		return nil

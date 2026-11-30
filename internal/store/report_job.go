@@ -15,6 +15,17 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+func reportStageFinished(run db.ReportInvocationRunRow) bool {
+	if run.Status == session.Cancelled {
+		return run.FinishedAt != nil && run.CancelRequestedAt != nil && machineRunLimit(run.StopReason)
+	}
+	return run.Status.Terminal() && run.CancelRequestedAt == nil && run.StopReason == nil
+}
+
+func machineRunLimit(reason *string) bool {
+	return reason != nil && (*reason == "run_timeout" || *reason == "token_limit")
+}
+
 func (s *Store) prepareReportStage(ctx context.Context, admission Admission, codes []string) error {
 	access := admission.AccessContext
 	if access == nil || access.Assignment == nil {
@@ -37,7 +48,7 @@ func (s *Store) prepareReportStage(ctx context.Context, admission Admission, cod
 	}
 	if a.ReportJob.PreviousInvocationID != nil {
 		row, err := db.New(s.Pool).ReportInvocationRun(ctx, *a.ReportJob.PreviousInvocationID)
-		if err != nil || !row.Status.Terminal() || row.Status == session.Cancelled || row.CancelRequestedAt != nil {
+		if err != nil || !reportStageFinished(row) {
 			return denied
 		}
 		state, err := s.ServiceCredentials(ctx, row.SessionID, row.ID)
