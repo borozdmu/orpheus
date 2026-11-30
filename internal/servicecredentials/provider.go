@@ -238,7 +238,14 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			body["retain_assignment"] = true
 		}
 		body["operation"] = "issue_assignment"
-		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": a.Audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": a.Author, "readers": a.Readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
+		audience, author, readers := a.Audience, a.Author, a.Readers
+		if g := a.PrivateGroup; g != nil {
+			if !retained || service != "kord" {
+				return Grant{}, session.Problem(403, "private_request_unconfirmed", "Private group access requires a signed dedicated assignment.")
+			}
+			audience, author, readers = g.Audience, g.Author, g.Readers
+		}
+		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": author, "readers": readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
 		body["context_observed_at"] = witness.ObservedAt
 		if a.ReportJob != nil && service == "kord" {
 			if !c.VerifyReportAssignment(cfg, a) {
