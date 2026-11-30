@@ -19,7 +19,13 @@ func reportStageFinished(run db.ReportInvocationRunRow) bool {
 	if run.Status == session.Cancelled {
 		return run.FinishedAt != nil && run.CancelRequestedAt != nil && machineRunLimit(run.StopReason)
 	}
-	return run.Status.Terminal() && run.CancelRequestedAt == nil && run.StopReason == nil
+	if run.CancelRequestedAt == nil && run.StopReason == nil {
+		return run.Status.Terminal()
+	}
+	// The worker can record the agent's completion after requesting a machine stop.
+	return run.Status == session.Completed && run.AgentStatus != nil && *run.AgentStatus == session.Completed &&
+		run.StopMethod == nil && machineRunLimit(run.StopReason) &&
+		run.CancelRequestedAt != nil && run.FinishedAt != nil && !run.FinishedAt.Before(*run.CancelRequestedAt)
 }
 
 func machineRunLimit(reason *string) bool {

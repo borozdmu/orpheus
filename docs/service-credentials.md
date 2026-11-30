@@ -238,7 +238,10 @@ and checkpoint restoration use the job's recorded rights. The issuer still
 enforces closure, revocation and availability of the connection.
 The receiver may continue from its sealed checkpoint after Core records a
 terminal cancellation for `run_timeout` or `token_limit`. Core checks the
-predecessor's stored stop request, reason and finish time. A user's cancellation
+predecessor's stored stop request, reason and finish time. If the agent finishes
+while the worker is requesting that limit, the predecessor also qualifies when
+both completion statuses are recorded, no stop method was used, and the finish
+time is at or after the machine stop request. A user's cancellation
 during that stop takes precedence. The receiver closes the entire job with
 its signed cancellation receipt when the user cancels between stages.
 

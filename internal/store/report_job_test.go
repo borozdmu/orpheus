@@ -37,3 +37,39 @@ func TestReportPredecessorStopEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestReportCompletedAtLimit(t *testing.T) {
+	requested := time.Now()
+	finished := requested.Add(2 * time.Second)
+	for _, tc := range []struct {
+		name      string
+		agent     *session.Status
+		reason    *string
+		method    *string
+		requested *time.Time
+		finished  *time.Time
+		ready     bool
+	}{
+		{"timeout", new(session.Completed), new("run_timeout"), nil, &requested, &finished, true},
+		{"budget_at_finish", new(session.Completed), new("token_limit"), nil, &finished, &finished, true},
+		{"user_stop", new(session.Completed), new("user_request"), nil, &requested, &finished, false},
+		{"unknown_reason", new(session.Completed), new("timeout"), nil, &requested, &finished, false},
+		{"reason_missing", new(session.Completed), nil, nil, &requested, &finished, false},
+		{"agent_failed", new(session.Failed), new("run_timeout"), nil, &requested, &finished, false},
+		{"agent_unknown", nil, new("run_timeout"), nil, &requested, &finished, false},
+		{"stop_applied", new(session.Completed), new("run_timeout"), new("graceful"), &requested, &finished, false},
+		{"request_missing", new(session.Completed), new("run_timeout"), nil, nil, &finished, false},
+		{"finish_missing", new(session.Completed), new("run_timeout"), nil, &requested, nil, false},
+		{"finish_before_request", new(session.Completed), new("run_timeout"), nil, &finished, &requested, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := db.ReportInvocationRunRow{
+				Status: session.Completed, AgentStatus: tc.agent, StopReason: tc.reason, StopMethod: tc.method,
+				CancelRequestedAt: tc.requested, FinishedAt: tc.finished,
+			}
+			if got := reportStageFinished(row); got != tc.ready {
+				t.Errorf("ready = %v, want %v", got, tc.ready)
+			}
+		})
+	}
+}
