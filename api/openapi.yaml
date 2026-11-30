@@ -1586,6 +1586,7 @@ paths:
                             required: [invocation_id]
                             properties:
                                 invocation_id: {type: string, format: uuid}
+                                assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$', description: Verify the stored active assignment for a lease operation.}
             responses:
                 '200':
                     description: Current audience confirmed for an active run
@@ -1597,6 +1598,7 @@ paths:
                                 required: [invocation]
                                 properties:
                                     invocation: {type: string, format: uuid}
+                                    assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
                 default:
                     description: Access could not be confirmed
                     content:
@@ -2210,6 +2212,11 @@ paths:
                   schema:
                     type: string
                     pattern: '^[0-9a-f]{64}$'
+                - in: header
+                  name: X-Orpheus-Assignment-Request
+                  description: Origin connector signature over the full ordinary assignment request and target path.
+                  required: false
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
             requestBody:
                 content:
                     application/json:
@@ -2769,6 +2776,11 @@ paths:
                         - type: string
                         - type: "null"
                     title: Idempotency-Key
+                - in: header
+                  name: X-Orpheus-Assignment-Request
+                  description: Origin connector signature over the full ordinary assignment request and target path.
+                  required: false
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
             requestBody:
                 content:
                     application/json:

@@ -1832,7 +1832,9 @@ type Usage struct {
 
 // ConfirmAgentAccessJSONBody defines parameters for ConfirmAgentAccess.
 type ConfirmAgentAccessJSONBody struct {
-	InvocationID openapi_types.UUID `json:"invocation_id"`
+	// AssignmentDigest Verify the stored active assignment for a lease operation.
+	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
+	InvocationID     openapi_types.UUID `json:"invocation_id"`
 }
 
 // CloseReportJobJSONBody defines parameters for CloseReportJob.
@@ -1947,6 +1949,9 @@ type CreateSessionParams struct {
 
 	// XOrpheusReportRequest Connector signature of a registered report's complete create request.
 	XOrpheusReportRequest *string `json:"X-Orpheus-Report-Request,omitempty"`
+
+	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
+	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
 }
 
 // GetEventsParams defines parameters for GetEvents.
@@ -1984,6 +1989,9 @@ type ListRunsParamsOrder string
 // CreateRunParams defines parameters for CreateRun.
 type CreateRunParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+
+	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
+	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
 }
 
 // SendMessageParams defines parameters for SendMessage.
@@ -4027,6 +4035,17 @@ func NewCreateSessionRequestWithBody(server string, params *CreateSessionParams,
 			req.Header.Set("X-Orpheus-Report-Request", headerParam1)
 		}
 
+		if params.XOrpheusAssignmentRequest != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Assignment-Request", *params.XOrpheusAssignmentRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Assignment-Request", headerParam2)
+		}
+
 	}
 
 	return req, nil
@@ -4476,6 +4495,17 @@ func NewCreateRunRequestWithBody(server string, sid openapi_types.UUID, params *
 			}
 
 			req.Header.Set("Idempotency-Key", headerParam0)
+		}
+
+		if params.XOrpheusAssignmentRequest != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Assignment-Request", *params.XOrpheusAssignmentRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
 		}
 
 	}
@@ -5140,7 +5170,8 @@ type ConfirmAgentAccessHTTPResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *struct {
-		Invocation openapi_types.UUID `json:"invocation"`
+		AssignmentDigest *string            `json:"assignment_digest,omitempty"`
+		Invocation       openapi_types.UUID `json:"invocation"`
 	}
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *ErrorResponse
@@ -5148,7 +5179,8 @@ type ConfirmAgentAccessHTTPResponse struct {
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ConfirmAgentAccessHTTPResponse) GetJSON200() *struct {
-	Invocation openapi_types.UUID `json:"invocation"`
+	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
+	Invocation       openapi_types.UUID `json:"invocation"`
 } {
 	return r.JSON200
 }
@@ -7454,7 +7486,8 @@ func ParseConfirmAgentAccessHTTPResponse(rsp *http.Response) (*ConfirmAgentAcces
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Invocation openapi_types.UUID `json:"invocation"`
+			AssignmentDigest *string            `json:"assignment_digest,omitempty"`
+			Invocation       openapi_types.UUID `json:"invocation"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
