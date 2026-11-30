@@ -258,10 +258,16 @@ func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
 func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, digest *string) error {
 	denied := session.Problem(403, "audience_unconfirmed", "Current run audience could not be confirmed.")
 	row, err := db.New(s.Pool).InvocationRun(ctx, invocation)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || row.CancelRequestedAt != nil || row.Status == "completed" || row.Status == "failed" || row.Status == "cancelled" {
 		return denied
 	}
 	state, err := s.ServiceCredentials(ctx, row.SessionID, row.ID)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || state.Expired(time.Now()) || state.Context.InvocationID != invocation {
 		return denied
 	}
@@ -287,6 +293,9 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 		return denied
 	}
 	current, err := db.New(s.Pool).InvocationRun(ctx, invocation)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || current.CancelRequestedAt != nil || current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" {
 		return denied
 	}
