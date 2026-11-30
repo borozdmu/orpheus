@@ -252,18 +252,20 @@ func (q *Queries) RememberReportStageIntent(ctx context.Context, arg RememberRep
 }
 
 const reportInvocationRun = `-- name: ReportInvocationRun :one
-SELECT r.session_id, r.id, r.status, r.cancel_requested_at, r.stop_reason, r.finished_at
+SELECT r.session_id, r.id, r.status, r.agent_status, r.cancel_requested_at, r.stop_reason, r.stop_method, r.finished_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1
 `
 
 type ReportInvocationRunRow struct {
-	SessionID         uuid.UUID      `json:"session_id"`
-	ID                uuid.UUID      `json:"id"`
-	Status            session.Status `json:"status"`
-	CancelRequestedAt *time.Time     `json:"cancel_requested_at"`
-	StopReason        *string        `json:"stop_reason"`
-	FinishedAt        *time.Time     `json:"finished_at"`
+	SessionID         uuid.UUID       `json:"session_id"`
+	ID                uuid.UUID       `json:"id"`
+	Status            session.Status  `json:"status"`
+	AgentStatus       *session.Status `json:"agent_status"`
+	CancelRequestedAt *time.Time      `json:"cancel_requested_at"`
+	StopReason        *string         `json:"stop_reason"`
+	StopMethod        *string         `json:"stop_method"`
+	FinishedAt        *time.Time      `json:"finished_at"`
 }
 
 // Report receipts can outlive the short token of a completed stage.
@@ -274,8 +276,10 @@ func (q *Queries) ReportInvocationRun(ctx context.Context, invocationID uuid.UUI
 		&i.SessionID,
 		&i.ID,
 		&i.Status,
+		&i.AgentStatus,
 		&i.CancelRequestedAt,
 		&i.StopReason,
+		&i.StopMethod,
 		&i.FinishedAt,
 	)
 	return i, err

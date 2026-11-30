@@ -223,9 +223,15 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	}
 
 	for _, reason := range []string{"run_timeout", "token_limit"} {
-		for _, userCancel := range []bool{false, true} {
-			name := reason
-			if userCancel {
+		for _, end := range []struct {
+			status     session.Status
+			userCancel bool
+		}{
+			{session.Cancelled, false}, {session.Cancelled, true},
+			{session.Completed, false}, {session.Completed, true},
+		} {
+			name := reason + "_" + string(end.status)
+			if end.userCancel {
 				name += "_user_cancel"
 			}
 			t.Run(name, func(t *testing.T) {
@@ -257,7 +263,7 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 				}
 				_, err = admit(child, "Hello")
 				requireCode(t, err, "report_job_unconfirmed")
-				if userCancel {
+				if end.userCancel {
 					if _, err := s.Cancel(t.Context(), parent.SessionID, parent.RunID); err != nil {
 						t.Fatal(err)
 					}
@@ -267,12 +273,12 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return Finish(t.Context(), tx, r, &run, session.Cancelled, nil, nil)
+					return AgentFinished(t.Context(), tx, r, &run, end.status, nil, nil)
 				}); err != nil {
 					t.Fatal(err)
 				}
 				_, err = admit(child, "Hello")
-				if userCancel {
+				if end.userCancel {
 					requireCode(t, err, "report_job_unconfirmed")
 				} else if err != nil {
 					t.Fatal("machine limit blocked the signed successor", err)
