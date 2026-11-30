@@ -236,6 +236,11 @@ connector for a journal witness on later admissions and grant renewal.
 Other services use their ordinary audience confirmation. Retries, renewal
 and checkpoint restoration use the job's recorded rights. The issuer still
 enforces closure, revocation and availability of the connection.
+The receiver may continue from its sealed checkpoint after Core records a
+terminal cancellation for `run_timeout` or `token_limit`. Core checks the
+predecessor's stored stop request, reason and finish time. A user's cancellation
+during that stop takes precedence. The receiver closes the entire job with
+its signed cancellation receipt when the user cancels between stages.
 
 After a confirmed final delivery or explicit cancellation, the connector calls
 `POST /api/v1/agent-access/report-job/close` with an `agentcontract.ReportJobClose`

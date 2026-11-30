@@ -221,4 +221,63 @@ func TestReportStageRequiresSignedTaskAndAcceptedPredecessor(t *testing.T) {
 	if issues.Load() != before || closes.Load() != 6 {
 		t.Fatal("cancelled work reached the issuer or unknown parent closed a task")
 	}
+
+	for _, reason := range []string{"run_timeout", "token_limit"} {
+		for _, userCancel := range []bool{false, true} {
+			name := reason
+			if userCancel {
+				name += "_user_cancel"
+			}
+			t.Run(name, func(t *testing.T) {
+				root := first
+				root.InvocationID = uuid.New()
+				job := *first.ReportJob
+				job.JobID = uuid.New()
+				root.ReportJob = &job
+				parent, err := admit(root, "Hello")
+				if err != nil {
+					t.Fatal(err)
+				}
+				child := root
+				child.InvocationID = uuid.New()
+				next := job
+				next.PreviousInvocationID = new(root.InvocationID)
+				child.ReportJob = &next
+				if err := s.Mutate(t.Context(), parent.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {
+					run, err := GetRun(t.Context(), tx, r.ID, parent.RunID)
+					if err != nil {
+						return err
+					}
+					run.Status = session.Cancelling
+					run.StopReason = new(reason)
+					run.CancelRequestedAt = new(time.Now().UTC())
+					return PublishRun(t.Context(), tx, r, &run)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				_, err = admit(child, "Hello")
+				requireCode(t, err, "report_job_unconfirmed")
+				if userCancel {
+					if _, err := s.Cancel(t.Context(), parent.SessionID, parent.RunID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := s.Mutate(t.Context(), parent.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {
+					run, err := GetRun(t.Context(), tx, r.ID, parent.RunID)
+					if err != nil {
+						return err
+					}
+					return Finish(t.Context(), tx, r, &run, session.Cancelled, nil, nil)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				_, err = admit(child, "Hello")
+				if userCancel {
+					requireCode(t, err, "report_job_unconfirmed")
+				} else if err != nil {
+					t.Fatal("machine limit blocked the signed successor", err)
+				}
+			})
+		}
+	}
 }
