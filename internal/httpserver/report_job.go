@@ -45,3 +45,21 @@ func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.Acces
 	}
 	return nil
 }
+
+func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string, signature *string) (bool, error) {
+	if signature == nil {
+		return false, nil
+	}
+	denied := session.Problem(403, "assignment_request_unconfirmed", "The assignment request could not be confirmed.")
+	if access == nil || access.Assignment == nil {
+		return false, denied
+	}
+	a, err := agentcontract.Decode(*access.Assignment)
+	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
+	digest, ok := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
+	if err != nil || !ok || cfg == nil || !a.RetainsPermissions() ||
+		!s.Store.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, path, key, digest, *signature) {
+		return false, denied
+	}
+	return true, nil
+}

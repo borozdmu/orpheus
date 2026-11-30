@@ -74,3 +74,7 @@ func (c Client) CloseReportJob(ctx context.Context, cfg Config, receipt agentcon
 	}
 	return nil
 }
+
+func (c Client) VerifyAssignmentEnvelope(cfg Config, a agentcontract.Assignment, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	return cfg.Protocol == agentcontract.Version && agentcontract.VerifyAssignmentRequest(c.connectorKey(cfg, a.Delivery), path, key, digest, signature)
+}

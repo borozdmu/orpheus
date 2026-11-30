@@ -279,3 +279,18 @@ request, invocation, assignment digest and material SHA-256 match that exact
 transfer. After an uncertain external send the connector reconciles its delivery
 journal before attempting another send. A terminal, cancelled or expired run
 cannot be used for this check.
+
+### Retaining an ordinary Telegram assignment
+
+The registered Mark connector may sign a new session or run with
+`X-Orpheus-Assignment-Request`. Its MAC covers the POST path including the
+session ID, idempotency key and complete request body before input masking.
+Core verifies the originating connector and stores the mode with the admitted
+run. A lease check verifies the signed author, destination, input and invocation
+against that admission. A new message must enter through a new admission.
+
+The provider can confirm an active assignment by sending its original
+`assignment_digest` to the existing confirmation endpoint. Core echoes the digest
+only for the matching active, unexpired, enrolled invocation. Explicit audience
+and publication checks still use the full connector witness. Deploy the issuer
+before Core and enable signing in the connector last.

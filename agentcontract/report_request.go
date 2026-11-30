@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -45,5 +46,57 @@ func SignReportRequest(req *http.Request, secret string) error {
 	}
 	digest := [sha256.Size]byte(h.Sum(nil))
 	req.Header.Set(ReportRequestHeader, hex.EncodeToString(reportRequestMAC(secret, key, digest)))
+	return nil
+}
+
+const AssignmentRequestHeader = "X-Orpheus-Assignment-Request"
+
+// RetainsPermissions identifies ordinary Telegram assignments eligible to use a signed
+// request envelope. A parent witness or report carries its own authorization lifecycle.
+func (a Assignment) RetainsPermissions() bool {
+	_, parent := a.ProviderContext["mcp_parent"]
+	return !parent && a.ReportJob == nil && a.Agent == "mark" &&
+		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" &&
+		(a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
+}
+
+func assignmentRequestMAC(secret, path string, key uuid.UUID, digest [sha256.Size]byte) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("orpheus.assignment.post.v1\x00" + path + "\x00"))
+	mac.Write(key[:])
+	mac.Write(digest[:])
+	return mac.Sum(nil)
+}
+
+func VerifyAssignmentRequest(secret, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	actual, err := hex.DecodeString(signature)
+	return err == nil && key != uuid.Nil && len(secret) >= 32 && hmac.Equal(actual, assignmentRequestMAC(secret, path, key, digest))
+}
+
+// SignAssignmentRequest binds a new session or run to its exact HTTP body, route and request key.
+func SignAssignmentRequest(req *http.Request, secret string) error {
+	path := req.URL.Path
+	const base = "/api/v1/sessions"
+	if path != base {
+		sid, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(path, base+"/"), "/runs"))
+		if err != nil || sid == uuid.Nil || path != base+"/"+sid.String()+"/runs" {
+			return errors.New("invalid assignment request route")
+		}
+	}
+	key, err := uuid.Parse(req.Header.Get("Idempotency-Key"))
+	if err != nil || key == uuid.Nil || len(secret) < 32 || req.Method != http.MethodPost ||
+		req.URL.RawPath != "" || req.URL.RawQuery != "" || req.GetBody == nil {
+		return errors.New("invalid assignment request")
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	hash := sha256.New()
+	if _, err = io.Copy(hash, body); err != nil {
+		return err
+	}
+	req.Header.Set(AssignmentRequestHeader, hex.EncodeToString(assignmentRequestMAC(secret, path, key, [sha256.Size]byte(hash.Sum(nil)))))
 	return nil
 }

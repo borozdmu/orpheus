@@ -11,8 +11,8 @@ func (s *Server) ConfirmAgentAccess(ctx context.Context, request api.ConfirmAgen
 	if request.Body == nil {
 		return nil, session.Problem(422, "invalid_access_context", "Invocation is required.")
 	}
-	if err := s.Store.ConfirmInvocation(ctx, request.Body.InvocationID); err != nil {
+	if err := s.Store.ConfirmInvocation(ctx, request.Body.InvocationID, request.Body.AssignmentDigest); err != nil {
 		return nil, err
 	}
-	return api.ConfirmAgentAccess200JSONResponse{Invocation: request.Body.InvocationID}, nil
+	return api.ConfirmAgentAccess200JSONResponse{Invocation: request.Body.InvocationID, AssignmentDigest: request.Body.AssignmentDigest}, nil
 }

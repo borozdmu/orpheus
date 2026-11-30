@@ -120,7 +120,7 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						return
 					}
 				}
-				if r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "" {
+				if (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" {
 					r = r.WithContext(context.WithValue(r.Context(), reportBodyDigestKey{}, sha256.Sum256(raw)))
 				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))

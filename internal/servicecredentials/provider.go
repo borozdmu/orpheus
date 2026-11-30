@@ -121,8 +121,9 @@ type Entry struct {
 	Grant  Grant  `json:"grant"`
 }
 type State struct {
-	Context session.AccessContext `json:"context"`
-	Entries map[string]Entry      `json:"entries"`
+	RetainedAssignment bool                  `json:"retained_assignment,omitzero"`
+	Context            session.AccessContext `json:"context"`
+	Entries            map[string]Entry      `json:"entries"`
 }
 type Client struct {
 	HTTP *http.Client
@@ -210,6 +211,10 @@ func (c Client) call(ctx context.Context, cfg Config, body any) (Grant, error) {
 	return out, nil
 }
 func (c Client) Issue(ctx context.Context, cfg Config, service string, access session.AccessContext, services ...string) (Grant, error) {
+	return c.IssueForRequest(ctx, cfg, service, access, false, services...)
+}
+
+func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, services ...string) (Grant, error) {
 	body := map[string]any{"operation": "issue", "request_id": uuid.New(), "service": service, "invocation_id": access.InvocationID}
 	if len(cfg.ProjectServices) > 0 {
 		selected := []string{}
@@ -225,6 +230,12 @@ func (c Client) Issue(ctx context.Context, cfg Config, service string, access se
 		a, witness, err := c.confirm(ctx, cfg, service, access, true)
 		if err != nil {
 			return Grant{}, err
+		}
+		if retained {
+			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest); err != nil {
+				return Grant{}, err
+			}
+			body["retain_assignment"] = true
 		}
 		body["operation"] = "issue_assignment"
 		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": a.Audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": a.Author, "readers": a.Readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
@@ -328,9 +339,41 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 	}
 	return a, witness, nil
 }
-func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant) (Grant, error) {
+
+// ConfirmLease uses only the signed assignment already admitted to the running
+// invocation. New admissions and explicit audience/disclosure checks use Confirm.
+func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool) error {
+	if retained {
+		if access.Assignment == nil {
+			return session.Problem(403, "active_assignment_unconfirmed", "Missing admitted assignment.")
+		}
+		a, err := agentcontract.Decode(*access.Assignment)
+		if err != nil {
+			return session.Problem(403, "active_assignment_unconfirmed", "Invalid admitted assignment.")
+		}
+		return c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest)
+	}
+	return c.Confirm(ctx, cfg, service, access)
+}
+
+// ConfirmStoredAssignment is called only with the authority persisted by successful admission.
+func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext, digest string) error {
+	denied := session.Problem(403, "active_assignment_unconfirmed", "Active assignment could not be confirmed.")
+	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || access.Assignment == nil {
+		return denied
+	}
+	a, err := agentcontract.Decode(*access.Assignment)
+	if err != nil || !a.RetainsPermissions() || a.InvocationID != access.InvocationID ||
+		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID ||
+		a.Confirmation.Digest != digest || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+		return denied
+	}
+	return nil
+}
+
+func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant, retained bool) (Grant, error) {
 	if cfg.Protocol == agentcontract.Version {
-		if _, _, err := c.confirm(ctx, cfg, service, access, false); err != nil {
+		if err := c.ConfirmLease(ctx, cfg, service, access, retained); err != nil {
 			return Grant{}, err
 		}
 	}

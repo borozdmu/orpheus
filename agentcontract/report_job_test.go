@@ -1,7 +1,9 @@
 package agentcontract
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -71,5 +73,28 @@ func TestReportJobClosureBindsEveryField(t *testing.T) {
 	r.Outcome = "pending"
 	if r.Seal(key) == nil || r.Verify(key) {
 		t.Fatal("unconfirmed outcome accepted")
+	}
+}
+
+func TestAssignmentRequestBoundToBodySessionAndKey(t *testing.T) {
+	key := uuid.New()
+	secret := "trusted-connector-test-signing-key-00000"
+	for _, path := range []string{"/api/v1/sessions", "/api/v1/sessions/" + uuid.NewString() + "/runs"} {
+		body := "original task"
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.test"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Idempotency-Key", key.String())
+		if err = SignAssignmentRequest(req, secret); err != nil {
+			t.Fatal(err)
+		}
+		sig := req.Header.Get(AssignmentRequestHeader)
+		digest := sha256.Sum256([]byte(body))
+		if !VerifyAssignmentRequest(secret, path, key, digest, sig) || VerifyAssignmentRequest(secret, path, uuid.New(), digest, sig) ||
+			VerifyAssignmentRequest(secret, "/api/v1/sessions/"+uuid.NewString()+"/runs", key, digest, sig) ||
+			VerifyAssignmentRequest(secret, path, key, sha256.Sum256([]byte("other")), sig) || VerifyReportRequest(secret, key, digest, sig) {
+			t.Fatal("assignment signature binding")
+		}
 	}
 }

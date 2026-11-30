@@ -20,7 +20,7 @@ import (
 
 // The provider call deliberately runs outside admission's transaction and locks.
 func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecredentials.State, error) {
-	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}}
+	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment}
 	if a.RunID != uuid.Nil {
 		return state, nil
 	}
@@ -61,7 +61,7 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		if err := a.AccessContext.Validate(); err != nil {
 			return state, err
 		}
-		grant, err := s.CredentialClient.Issue(ctx, *cfg, code, *a.AccessContext, slices.Concat(codes, a.Services)...)
+		grant, err := s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, a.RetainAssignment, slices.Concat(codes, a.Services)...)
 		if err != nil {
 			return state, err
 		}
@@ -84,7 +84,7 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 		}
 		if saved.Context.Assignment != nil && len(a.Messages) != 0 {
 			task, err := agentcontract.Decode(*saved.Context.Assignment)
-			if err != nil || task.ReportJob != nil {
+			if err != nil || task.ReportJob != nil || saved.RetainedAssignment {
 				return session.Problem(403, "report_job_input_denied", "A new message requires its own assignment.")
 			}
 		}
@@ -255,13 +255,19 @@ func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
 
 // ConfirmInvocation is server-to-server only. It uses persisted authority and
 // trusted connector endpoints; the caller cannot choose readers or delivery.
-func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID) error {
+func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, digest *string) error {
 	denied := session.Problem(403, "audience_unconfirmed", "Current run audience could not be confirmed.")
 	row, err := db.New(s.Pool).InvocationRun(ctx, invocation)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || row.CancelRequestedAt != nil || row.Status == "completed" || row.Status == "failed" || row.Status == "cancelled" {
 		return denied
 	}
 	state, err := s.ServiceCredentials(ctx, row.SessionID, row.ID)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || state.Expired(time.Now()) || state.Context.InvocationID != invocation {
 		return denied
 	}
@@ -270,7 +276,14 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID) err
 		if entry.Config.Protocol == "" {
 			continue
 		}
-		if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {
+		if digest != nil {
+			if !state.RetainedAssignment {
+				return denied
+			}
+			if err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest); err != nil {
+				return err
+			}
+		} else if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {
 			_, _ = s.Cancel(ctx, row.SessionID, row.ID)
 			return denied
 		}
@@ -280,6 +293,9 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID) err
 		return denied
 	}
 	current, err := db.New(s.Pool).InvocationRun(ctx, invocation)
+	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+	}
 	if err != nil || current.CancelRequestedAt != nil || current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" {
 		return denied
 	}

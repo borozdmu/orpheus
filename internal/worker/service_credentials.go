@@ -43,7 +43,7 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	changed := false
 	for code, entry := range state.Entries {
 		if entry.Config.Protocol != "" && !time.Now().Before(e.credentialsRetryAt["audience:"+code]) {
-			if err := e.Store.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {
+			if err := e.Store.CredentialClient.ConfirmLease(ctx, entry.Config, code, state.Context, state.RetainedAssignment); err != nil {
 				return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "audience", err))
 			}
 			e.credentialsRetryAt["audience:"+code] = time.Now().Add(15 * time.Second)
@@ -55,7 +55,7 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 			continue
 		}
 		e.credentialsRetryAt[code] = time.Now().Add(10 * time.Second)
-		grant, err := e.Store.CredentialClient.RenewConfirmed(ctx, entry.Config, code, state.Context, entry.Grant)
+		grant, err := e.Store.CredentialClient.RenewConfirmed(ctx, entry.Config, code, state.Context, entry.Grant, state.RetainedAssignment)
 		if err != nil {
 			// A refusal stops the run now. An unavailable provider is retried while
 			// the current lease is valid; the lease itself still bounds access.
