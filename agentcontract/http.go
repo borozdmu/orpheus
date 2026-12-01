@@ -26,6 +26,12 @@ func Handler(secret func() string, confirm func(context.Context, Assignment) err
 // ReportStageHandler allows a registered report stage to confirm its signed journal entry.
 // The default witness requirement still applies to every other service and assignment.
 func ReportStageHandler(secret func() string, confirm, confirmStage func(context.Context, Assignment) error) http.Handler {
+	return ConnectorHandler(secret, confirm, confirmStage, nil)
+}
+
+// ConnectorHandler keeps private group requests on a separate verifier. An
+// ordinary private-dialog witness alone cannot authorize group connections.
+func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivateGroup func(context.Context, Assignment) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		key := secret()
@@ -43,6 +49,16 @@ func ReportStageHandler(secret func() string, confirm, confirmStage func(context
 		verify := confirm
 		switch r.Header.Get("X-Orpheus-Witness") {
 		case "":
+			if a.PrivateGroup != nil {
+				http.Error(w, "private request witness required", http.StatusForbidden)
+				return
+			}
+		case "private-group.v1":
+			if a.PrivateGroup == nil || confirmPrivateGroup == nil {
+				http.Error(w, "private request unavailable", http.StatusForbidden)
+				return
+			}
+			verify = confirmPrivateGroup
 		case "report-job.v1":
 			if a.ReportJob == nil || confirmStage == nil {
 				http.Error(w, "report stage unavailable", http.StatusForbidden)
@@ -62,6 +78,9 @@ func ReportStageHandler(secret func() string, confirm, confirmStage func(context
 	})
 }
 func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
+	if a.PrivateGroup != nil {
+		return confirm(ctx, client, endpoint, secret, a, "private-group.v1")
+	}
 	return confirm(ctx, client, endpoint, secret, a, "")
 }
 

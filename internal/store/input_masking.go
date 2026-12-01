@@ -41,6 +41,16 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if err := a.validate(); err != nil {
 		return session.Acceptance{}, err
 	}
+	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
+		task, err := agentcontract.Decode(*a.AccessContext.Assignment)
+		if err != nil {
+			return session.Acceptance{}, err
+		}
+		if task.PrivateGroup != nil && (!a.RetainAssignment || a.Create == nil || a.Create.AllowMultipleRuns ||
+			len(a.Messages) != 1 || a.Messages[0].Text != task.Text || a.Create.ExternalKey == nil || *a.Create.ExternalKey != task.Delivery.Thread) {
+			return session.Acceptance{}, session.Problem(403, "private_request_unconfirmed", "A private group request requires one dedicated signed session.")
+		}
+	}
 	// The connector signs the wire input, before the trusted privacy filter transforms it.
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil && len(a.Messages) == 1 {
 		a.reportInputDigest = agentcontract.ReportInputSHA256(a.Messages[0].Text)

@@ -178,3 +178,59 @@ func TestRetainedMarkAssignmentUsesOneAdmissionAndKeepsDisclosureChecks(t *testi
 		t.Fatal("must not replace parent permission")
 	}
 }
+
+func TestPrivateGroupSendsChosenGroupToProviderOnce(t *testing.T) {
+	key := strings.Repeat("x", 40)
+	t.Setenv("MARK_TEST_KEY", key)
+	owner := agentcontract.Principal{ID: "10", PrincipalID: "21", Namespace: "telegram:dm"}
+	member := owner
+	member.Namespace = "telegram:team"
+	peer := agentcontract.Principal{ID: "11", PrincipalID: "31", Namespace: member.Namespace}
+	group := agentcontract.PrivateGroup{UpdateID: 88, Author: member, Readers: []agentcontract.Principal{peer, member}, Audience: agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelType: "telegram-managed", ChannelID: "-70", Complete: true}}
+	task := agentcontract.Assignment{PrivateGroup: &group, Schema: agentcontract.Version, Agent: "mark", InvocationID: uuid.New(), Author: owner, Readers: []agentcontract.Principal{owner},
+		Audience: agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelType: "telegram-private", ChannelID: "10", Complete: true}, Delivery: agentcontract.Route{Connector: "telegram", Source: "bot", Chat: "10", Thread: uuid.NewString(), Message: "100"}, Text: "lookup", Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC(), Revision: "r"}}
+	if err := task.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(task)
+	access := session.AccessContext{Assignment: new(json.RawMessage(raw)), InvocationID: task.InvocationID, Subject: session.AccessSubject{Namespace: owner.Namespace, ID: owner.ID}, ContextObservedAt: task.Confirmation.ObservedAt}
+	stable := testGrant()
+	var checks, issues atomic.Int32
+	mux := http.NewServeMux()
+	mux.Handle("/audience", agentcontract.ConnectorHandler(func() string { return key }, nil, nil, func(context.Context, agentcontract.Assignment) error { checks.Add(1); return nil }))
+	mux.HandleFunc("/provider", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Operation  string
+			Retain     bool `json:"retain_assignment"`
+			Assignment struct {
+				Author   agentcontract.Principal
+				Audience agentcontract.Audience
+				Readers  []agentcontract.Principal
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Operation == "issue_assignment" {
+			issues.Add(1)
+			if !body.Retain || body.Assignment.Author != member || body.Assignment.Audience.ChannelID != group.Audience.ChannelID || len(body.Assignment.Readers) != 2 || body.Assignment.Readers[0] != peer {
+				t.Error("wrong group provider scope")
+			}
+		}
+		_ = json.NewEncoder(w).Encode(stable)
+	})
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+	cfg := Config{Protocol: agentcontract.Version, Endpoint: srv.URL + "/provider", SecretEnv: "MARK_TEST_KEY", AudienceEndpoint: srv.URL + "/audience", AudienceSecretEnv: "MARK_TEST_KEY", TokenFile: "~/.kord/run.token"}
+	c := Client{HTTP: srv.Client()}
+	g, err := c.IssueForRequest(t.Context(), cfg, "kord", access, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.RenewConfirmed(t.Context(), cfg, "kord", access, g, true); err != nil {
+		t.Fatal(err)
+	}
+	if issues.Load() != 1 || checks.Load() != 1 {
+		t.Fatalf("issues %d confirmations %d", issues.Load(), checks.Load())
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,7 +42,18 @@ type Confirmation struct {
 	Digest     string    `json:"digest"`
 	Receipt    string    `json:"receipt"`
 }
+
+// PrivateGroup binds an authenticated private request to the group whose data
+// policy applies. The delivery route and its readers still describe the requester.
+type PrivateGroup struct {
+	Author   Principal   `json:"author"`
+	UpdateID int64       `json:"update_id"`
+	Audience Audience    `json:"audience"`
+	Readers  []Principal `json:"readers"`
+}
+
 type Assignment struct {
+	PrivateGroup    *PrivateGroup              `json:"private_group,omitzero"`
 	Audience        Audience                   `json:"audience"`
 	ProviderContext map[string]json.RawMessage `json:"provider_context"`
 	Schema          string                     `json:"schema"`
@@ -80,17 +92,10 @@ func (a Assignment) Validate() error {
 	if !plain(a.Delivery.Source) || !plain(a.Delivery.Chat) || !plain(a.Delivery.Message) {
 		return fail
 	}
-	seen := map[string]bool{}
-	author := false
-	for _, r := range a.Readers {
-		key := r.Namespace + ":" + r.ID
-		if !plain(r.Namespace) || !plain(r.ID) || !plain(r.PrincipalID) || seen[key] {
-			return fail
-		}
-		seen[key] = true
-		author = author || r == a.Author
+	if !validReaders(a.Readers, a.Author) {
+		return fail
 	}
-	if !author {
+	if a.PrivateGroup != nil && !a.validPrivateGroup() {
 		return fail
 	}
 	for _, f := range a.Attachments {
@@ -99,6 +104,41 @@ func (a Assignment) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validReaders(readers []Principal, author Principal) bool {
+	if len(readers) == 0 || len(readers) > 4096 {
+		return false
+	}
+	seen := map[string]bool{}
+	found := false
+	for _, r := range readers {
+		key := r.Namespace + ":" + r.ID
+		if !plain(r.Namespace) || !plain(r.ID) || !plain(r.PrincipalID) || seen[key] {
+			return false
+		}
+		seen[key] = true
+		found = found || r == author
+	}
+	return found
+}
+
+func (a Assignment) validPrivateGroup() bool {
+	g := a.PrivateGroup
+	_, parent := a.ProviderContext["mcp_parent"]
+	group, err := strconv.ParseInt(g.Audience.ChannelID, 10, 64)
+	owner, errOwner := strconv.ParseInt(a.Author.ID, 10, 64)
+	message, errMessage := strconv.ParseInt(a.Delivery.Message, 10, 64)
+	return !parent && a.ReportJob == nil && len(a.Attachments) == 0 && a.Author.BotID == "" &&
+		err == nil && group < 0 && strconv.FormatInt(group, 10) == g.Audience.ChannelID &&
+		errOwner == nil && owner > 0 && strconv.FormatInt(owner, 10) == a.Author.ID &&
+		errMessage == nil && message > 0 && strconv.FormatInt(message, 10) == a.Delivery.Message &&
+		g.UpdateID > 0 && a.Delivery.Chat == a.Author.ID && canonicalID(a.Delivery.Thread) &&
+		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-private" &&
+		len(a.Readers) == 1 && a.Readers[0] == a.Author && g.Audience.Validate() == nil &&
+		g.Audience.Instance == a.Audience.Instance && g.Audience.Kind == "exact" && g.Audience.ChannelType == "telegram-managed" &&
+		g.Author.ID == a.Author.ID && g.Author.PrincipalID == a.Author.PrincipalID && g.Author.BotID == "" &&
+		validReaders(g.Readers, g.Author) && !slices.ContainsFunc(g.Readers, func(r Principal) bool { return r.Namespace != g.Author.Namespace })
 }
 
 // Digest covers the entire immutable assignment, including route, author, text,

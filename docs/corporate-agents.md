@@ -39,3 +39,5 @@ author namespace both equal `skillum:<workspace UUID>`. The audience is
 reader. The channel and message IDs are canonical UUIDs. Attachment and thread
 fields are empty. The server-configured connector must reconfirm the participant's
 membership, agent admission and dialog ownership on protected operations.
+
+A private group request starts one isolated session from a verified private Telegram input. The private recipient is its author. The connector confirms the original private request and current group roster through the dedicated `private-group.v1` witness. The data provider receives the group audience. The private request produces no Telegram deliveries.
