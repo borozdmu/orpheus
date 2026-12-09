@@ -28,6 +28,27 @@ type NativeItem struct {
 	Changes          json.RawMessage `json:"changes"`
 	ExitCode         *int            `json:"exitCode"`
 }
+
+// Codex uses structured content for messages and strings for reasoning.
+// Only messages contribute content to the public history.
+func (item *NativeItem) UnmarshalJSON(raw []byte) error {
+	type fields NativeItem
+	var wire struct {
+		fields
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return err
+	}
+	if len(wire.Content) > 0 && (strings.EqualFold(wire.Type, "userMessage") || strings.EqualFold(wire.Type, "agentMessage")) {
+		if err := json.Unmarshal(wire.Content, &wire.fields.Content); err != nil {
+			return err
+		}
+	}
+	*item = NativeItem(wire.fields)
+	return nil
+}
+
 type NativeTurn struct {
 	ID     string          `json:"id"`
 	Status string          `json:"status"`

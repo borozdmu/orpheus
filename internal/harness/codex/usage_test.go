@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/orpheus-agents/orpheus/internal/harness"
+
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
@@ -72,5 +74,45 @@ func TestUsageNotificationsSurviveUntilCommit(t *testing.T) {
 				t.Fatal(last.Usage, err)
 			}
 		})
+	}
+}
+
+func TestReasoningContentPreservesTurnAndUsage(t *testing.T) {
+	const raw = `{"id":"thread","turns":[{"id":"turn","status":"completed","items":[
+		{"id":"q","type":"userMessage","content":[{"type":"text","text":"question"}]},
+		{"id":"r","type":"reasoning","content":["private"]},
+		{"id":"tool","type":"commandExecution","status":"completed"},
+		{"id":"a","type":"agentMessage","phase":null,"text":"answer"}
+	]}]}`
+	var thread Thread
+	if err := json.Unmarshal([]byte(raw), &thread); err != nil {
+		t.Fatal(err)
+	}
+	if thread.Turns[0].Items[1].Content != nil {
+		t.Fatal("reasoning content retained")
+	}
+	driver, _, _ := fixtureDriver(t, &thread)
+	driver.rpc.receive(t.Context(), []byte(`{"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn","tokenUsage":{"total":{"inputTokens":90,"outputTokens":10,"totalTokens":100}}}}`))
+	snapshot, err := driver.Snapshot(t.Context(), "thread", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Turns) != 1 || snapshot.Turns[0].Status != session.Completed {
+		t.Fatal(snapshot.Turns)
+	}
+	items := snapshot.Turns[0].Items
+	if len(items) != 3 || items[0].Text != "question" || items[1].Type != "tool" || items[2].Text != "answer" {
+		t.Fatal(items)
+	}
+	want := []harness.UsageReport{{ContextID: "thread", TurnID: "turn", Total: session.Usage{InputTokens: 90, OutputTokens: 10, TotalTokens: 100}}}
+	if !reflect.DeepEqual(snapshot.Usage, want) {
+		t.Fatal(snapshot.Usage)
+	}
+}
+
+func TestMessageContentRejectsMalformedParts(t *testing.T) {
+	var item NativeItem
+	if err := json.Unmarshal([]byte(`{"type":"userMessage","content":["invalid"]}`), &item); err == nil {
+		t.Fatal("malformed message accepted")
 	}
 }
