@@ -17,6 +17,7 @@ const terminalFixture = `{"type":"session_meta","payload":{"id":"thread"}}
 {"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"id":"user","type":"UserMessage","content":[{"text":"Ordinary billing question"}]}}}
 {"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"id":"progress","type":"AgentMessage","phase":"commentary","content":[{"text":"Checking"}]}}}
 {"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"id":"tool","type":"CommandExecution","command":["kord","data","sql"],"status":"completed","exit_code":0,"aggregated_output":"only last output chunk"}}}
+{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"id":"internal","type":"Reasoning","content":["private"]}}}
 {"type":"event_msg","payload":{"type":"item_started","turn_id":"turn","item":{"id":"placeholder","type":"AgentMessage","content":[{"text":"Never deliver"}]}}}
 {"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn","item":{"id":"final","type":"AgentMessage","phase":"final_answer","content":[{"text":"1260.224 RUB"}]}}}
 {"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}
