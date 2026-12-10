@@ -70,7 +70,7 @@ lint-go: tools
 	$(RUN) golangci-lint run --build-tags live ./...
 
 lint-api: tools
-	$(RUN) redocly lint --config redocly.yaml api/openapi.yaml
+	$(RUN) redocly lint --config redocly.yaml api/openapi.yaml api/run-authority.yaml
 
 lint-docker: tools
 	$(RUN) hadolint .docker/app/dev/Dockerfile .docker/app/prod/Dockerfile .docker/tools/Dockerfile
