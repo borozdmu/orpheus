@@ -27,17 +27,20 @@ does not prove physical user presence.
 
 The existing assignment's `delivery.thread` is not a transport thread: Telegram
 stores a conversation UUID there, while forum delivery uses the separate topic ID.
-Do not infer a topic from it. An authenticated, tenant- and connector-owned route
-verifier must resolve the admitted assignment digest and invocation against its
-trusted journal and return the exact canonical connector/source/chat/topic route.
-The request contains `{request_id, invocation_id, assignment_digest, connector,
-source, chat}` as untrusted assertions; the response contains these binding
-fields, `delivery {connector, source, chat, thread}` and server `verified_at`.
-A present empty thread is an explicit no-topic result; missing or null is unknown.
-Unknown, unsupported,
-stale, changed, or ambiguous routes deny. The connector must compare the exact
-assignment digest, actor and registered conversation with its journal and current
-route; response must not contain text, message, token or full assignment. A
+Do not infer a topic from it. **Integration blocker:** an authenticated proof from
+the owning connector must bind the invocation, assignment digest, agent, author,
+and exact canonical connector/source/chat/topic to the trusted connector journal.
+The existing `RunRouteVerificationRequest` lacks agent and author; its fields
+cannot establish this binding. The ordinary audience/roster confirmation does not
+prove the canonical destination or topic either. There is no approved wire
+contract for the missing owner proof: do not infer one from the current in-process
+interface or enable the resolver with it. A future joint Core/connector contract
+must specify how the owner authenticates and validates all of these fields, how
+its proof is bound to the current assignment and journal, and how Core verifies it.
+
+A present empty thread must mean an explicitly confirmed no-topic route; missing
+or null is unknown. Unknown, unsupported, stale, changed, or ambiguous routes
+deny. The response must not contain text, message, token or full assignment. A
 request nonce binds each response, but does not establish freshness. Core checks
 at most one minute of age and five seconds of clock skew both on receipt and
 again after the other external decisions, then rechecks its stored grant,
