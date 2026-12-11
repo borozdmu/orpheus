@@ -229,7 +229,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	_, foreignStore := testServer(t)
 	foreignStore.Schedule = originalVerifier
 	local := socketAuthority(t, s, testAuthorityRequestKey, testAuthorityResponseKey)
-	foreign := socketAuthority(t, foreignStore, [32]byte{7}, [32]byte{8})
+	foreignClient := socketAuthority(t, foreignStore, [32]byte{7}, [32]byte{8})
 	resolve := func(client *http.Client, signing [32]byte, probe store.LocalScheduleSnapshotRequest, status int) schedulewire.SnapshotV2 {
 		t.Helper()
 		probe.RequestID = uuid.New()
@@ -274,8 +274,9 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		return wire
 	}
 	got := resolve(local, testAuthorityRequestKey, req, http.StatusOK)
-	if got.OperatorBinding.WorkspaceID != b.WorkspaceID || got.Delivery.Actor.ID != a.Author.ID || got.DeliveryRoute.Thread != a.Delivery.Thread {
-		t.Fatal("persisted authority differs from signed receipt")
+	wantRoute := schedulewire.DeliveryRoute{Connector: a.Delivery.Connector, Source: a.Delivery.Source, Chat: a.Delivery.Chat, Thread: a.Delivery.Thread}
+	if got.OperatorBinding.WorkspaceID != b.WorkspaceID || got.Delivery.Actor.ID != a.Author.ID || got.DeliveryRoute != wantRoute {
+		t.Fatal("authenticated authority differs from signed receipt")
 	}
 	forgedState := state
 	forgedProof := *state.ScheduleProof
@@ -289,16 +290,16 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolve(local, [32]byte{7}, req, http.StatusUnauthorized)
-	resolve(foreign, [32]byte{7}, req, http.StatusForbidden)
+	resolve(foreignClient, [32]byte{7}, req, http.StatusForbidden)
 	mismatch := req
 	mismatch.Credential = "borrowed-token"
 	resolve(local, testAuthorityRequestKey, mismatch, http.StatusForbidden)
 	mismatch = req
 	mismatch.AssignmentDigest = strings.Repeat("a", 64)
 	resolve(local, testAuthorityRequestKey, mismatch, http.StatusForbidden)
-	public, header, _ := requestHTTP(t, server, http.MethodPost, runAuthorityPath, testAuthorityBody, "key", "")
-	if public != http.StatusNotFound || header.Get(runAuthorityResponseMAC) != "" {
-		t.Fatalf("authority route handled by public API: %d", public)
+	public, header, publicBody := requestHTTP(t, server, http.MethodPost, runAuthorityPath, testAuthorityBody, "key", "")
+	if public != http.StatusNotFound || header.Get(runAuthorityResponseMAC) != "" || bytes.Contains(publicBody, []byte(wantRoute.Thread)) || bytes.Contains(publicBody, []byte(`"delivery_route"`)) {
+		t.Fatalf("public API exposed authority: %d", public)
 	}
 	if snapshot.OperatorBinding != b || snapshot.Delivery.Actor != snapshot.Policy.Actor {
 		t.Fatal("incorrect snapshot")

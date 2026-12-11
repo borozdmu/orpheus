@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -136,12 +137,23 @@ func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, recor
 	return nil
 }
 
-// MarshalJSON is a best-effort top-level guard, not a security boundary.
-// Nested values, alternate types and formatting can still disclose personal data.
-// A future Provider-only transport needs its own bounded, authenticated projection.
+// These guards reduce accidental disclosure, not deliberate access. Only the
+// bounded Provider wire projection should carry a snapshot across processes.
 func (LocalScheduleAssignmentSnapshot) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("local schedule snapshot must not be serialized")
 }
+
+func (LocalScheduleAssignmentSnapshot) String() string         { return "[redacted local schedule snapshot]" }
+func (s LocalScheduleAssignmentSnapshot) GoString() string     { return s.String() }
+func (s LocalScheduleAssignmentSnapshot) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+func (ScheduleDeliveryRoute) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("local schedule delivery route must not be serialized")
+}
+
+func (ScheduleDeliveryRoute) String() string         { return "[redacted local schedule delivery route]" }
+func (r ScheduleDeliveryRoute) GoString() string     { return r.String() }
+func (r ScheduleDeliveryRoute) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 // LocalScheduleSnapshotRequest contains assertions only, never actor authority.
 // A request carries a bearer and must not be logged or serialized.

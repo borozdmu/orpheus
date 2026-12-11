@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,7 +14,7 @@ import (
 
 func TestLocalScheduleSnapshotFieldAllowlist(t *testing.T) {
 	typ := reflect.TypeFor[LocalScheduleAssignmentSnapshot]()
-	want := []string{"Schema", "RequestID", "Challenge", "Purpose", "InvocationID", "CredentialID", "AssignmentDigest", "Agent", "OperatorBinding", "SessionProfile", "LocalRetained", "Kind", "Delivery", "Policy", "ObservedAt", "ExpiresAt"}
+	want := []string{"Schema", "RequestID", "Challenge", "Purpose", "InvocationID", "CredentialID", "AssignmentDigest", "Agent", "OperatorBinding", "SessionProfile", "LocalRetained", "Kind", "Delivery", "DeliveryRoute", "Policy", "ObservedAt", "ExpiresAt"}
 	if typ.NumField() != len(want) {
 		t.Fatalf("unexpected snapshot fields: %d", typ.NumField())
 	}
@@ -38,20 +40,38 @@ func TestLocalScheduleRequestRedactsBearer(t *testing.T) {
 	}
 }
 
+func TestLocalSnapshotAndRouteRejectGenericJSONAndRedactLogs(t *testing.T) {
+	snapshot := LocalScheduleAssignmentSnapshot{
+		Delivery:      ScheduleSide{Actor: ScheduleSubject{ID: "synthetic-private-id"}},
+		DeliveryRoute: ScheduleDeliveryRoute{Chat: "synthetic-private-chat", Thread: "synthetic-private-thread"},
+	}
+	assertRedacted := func(s string) {
+		t.Helper()
+		for _, v := range []string{snapshot.Delivery.Actor.ID, snapshot.DeliveryRoute.Chat, snapshot.DeliveryRoute.Thread} {
+			if strings.Contains(s, v) {
+				t.Fatal("local snapshot or route leaked a private field")
+			}
+		}
+	}
+	for _, value := range []any{snapshot, &snapshot, snapshot.DeliveryRoute, &snapshot.DeliveryRoute} {
+		if data, err := json.Marshal(value); err == nil || len(data) != 0 {
+			t.Fatal("generic serialization accepted a local snapshot or route")
+		}
+		for _, format := range []string{"%v", "%+v", "%#v"} {
+			assertRedacted(fmt.Sprintf(format, value))
+		}
+		var logs bytes.Buffer
+		slog.New(slog.NewJSONHandler(&logs, nil)).Info("synthetic snapshot guard", "value", value)
+		assertRedacted(logs.String())
+	}
+}
+
 func TestLocalSnapshotGuardIsNotAConfidentialityBoundary(t *testing.T) {
-	snapshot := LocalScheduleAssignmentSnapshot{Delivery: ScheduleSide{Actor: ScheduleSubject{ID: "synthetic-private-id"}}}
-	if _, err := json.Marshal(snapshot); err == nil {
-		t.Fatal("top-level guard did not reject serialization")
-	}
-	if raw, err := json.Marshal(snapshot.Delivery); err != nil || !strings.Contains(string(raw), "synthetic-private-id") {
-		t.Fatal("nested value is not protected by the top-level guard")
-	}
-	type alternate LocalScheduleAssignmentSnapshot
-	if raw, err := json.Marshal(alternate(snapshot)); err != nil || !strings.Contains(string(raw), "synthetic-private-id") {
-		t.Fatal("alternate type is not protected by the top-level guard")
-	}
-	if !strings.Contains(fmt.Sprintf("%+v", snapshot), "synthetic-private-id") {
-		t.Fatal("formatted logging is not protected by the top-level guard")
+	// In-process direct access and alternate types can still reveal data.
+	route := ScheduleDeliveryRoute{Chat: "synthetic-private-chat"}
+	type alternate ScheduleDeliveryRoute
+	if raw, err := json.Marshal(alternate(route)); err != nil || !strings.Contains(string(raw), route.Chat) {
+		t.Fatal("unexpected behavior for unguarded alternate type")
 	}
 }
 

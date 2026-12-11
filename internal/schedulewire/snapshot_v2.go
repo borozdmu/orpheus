@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -51,8 +52,12 @@ type SnapshotV2 struct {
 	OperatorBinding OperatorBinding `json:"operator_binding"`
 }
 
-func (SnapshotV2) String() string   { return "[redacted schedule snapshot v2]" }
-func (SnapshotV2) GoString() string { return "[redacted schedule snapshot v2]" }
+func (SnapshotV2) String() string         { return "[redacted schedule snapshot v2]" }
+func (s SnapshotV2) GoString() string     { return s.String() }
+func (s SnapshotV2) LogValue() slog.Value { return slog.StringValue(s.String()) }
+func (SnapshotV2) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("schedule snapshot v2 must use the dedicated wire encoder")
+}
 
 // FromLocalSnapshotV2 does not perform I/O or authenticate the source. The
 // consumer must authenticate Core, correlate and consume the nonce, and check
@@ -124,7 +129,8 @@ func DecodeV2(raw []byte) (SnapshotV2, error) {
 	return out, nil
 }
 func EncodeV2(s SnapshotV2) ([]byte, error) {
-	raw, err := json.Marshal(s)
+	type wireSnapshot SnapshotV2
+	raw, err := json.Marshal(wireSnapshot(s))
 	if err != nil || len(raw) > MaxBytes {
 		return nil, errInvalid
 	}

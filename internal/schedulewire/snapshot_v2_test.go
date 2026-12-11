@@ -1,7 +1,9 @@
 package schedulewire
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -50,6 +52,22 @@ func TestSnapshotV2ExplicitOperatorTuple(t *testing.T) {
 	duplicate := strings.Replace(string(raw), `"operator_binding":{`, `"operator_binding":{"workspace_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",`, 1)
 	if _, err := DecodeV2([]byte(duplicate)); err == nil {
 		t.Fatal("duplicate accepted")
+	}
+}
+
+func TestSnapshotV2UsesDedicatedProjectionInsteadOfGenericJSONOrLogs(t *testing.T) {
+	s := sampleSnapshotV2(t)
+	if raw, err := json.Marshal(s); err == nil || len(raw) != 0 {
+		t.Fatal("generic serialization exposed the wire snapshot")
+	}
+	var logs bytes.Buffer
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("synthetic snapshot guard", "snapshot", s)
+	if strings.Contains(logs.String(), s.DeliveryRoute.Thread) || !strings.Contains(logs.String(), s.String()) {
+		t.Fatal("snapshot was not redacted in structured logging")
+	}
+	wire, err := EncodeV2(s)
+	if err != nil || !bytes.Contains(wire, []byte(`"thread":"`+s.DeliveryRoute.Thread+`"`)) {
+		t.Fatal("dedicated encoder lost the signed coordinate")
 	}
 }
 
