@@ -70,6 +70,33 @@ func TestScheduleAnchorExactBinding(t *testing.T) {
 	}
 }
 
+func TestScheduleAnchorInstanceHasOneActiveGeneration(t *testing.T) {
+	b := bindingFixture()
+	first := scheduleAnchorEntry{Connector: "telegram", Source: "owner", Agent: "mark", PolicyInstance: "telegram", PolicyChannelType: "telegram-private", PolicyChannelID: "10", ScheduleKeyID: b.KeyID, WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID}
+	second := first
+	second.Connector, second.PolicyInstance, second.PolicyChannelType, second.ScheduleKeyID = "mattermost", "corporate", "D", "another-route"
+	parse := func(second scheduleAnchorEntry) bool {
+		t.Helper()
+		raw, err := json.Marshal(scheduleAnchor{Version: 1, Bindings: []scheduleAnchorEntry{first, second}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := parseScheduleAnchor(raw)
+		return ok
+	}
+	if !parse(second) {
+		t.Fatal("same tenant instance binding was rejected for a distinct route")
+	}
+	second.GenerationID, second.OperatorBindingID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	if parse(second) {
+		t.Fatal("same instance admitted conflicting active generations")
+	}
+	second.InstanceID = "33333333-3333-4333-8333-333333333333"
+	if !parse(second) {
+		t.Fatal("distinct instance in the same workspace was rejected")
+	}
+}
+
 func TestScheduleSecretFingerprintHMACEquivalence(t *testing.T) {
 	a := strings.Repeat("a", 32)
 	if ScheduleSecretFingerprint(a) != ScheduleSecretFingerprint(a+"\x00") {

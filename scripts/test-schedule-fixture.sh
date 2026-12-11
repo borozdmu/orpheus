@@ -48,8 +48,9 @@ put anchor.json <<'EOF'
 ]}
 EOF
 # Shared supervisor fixtures: a and b claim the same immutable operator
-# identity with independent keys; c shares the deployment only.
-for tenant in a b c wrong-tenant symlink wrong-uid; do
+# identity with independent keys; c shares the deployment only. d shares a
+# workspace, but e claims the exact instance with different generation/binding.
+for tenant in a b c d e wrong-tenant symlink wrong-uid; do
   sudo install -d -o root -g "$group" -m 0750 "$dir/$tenant"
 done
 printf '%040d' 0 | tr 0 h | put healthy.key
@@ -72,6 +73,27 @@ PYFIX
 printf '{"tenant_id":"a","anchor_file":"%s/anchor.json","anchor_gid":"%s","secrets":{"schedule-test-ordinary":"%s/ordinary.key","schedule-test-private":"%s/private.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" "$dir" | put a/schedule.json
 printf '{"tenant_id":"b","anchor_file":"%s/shared-b-anchor.json","anchor_gid":"%s","secrets":{"another-key":"%s/rotated.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" | put b/schedule.json
 printf '{"tenant_id":"c","anchor_file":"%s/shared-c-anchor.json","anchor_gid":"%s","secrets":{"healthy-key":"%s/healthy.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" | put c/schedule.json
+for tenant in d e; do
+  case $tenant in
+    d) char=k ;;
+    e) char=m ;;
+  esac
+  printf '%040d' 0 | tr 0 "$char" | put "shared-$tenant.key"
+  python3 - "$dir" "$tenant" <<'PYFIX' | put "shared-$tenant-anchor.json"
+import json, sys
+with open(sys.argv[1] + '/anchor.json') as f:
+    original = json.load(f)
+tenant = sys.argv[2]
+entry = original['bindings'][0]
+entry['schedule_key_id'] = 'another-' + tenant
+entry['generation_id'] = f'0000000{tenant}-0000-4000-8000-000000000001'
+entry['operator_binding_id'] = f'0000000{tenant}-0000-4000-8000-000000000002'
+if tenant == 'd':
+    entry['instance_id'] = '0000000d-0000-4000-8000-000000000003'
+print(json.dumps({'version': 1, 'bindings': [entry]}))
+PYFIX
+  printf '{"tenant_id":"%s","anchor_file":"%s/shared-%s-anchor.json","anchor_gid":"%s","secrets":{"another-%s":"%s/shared-%s.key"},"agent_profiles":{"mark":"default"}}' "$tenant" "$dir" "$tenant" "$group" "$tenant" "$dir" "$tenant" | put "$tenant/schedule.json"
+done
 sudo install -o root -g "$group" -m 0640 "$dir/a/schedule.json" "$dir/wrong-tenant/schedule.json"
 sed 's/"tenant_id":"a"/"tenant_id":"wrong-uid"/' "$dir/a/schedule.json" | put wrong-uid/schedule.json
 sudo chown "65534:$group" "$dir/wrong-uid/schedule.json"

@@ -102,11 +102,13 @@ automatic distributed fence.
 
 Before enabling a tenant resolver, the Core supervisor checks the effective
 HMAC key fingerprints for reuse across all schedule keys and the known process
-API, issuer, encryption and environment values. It also checks global ownership
-of operator binding and generation IDs across the exact anchors it approves.
-Multiple routes can share one binding within the same tenant; tenants may share
-a deployment ID, not a binding or generation. Only the authenticated tenant's
-own approved paths and fingerprints reach its Store. Missing or unsafe files
+API, issuer, encryption and environment values. It also checks ownership of
+operator binding IDs, generation IDs, and exact `(workspace_id, instance_id)`
+pairs across the approved anchors. An instance can have one active generation
+and binding; several routes within its tenant may use that same binding.
+Different tenants can share a workspace for distinct instances and can share a
+deployment. The Provider registry remains authoritative. Only the authenticated
+tenant's own approved paths and fingerprints reach its Store. Missing or unsafe files
 disable only their tenant's schedule admission. Collisions disable all affected
 tenants' schedule admissions without disrupting ordinary API routes.
 

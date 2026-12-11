@@ -137,6 +137,7 @@ func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
 	keyIDs := map[string]bool{}
 	generations := map[string]ScheduleBinding{}
 	operators := map[string]ScheduleBinding{}
+	instances := map[[2]string]ScheduleBinding{}
 	for _, e := range anchor.Bindings {
 		probe := e.binding("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", strings.Repeat("a", 64))
 		key := selector{e.Connector, e.Source, e.Agent, e.PolicyInstance, e.PolicyChannelType, e.PolicyChannelID}
@@ -152,8 +153,12 @@ func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
 		if previous, exists := operators[e.OperatorBindingID]; exists && previous != identity {
 			return scheduleAnchor{}, false
 		}
+		instance := [2]string{e.WorkspaceID, e.InstanceID}
+		if previous, exists := instances[instance]; exists && previous != identity {
+			return scheduleAnchor{}, false
+		}
 		seen[key], keyIDs[e.ScheduleKeyID] = true, true
-		generations[e.GenerationID], operators[e.OperatorBindingID] = identity, identity
+		generations[e.GenerationID], operators[e.OperatorBindingID], instances[instance] = identity, identity, identity
 	}
 	return anchor, true
 }

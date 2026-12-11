@@ -49,6 +49,8 @@ type scheduleKeyFile struct {
 // ScheduleAnchorOwner contains only registry identifiers for supervisor-wide
 // ownership checks. Multiple routes in one tenant may repeat an identity.
 type ScheduleAnchorOwner struct {
+	WorkspaceID       string
+	InstanceID        string
 	OperatorBindingID string
 	GenerationID      string
 }
@@ -81,7 +83,7 @@ func ReadScheduleAnchorInventory(path, gid string) (*ScheduleAnchorInventory, er
 func (i *ScheduleAnchorInventory) Owners() []ScheduleAnchorOwner {
 	owners := make([]ScheduleAnchorOwner, 0, len(i.anchor.Bindings))
 	for _, binding := range i.anchor.Bindings {
-		owners = append(owners, ScheduleAnchorOwner{OperatorBindingID: binding.OperatorBindingID, GenerationID: binding.GenerationID})
+		owners = append(owners, ScheduleAnchorOwner{WorkspaceID: binding.WorkspaceID, InstanceID: binding.InstanceID, OperatorBindingID: binding.OperatorBindingID, GenerationID: binding.GenerationID})
 	}
 	return owners
 }

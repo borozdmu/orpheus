@@ -81,6 +81,7 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 	pathOwner := make(map[string]*tenantScheduleApproval)
 	bindingOwner := make(map[string]*tenantScheduleApproval)
 	generationOwner := make(map[string]*tenantScheduleApproval)
+	instanceOwner := make(map[[2]string]*tenantScheduleApproval)
 	for name, t := range tenants {
 		sc := t.Schedule
 		if sc == nil {
@@ -106,6 +107,13 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 			for _, owner := range anchor.Owners() {
 				claim(bindingOwner, owner.OperatorBindingID)
 				claim(generationOwner, owner.GenerationID)
+				// The same workspace may legitimately have agents in distinct Core
+				// tenants; only its exact instance belongs to a single tenant.
+				instance := [2]string{owner.WorkspaceID, owner.InstanceID}
+				if other := instanceOwner[instance]; other != nil && other != a {
+					a.problem, other.problem = "workspace instance ownership collision", "workspace instance ownership collision"
+				}
+				instanceOwner[instance] = a
 			}
 		}
 		for id, path := range sc.Secrets {

@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,23 +40,31 @@ func TestRealSharedTenantScheduleIsolation(t *testing.T) {
 		}
 	}
 	base := map[string]tenantSettings{}
-	for _, name := range []string{"a", "b", "c", "unconfigured"} {
+	for _, name := range []string{"a", "b", "c", "d", "e", "unconfigured"} {
 		settings, err := readSharedScheduleSettings(dir, gid, name)
 		if err != nil || (name == "unconfigured") != (settings == nil) {
 			t.Fatalf("protected tenant fixture not available: %s: %v", name, err)
 		}
 		base[name] = tenantSettings{APIKeys: []string{strings.Repeat(name, 40)}, Schedule: settings}
 	}
+	pick := func(names ...string) map[string]tenantSettings {
+		out := map[string]tenantSettings{"unconfigured": base["unconfigured"]}
+		for _, name := range names {
+			out[name] = base[name]
+		}
+		return out
+	}
 	for name, tc := range map[string]struct {
 		input map[string]tenantSettings
 		ready map[string]bool
 	}{
-		"operator ownership collision":      {base, map[string]bool{"c": true}},
-		"missing key":                       {maps.Clone(base), map[string]bool{"a": true}},
-		"key collision independent anchors": {maps.Clone(base), map[string]bool{}},
+		"operator ownership collision":         {pick("a", "b", "c"), map[string]bool{"c": true}},
+		"distinct instances in same workspace": {pick("a", "d", "c"), map[string]bool{"a": true, "c": true, "d": true}},
+		"same instance different generations":  {pick("a", "e", "d"), map[string]bool{"d": true}},
+		"missing key":                          {pick("a", "c"), map[string]bool{"a": true}},
+		"key collision independent anchors":    {pick("a", "c"), map[string]bool{}},
 	} {
-		if name != "operator ownership collision" {
-			delete(tc.input, "b")
+		if name == "missing key" || name == "key collision independent anchors" {
 			c := tc.input["c"]
 			settings := *c.Schedule
 			keyPath := filepath.Join(dir, "missing.key")
