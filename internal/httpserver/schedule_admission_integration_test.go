@@ -57,6 +57,10 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	s.CredentialClient.HTTP = issuer.Client()
 	cfg := servicecredentials.Config{Protocol: agentcontract.Version, Endpoint: issuer.URL + "/issue", SecretEnv: "SCHEDULE_TEST_ISSUER", TokenFile: "~/.kord/run.token", AudienceConnectors: map[string]servicecredentials.AudienceConnector{"telegram/bot": {Endpoint: issuer.URL + "/owner", SecretEnv: "SCHEDULE_TEST_OWNER"}}}
 	s.Profiles.Services = map[string]config.Service{"kord": {Name: "Kord", Description: "Synthetic", Provider: &cfg}}
+	modelOnly := s.Profiles.Profiles["default"]
+	modelOnly.Model = new("alternate-model")
+	s.Profiles.Profiles["default--alternate"] = modelOnly
+	s.Profiles.Profiles["foreign-runtime"] = modelOnly
 	anchorPath, gid := os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_GID")
 	verifier := func(path, ordinary string) *servicecredentials.ScheduleVerifier {
 		t.Helper()
@@ -65,7 +69,11 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if !ok {
 			t.Fatal("protected key unreadable")
 		}
-		v, err := servicecredentials.NewScheduleVerifier(path, gid, files, map[string]string{"mark": "default"}, map[string][32]byte{
+		anchor, err := servicecredentials.ReadScheduleAnchorInventory(path, gid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := servicecredentials.NewScheduleVerifier(anchor, files, map[string]string{"mark": "default"}, map[string][32]byte{
 			ordinary: servicecredentials.ScheduleSecretFingerprint(key), privateFile: servicecredentials.ScheduleSecretFingerprint(privateSecret),
 		})
 		if err != nil || !v.Ready() {
@@ -289,18 +297,19 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	runAccess.InvocationID = a.InvocationID
 	runBinding := b
 	runBinding.InvocationID, runBinding.AssignmentDigest = a.InvocationID.String(), a.Confirmation.Digest
-	runEncoded, err := json.Marshal(map[string]any{"messages": body["messages"], "access_context": runAccess, "schedule_agent_binding": runBinding})
+	runEncoded, err := json.Marshal(map[string]any{"messages": body["messages"], "access_context": runAccess, "schedule_agent_binding": runBinding, "model_profile": "default--alternate"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runReq := func(sid uuid.UUID, id string) *http.Request {
-		r := mk(runEncoded, id)
+	runReqWithBody := func(sid uuid.UUID, id string, raw []byte) *http.Request {
+		r := mk(raw, id)
 		r.URL.Path += "/" + sid.String() + "/runs"
 		if err := agentcontract.SignScheduleRequest(r, scheduleSecret); err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
+	runReq := func(sid uuid.UUID, id string) *http.Request { return runReqWithBody(sid, id, runEncoded) }
 	send(runReq(legacy.SessionID, uuid.NewString()), 403)
 	if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, record *store.SessionRecord) error {
 		run, err := store.GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)
@@ -313,6 +322,12 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	wrongModel := bytes.Replace(runEncoded, []byte("default--alternate"), []byte("foreign-runtime"), 1)
+	send(runReqWithBody(accepted.SessionID, uuid.NewString(), wrongModel), 422)
+	tamperKey := uuid.NewString()
+	tampered := runReqWithBody(accepted.SessionID, tamperKey, wrongModel)
+	tampered.Header.Set(agentcontract.ScheduleRequestHeader, runReq(accepted.SessionID, tamperKey).Header.Get(agentcontract.ScheduleRequestHeader))
+	send(tampered, 403)
 	runKey := uuid.NewString()
 	continued := send(runReq(accepted.SessionID, runKey), 202)
 	if !bytes.Equal(continued, send(runReq(accepted.SessionID, runKey), 202)) {
@@ -323,7 +338,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal("wrong continuation")
 	}
 	runState, err := s.ServiceCredentials(t.Context(), continuation.SessionID, continuation.RunID)
-	if err != nil || runState.ScheduleProof == nil || runState.ScheduleProof.SessionConfigSHA256 != state.ScheduleProof.SessionConfigSHA256 {
+	if err != nil || runState.ScheduleProof == nil || runState.ScheduleProof.SessionConfigSHA256 != state.ScheduleProof.SessionConfigSHA256 || runState.ScheduleProof.RunModelSHA256 == "" {
 		t.Fatal("continuation did not inherit exact config")
 	}
 

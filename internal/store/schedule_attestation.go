@@ -44,6 +44,24 @@ func scheduleSessionConfigDigest(record SessionRecord) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// A compatible model-only override is independent of the trusted agent profile.
+// Bind its resolved selection without allowing it to change session authority.
+func scheduleRunModelDigest(ctx context.Context, q db.DBTX, rid uuid.UUID) (string, error) {
+	model, err := db.New(q).GetRunModel(ctx, rid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(model)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:]), nil
+}
+
 func (s *Store) validScheduleProof(state servicecredentials.State, record SessionRecord, sid, rid uuid.UUID) bool {
 	p := state.ScheduleProof
 	if p == nil || p.Version != 2 || p.SessionID != sid || p.RunID != rid || p.Key == uuid.Nil || state.Context.Assignment == nil || p.Binding.InvocationID != state.Context.InvocationID.String() {
@@ -221,6 +239,10 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		}
 		now := time.Now().UTC()
 		if state.Context.InvocationID != req.InvocationID || state.Context.Assignment == nil || state.Expired(now) || !s.validScheduleProof(state, *record, current.SessionID, current.ID) {
+			return denied
+		}
+		modelHash, err := scheduleRunModelDigest(ctx, tx, current.ID)
+		if err != nil || modelHash != state.ScheduleProof.RunModelSHA256 {
 			return denied
 		}
 		if err := s.checkScheduleSessionOrigin(ctx, tx, *record, state.ScheduleProof); err != nil {

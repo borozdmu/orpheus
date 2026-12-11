@@ -76,7 +76,7 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 				return session.Acceptance{}, err
 			}
 		}
-		if profile == "" || s.Schedule.Profile(a.ScheduleProof.Agent) != profile || (a.ModelProfile != nil && *a.ModelProfile != profile) {
+		if profile == "" || s.Schedule.Profile(a.ScheduleProof.Agent) != profile {
 			return session.Acceptance{}, scheduleAdmissionDenied()
 		}
 	}

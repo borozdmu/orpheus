@@ -20,22 +20,26 @@ import (
 )
 
 type tenantScheduleSettings struct {
+	TenantID   string            `json:"tenant_id"`
 	AnchorFile string            `json:"anchor_file"`
 	AnchorGID  string            `json:"anchor_gid"`
 	Secrets    map[string]string `json:"secrets"`
 	Profiles   map[string]string `json:"agent_profiles"`
 }
 
-// The supervisor alone sees the inventory for every tenant. The eventual
-// Store verifier holds only the fingerprints and paths for its own keys.
-func validateTenantScheduleSecrets(tenants []tenantSettings) (map[string][sha256.Size]byte, error) {
-	return validateTenantScheduleSecretsWithReader(tenants, servicecredentials.ReadScheduleKeyFile)
+type tenantScheduleApproval struct {
+	anchor  *servicecredentials.ScheduleAnchorInventory
+	keys    map[string][sha256.Size]byte
+	problem string
 }
 
-func validateTenantScheduleSecretsWithReader(tenants []tenantSettings, read func(string, string) (string, bool)) (map[string][sha256.Size]byte, error) {
-	if !slices.ContainsFunc(tenants, func(t tenantSettings) bool { return t.Schedule != nil }) {
-		return nil, nil
-	}
+// The supervisor alone sees the inventory for every tenant. A failure only
+// disables schedule admission for its owner; collisions taint all claimants.
+func inspectTenantSchedules(tenants map[string]tenantSettings) map[string]*tenantScheduleApproval {
+	return inspectTenantSchedulesWithReaders(tenants, servicecredentials.ReadScheduleKeyFile, servicecredentials.ReadScheduleAnchorInventory)
+}
+
+func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKey func(string, string) (string, bool), readAnchor func(string, string) (*servicecredentials.ScheduleAnchorInventory, error)) map[string]*tenantScheduleApproval {
 	reserved := make(map[[sha256.Size]byte]bool)
 	reserve := func(value string) {
 		if value != "" {
@@ -72,41 +76,83 @@ func validateTenantScheduleSecretsWithReader(tenants []tenantSettings, read func
 			reserve(value)
 		}
 	}
-	approved := map[string][sha256.Size]byte{}
-	for _, t := range tenants {
+	approved := make(map[string]*tenantScheduleApproval)
+	fingerprintOwner := make(map[[sha256.Size]byte]*tenantScheduleApproval)
+	pathOwner := make(map[string]*tenantScheduleApproval)
+	bindingOwner := make(map[string]*tenantScheduleApproval)
+	generationOwner := make(map[string]*tenantScheduleApproval)
+	for name, t := range tenants {
 		sc := t.Schedule
 		if sc == nil {
 			continue
 		}
-		if _, err := operatorfile.Group(sc.AnchorGID); err != nil || !filepath.IsAbs(sc.AnchorFile) || filepath.Clean(sc.AnchorFile) != sc.AnchorFile || len(sc.Secrets) == 0 || len(sc.Profiles) == 0 {
-			return nil, errors.New("invalid tenant schedule configuration")
+		a := &tenantScheduleApproval{keys: make(map[string][sha256.Size]byte)}
+		approved[name] = a
+		if len(sc.Secrets) == 0 || len(sc.Profiles) == 0 {
+			a.problem = "invalid schedule configuration"
+		}
+		// Check each safe readable file even if another setting is already bad:
+		// a second claimant must not leave the first one approved.
+		if anchor, err := readAnchor(sc.AnchorFile, sc.AnchorGID); err != nil {
+			a.problem = "operator anchor unavailable"
+		} else {
+			a.anchor = anchor
+			claim := func(owners map[string]*tenantScheduleApproval, id string) {
+				if owner := owners[id]; owner != nil && owner != a {
+					a.problem, owner.problem = "operator identity collision", "operator identity collision"
+				}
+				owners[id] = a
+			}
+			for _, owner := range anchor.Owners() {
+				claim(bindingOwner, owner.OperatorBindingID)
+				claim(generationOwner, owner.GenerationID)
+			}
 		}
 		for id, path := range sc.Secrets {
 			if !servicecredentials.ValidScheduleKeyID(id) || !filepath.IsAbs(path) || filepath.Clean(path) != path || path == sc.AnchorFile {
-				return nil, errors.New("invalid tenant schedule key file")
+				a.problem = "invalid schedule key file configuration"
+				continue
 			}
-			value, ok := read(path, sc.AnchorGID)
+			if owner := pathOwner[path]; owner != nil {
+				a.problem, owner.problem = "schedule key path collision", "schedule key path collision"
+			}
+			pathOwner[path] = a
+			value, ok := readKey(path, sc.AnchorGID)
 			if !ok || len(value) < 32 {
-				return nil, errors.New("tenant schedule key unavailable")
+				a.problem = "schedule key unavailable"
+				continue
 			}
 			hash := servicecredentials.ScheduleSecretFingerprint(value)
-			if _, exists := approved[path]; reserved[hash] || exists {
-				return nil, errors.New("reused tenant schedule secret")
+			if owner := fingerprintOwner[hash]; owner != nil {
+				a.problem, owner.problem = "schedule key reuse", "schedule key reuse"
 			}
-			reserved[hash], approved[path] = true, hash
+			if reserved[hash] {
+				a.problem = "schedule key reuse"
+			}
+			fingerprintOwner[hash], a.keys[path] = a, hash
 		}
 	}
-	return approved, nil
+	return approved
 }
 
-func configureSchedule(s *store.Store, settings *tenantScheduleSettings, approved map[string][sha256.Size]byte) {
+func configureSchedule(s *store.Store, name string, settings *tenantScheduleSettings, approved *tenantScheduleApproval) {
 	if settings == nil {
 		return
 	}
-	warn := func() { slog.Warn("Schedule admission unavailable: tenant configuration did not validate") }
+	warn := func(reason string) {
+		slog.Warn("Tenant schedule admission unavailable", "tenant", name, "reason", reason)
+	}
+	if approved == nil {
+		warn("schedule inventory missing")
+		return
+	}
+	if approved.problem != "" {
+		warn(approved.problem)
+		return
+	}
 	for _, name := range settings.Profiles {
 		if _, ok := s.Profiles.Profiles[name]; !ok {
-			warn()
+			warn("operator configuration did not validate")
 			return
 		}
 	}
@@ -114,47 +160,65 @@ func configureSchedule(s *store.Store, settings *tenantScheduleSettings, approve
 	if s.Cipher == nil || !slices.ContainsFunc([]*servicecredentials.Config{kord.Provider, kord.AssignmentProvider}, func(c *servicecredentials.Config) bool {
 		return c != nil && c.Protocol == agentcontract.Version && c.Validate() == nil
 	}) {
-		warn()
+		warn("operator configuration did not validate")
 		return
 	}
-	v, err := servicecredentials.NewScheduleVerifier(settings.AnchorFile, settings.AnchorGID, settings.Secrets, settings.Profiles, approved)
+	v, err := servicecredentials.NewScheduleVerifier(approved.anchor, settings.Secrets, settings.Profiles, approved.keys)
 	if err != nil {
-		warn()
+		warn("operator configuration did not validate")
 		return
 	}
 	s.Schedule = v
 }
 
-// Single-tenant serve uses the same protected verifier as serve-shared. Only
-// the path and numeric group (never a key value) may be read from environment.
-// This function is not called by workers.
+// readTenantScheduleSettings is separate from the legacy tenant settings
+// decoder. Only bytes from a protected file may grant schedule authority.
+func readTenantScheduleSettings(path, gid, tenant string) (*tenantScheduleSettings, error) {
+	invalid := errors.New("invalid protected schedule configuration")
+	group, err := operatorfile.Group(gid)
+	if err != nil {
+		return nil, invalid
+	}
+	raw, err := operatorfile.Read(path, group, 1, 65536)
+	if err != nil {
+		return nil, err
+	}
+	var settings tenantScheduleSettings
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&settings) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) || settings.TenantID != tenant {
+		return nil, invalid
+	}
+	return &settings, nil
+}
+
+func readSharedScheduleSettings(root, gid, tenant string) (*tenantScheduleSettings, error) {
+	if root == "" && gid == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || root == "/" || tenant == "" || tenant == "." || tenant == ".." || filepath.Base(tenant) != tenant {
+		return nil, errors.New("invalid shared schedule configuration location")
+	}
+	settings, err := readTenantScheduleSettings(filepath.Join(root, tenant, "schedule.json"), gid, tenant)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return settings, err
+}
+
+// Workers do not call this function. Only config metadata (never a key value)
+// may come from the process environment.
 func configureSingleTenantSchedule(s *store.Store) {
 	path, gid := os.Getenv("ORPHEUS_SCHEDULE_CONFIG_FILE"), os.Getenv("ORPHEUS_SCHEDULE_CONFIG_GID")
 	if path == "" && gid == "" {
 		return
 	}
-	warn := func() { slog.Warn("Schedule admission unavailable: operator configuration did not validate") }
-	group, err := operatorfile.Group(gid)
+	settings, err := readTenantScheduleSettings(path, gid, "")
 	if err != nil {
-		warn()
+		slog.Warn("Schedule admission unavailable: operator configuration did not validate")
 		return
 	}
-	raw, err := operatorfile.Read(path, group, 1, 65536)
-	if err != nil {
-		warn()
-		return
-	}
-	var settings tenantScheduleSettings
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&settings) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
-		warn()
-		return
-	}
-	approved, err := validateTenantScheduleSecrets([]tenantSettings{{APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: &settings}})
-	if err != nil {
-		warn()
-		return
-	}
-	configureSchedule(s, &settings, approved)
+	const tenant = "single"
+	approved := inspectTenantSchedules(map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}})
+	configureSchedule(s, tenant, settings, approved[tenant])
 }

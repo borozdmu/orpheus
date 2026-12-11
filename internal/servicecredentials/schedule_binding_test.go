@@ -52,7 +52,7 @@ func TestScheduleBindingStrict(t *testing.T) {
 	}
 }
 func TestScheduleAnchorMissingDenies(t *testing.T) {
-	if v, err := NewScheduleVerifier("/nonexistent/anchor.json", "42", nil, nil, nil); err == nil || v.Ready() {
+	if v, err := NewScheduleVerifier(nil, nil, nil, nil); err == nil || v.Ready() {
 		t.Fatal("missing trust anchor accepted")
 	}
 }

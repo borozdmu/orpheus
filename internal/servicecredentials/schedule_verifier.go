@@ -46,11 +46,23 @@ type scheduleKeyFile struct {
 	fingerprint [sha256.Size]byte
 }
 
-// NewScheduleVerifier accepts only a structurally valid anchor and matching
-// key files preapproved by the process-wide supervisor. It never falls back
-// to the process environment or uses a path provided by an API caller.
-func NewScheduleVerifier(path, gid string, files, profiles map[string]string, approved map[string][sha256.Size]byte) (*ScheduleVerifier, error) {
-	invalid := errors.New("schedule verifier configuration unavailable")
+// ScheduleAnchorOwner contains only registry identifiers for supervisor-wide
+// ownership checks. Multiple routes in one tenant may repeat an identity.
+type ScheduleAnchorOwner struct {
+	OperatorBindingID string
+	GenerationID      string
+}
+
+// ScheduleAnchorInventory is a validated snapshot of a protected anchor. The
+// verifier pins its fingerprint so a replacement cannot bypass supervisor checks.
+type ScheduleAnchorInventory struct {
+	path, gid   string
+	fingerprint [sha256.Size]byte
+	anchor      scheduleAnchor
+}
+
+func ReadScheduleAnchorInventory(path, gid string) (*ScheduleAnchorInventory, error) {
+	invalid := errors.New("schedule anchor unavailable")
 	group, err := operatorfile.Group(gid)
 	if err != nil {
 		return nil, invalid
@@ -60,15 +72,33 @@ func NewScheduleVerifier(path, gid string, files, profiles map[string]string, ap
 		return nil, invalid
 	}
 	anchor, ok := parseScheduleAnchor(raw)
-	if !ok || len(anchor.Bindings) != len(files) {
+	if !ok {
 		return nil, invalid
 	}
-	v := &ScheduleVerifier{path: path, gid: gid, anchorHash: sha256.Sum256(raw), profiles: maps.Clone(profiles), keys: make(map[string]scheduleKeyFile)}
+	return &ScheduleAnchorInventory{path: path, gid: gid, fingerprint: sha256.Sum256(raw), anchor: anchor}, nil
+}
+
+func (i *ScheduleAnchorInventory) Owners() []ScheduleAnchorOwner {
+	owners := make([]ScheduleAnchorOwner, 0, len(i.anchor.Bindings))
+	for _, binding := range i.anchor.Bindings {
+		owners = append(owners, ScheduleAnchorOwner{OperatorBindingID: binding.OperatorBindingID, GenerationID: binding.GenerationID})
+	}
+	return owners
+}
+
+// NewScheduleVerifier accepts only an anchor and key files preapproved by the
+// supervisor. It never uses an environment fallback or a request path assertion.
+func NewScheduleVerifier(inventory *ScheduleAnchorInventory, files, profiles map[string]string, approved map[string][sha256.Size]byte) (*ScheduleVerifier, error) {
+	invalid := errors.New("schedule verifier configuration unavailable")
+	if inventory == nil || len(inventory.anchor.Bindings) == 0 || len(inventory.anchor.Bindings) != len(files) {
+		return nil, invalid
+	}
+	v := &ScheduleVerifier{path: inventory.path, gid: inventory.gid, anchorHash: inventory.fingerprint, profiles: maps.Clone(profiles), keys: make(map[string]scheduleKeyFile)}
 	seen := make(map[[sha256.Size]byte]bool)
-	for _, binding := range anchor.Bindings {
+	for _, binding := range inventory.anchor.Bindings {
 		file := files[binding.ScheduleKeyID]
 		fingerprint, ok := approved[file]
-		if !ok || seen[fingerprint] || !validSelector(profiles[binding.Agent]) || file == path {
+		if !ok || seen[fingerprint] || !validSelector(profiles[binding.Agent]) || file == inventory.path {
 			return nil, invalid
 		}
 		seen[fingerprint] = true

@@ -48,7 +48,7 @@ func Parent(path string) (*os.File, string, error) {
 		next, err := unix.Openat(fd, component, flags, 0)
 		_ = unix.Close(fd)
 		if err != nil {
-			return nil, "", ErrUnsafe
+			return nil, "", openError(err)
 		}
 		fd = next
 	}
@@ -57,6 +57,13 @@ func Parent(path string) (*os.File, string, error) {
 		return nil, "", ErrUnsafe
 	}
 	return os.NewFile(uintptr(fd), dir), filepath.Base(path), nil
+}
+
+func openError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return os.ErrNotExist
+	}
+	return ErrUnsafe
 }
 
 func secureDirectory(fd int) bool {
@@ -80,7 +87,7 @@ func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
 	defer func() { _ = parent.Close() }()
 	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, ErrUnsafe
+		return nil, openError(err)
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()

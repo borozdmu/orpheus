@@ -865,7 +865,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 					return err
 				}
 			}
-			if err := s.insertCredentials(ctx, tx, record, run.ID, a.ModelProfile, credentials); err != nil {
+			if err := s.insertCredentials(ctx, tx, record, run.ID, credentials); err != nil {
 				return err
 			}
 			record.NextRunNumber++

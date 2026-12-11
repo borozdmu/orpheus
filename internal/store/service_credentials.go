@@ -160,7 +160,7 @@ func (s *Store) sandboxOwner(profile string, state servicecredentials.State) (*s
 	digest := sha256.Sum256(reader)
 	return &session.SandboxOwner{Workspace: scope.Workspace, Role: task.Agent, Dialog: task.Delivery.Chat, Reader: hex.EncodeToString(digest[:])}, nil
 }
-func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record SessionRecord, rid uuid.UUID, modelProfile *string, state servicecredentials.State) error {
+func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record SessionRecord, rid uuid.UUID, state servicecredentials.State) error {
 	sid := record.ID
 	if state.ScheduleProof != nil {
 		proof := *state.ScheduleProof
@@ -170,8 +170,12 @@ func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record Session
 		if err != nil {
 			return err
 		}
+		proof.RunModelSHA256, err = scheduleRunModelDigest(ctx, tx, rid)
+		if err != nil {
+			return err
+		}
 		state.ScheduleProof = &proof
-		if (modelProfile != nil && *modelProfile != record.Configuration.Public.Agent.Profile) || !s.validScheduleProof(state, record, sid, rid) {
+		if !s.validScheduleProof(state, record, sid, rid) {
 			return scheduleAdmissionDenied()
 		}
 		if err := s.checkScheduleSessionOrigin(ctx, tx, record, &proof); err != nil {

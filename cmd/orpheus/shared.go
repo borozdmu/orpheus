@@ -33,7 +33,8 @@ type tenantSettings struct {
 	Database         string                  `json:"database_url"`
 	Encryption       string                  `json:"encryption_key"`
 	IssuerKeys       map[string]string       `json:"issuer_keys"`
-	Schedule         *tenantScheduleSettings `json:"schedule"`
+	Schedule         *tenantScheduleSettings `json:"-"`
+	DraftSchedule    json.RawMessage         `json:"schedule"` // Ignored; never an authority source.
 	ProviderCA       string                  `json:"provider_ca_file"`
 	MaxSessions      int                     `json:"max_concurrent_sessions"`
 	MaxSessionTokens int64                   `json:"default_max_session_tokens"`
@@ -137,7 +138,7 @@ func serveShared(ctx context.Context, root string) error {
 	}
 	// Read all tenant configurations before checking cross-tenant key reuse.
 	tenants := make(map[string]tenantSettings)
-	var all []tenantSettings
+	scheduleRoot, scheduleGID := os.Getenv("ORPHEUS_SHARED_SCHEDULE_ROOT"), os.Getenv("ORPHEUS_SHARED_SCHEDULE_CONFIG_GID")
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -146,13 +147,14 @@ func serveShared(ctx context.Context, root string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.Name(), err)
 		}
+		sc, err := readSharedScheduleSettings(scheduleRoot, scheduleGID, entry.Name())
+		if err != nil {
+			slog.Warn("Tenant schedule admission unavailable: protected configuration did not validate", "tenant", entry.Name())
+		}
+		t.Schedule, t.DraftSchedule = sc, nil
 		tenants[entry.Name()] = t
-		all = append(all, t)
 	}
-	approved, scheduleErr := validateTenantScheduleSecrets(all)
-	if scheduleErr != nil {
-		slog.Warn("Schedule admission unavailable: process key inventory did not validate")
-	}
+	approved := inspectTenantSchedules(tenants)
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
@@ -203,9 +205,7 @@ func serveShared(ctx context.Context, root string) error {
 			return fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
-		if scheduleErr == nil {
-			configureSchedule(storage, t.Schedule, approved)
-		}
+		configureSchedule(storage, entry.Name(), t.Schedule, approved[entry.Name()])
 		handler, err := httpserver.Handler(storage, streams)
 		if err != nil {
 			return fmt.Errorf("%s: API initialization failed", entry.Name())

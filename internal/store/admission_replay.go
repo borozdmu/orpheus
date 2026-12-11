@@ -53,6 +53,13 @@ func (s *Store) replay(ctx context.Context, q db.DBTX, a Admission, op, resource
 			if !s.validScheduleProof(state, record, result.SessionID, result.RunID) || state.ScheduleProof.RequestSHA256 != a.ScheduleProof.RequestSHA256 {
 				return session.Acceptance{}, false, scheduleAdmissionDenied()
 			}
+			modelHash, err := scheduleRunModelDigest(ctx, q, result.RunID)
+			if err != nil {
+				return session.Acceptance{}, false, err
+			}
+			if modelHash != state.ScheduleProof.RunModelSHA256 {
+				return session.Acceptance{}, false, scheduleAdmissionDenied()
+			}
 			if err := s.checkScheduleSessionOrigin(ctx, q, record, state.ScheduleProof); err != nil {
 				return session.Acceptance{}, false, err
 			}

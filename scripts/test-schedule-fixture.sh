@@ -47,6 +47,36 @@ put anchor.json <<'EOF'
   {"connector":"telegram","source":"bot","agent":"mark","policy_instance":"telegram","policy_channel_type":"telegram-managed","policy_channel_id":"-70","schedule_key_id":"schedule-test-private","workspace_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","instance_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","generation_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","policy_agent":"mark","deployment_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","operator_binding_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}
 ]}
 EOF
+# Shared supervisor fixtures: a and b claim the same immutable operator
+# identity with independent keys; c shares the deployment only.
+for tenant in a b c wrong-tenant symlink wrong-uid; do
+  sudo install -d -o root -g "$group" -m 0750 "$dir/$tenant"
+done
+printf '%040d' 0 | tr 0 h | put healthy.key
+python3 - "$dir" <<'PYFIX' | put shared-b-anchor.json
+import json, sys
+with open(sys.argv[1] + '/anchor.json') as f:
+    original = json.load(f)
+entry = original['bindings'][0]
+entry['schedule_key_id'] = 'another-key'
+print(json.dumps({'version': 1, 'bindings': [entry]}))
+PYFIX
+python3 - "$dir" <<'PYFIX' | put shared-c-anchor.json
+import json, sys
+with open(sys.argv[1] + '/anchor.json') as f:
+    original = json.load(f)
+entry = original['bindings'][0]
+entry.update(schedule_key_id='healthy-key', workspace_id='11111111-1111-4111-8111-111111111111', instance_id='22222222-2222-4222-8222-222222222222', generation_id='33333333-3333-4333-8333-333333333333', operator_binding_id='44444444-4444-4444-8444-444444444444')
+print(json.dumps({'version': 1, 'bindings': [entry]}))
+PYFIX
+printf '{"tenant_id":"a","anchor_file":"%s/anchor.json","anchor_gid":"%s","secrets":{"schedule-test-ordinary":"%s/ordinary.key","schedule-test-private":"%s/private.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" "$dir" | put a/schedule.json
+printf '{"tenant_id":"b","anchor_file":"%s/shared-b-anchor.json","anchor_gid":"%s","secrets":{"another-key":"%s/rotated.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" | put b/schedule.json
+printf '{"tenant_id":"c","anchor_file":"%s/shared-c-anchor.json","anchor_gid":"%s","secrets":{"healthy-key":"%s/healthy.key"},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" | put c/schedule.json
+sudo install -o root -g "$group" -m 0640 "$dir/a/schedule.json" "$dir/wrong-tenant/schedule.json"
+sed 's/"tenant_id":"a"/"tenant_id":"wrong-uid"/' "$dir/a/schedule.json" | put wrong-uid/schedule.json
+sudo chown "65534:$group" "$dir/wrong-uid/schedule.json"
+sed 's/"tenant_id":"a"/"tenant_id":"symlink"/' "$dir/a/schedule.json" | put symlink-source.json
+sudo ln -s "$dir/symlink-source.json" "$dir/symlink/schedule.json"
 sudo ln -s "$dir/ordinary.key" "$dir/key-link"
 sudo install -m 0644 "$dir/ordinary.key" "$dir/key-public"
 {

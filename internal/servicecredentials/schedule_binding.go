@@ -61,6 +61,7 @@ type ScheduleAdmissionProof struct {
 	RequestSHA256       string          `json:"request_sha256"`
 	Signature           string          `json:"signature"`
 	ConfigSHA256        string          `json:"config_sha256"`
+	RunModelSHA256      string          `json:"run_model_sha256,omitzero"`
 	SessionConfigSHA256 string          `json:"session_config_sha256"`
 	SessionID           uuid.UUID       `json:"session_id"`
 	RunID               uuid.UUID       `json:"run_id"`

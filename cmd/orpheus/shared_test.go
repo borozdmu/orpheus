@@ -67,20 +67,27 @@ func TestTenantScheduleSecretFingerprints(t *testing.T) {
 	b := tenantSettings{APIKeys: []string{strings.Repeat("b", 32)}, ReadOnlyAPIKeys: []string{strings.Repeat("r", 32)}, IssuerKeys: map[string]string{"ISSUER": strings.Repeat("j", 32)}, Encryption: strings.Repeat("e", 32), Schedule: &tenantScheduleSettings{AnchorFile: "/root/b.json", AnchorGID: "42", Profiles: map[string]string{"agent": "default"}, Secrets: map[string]string{"b": "/root/key-b"}}}
 	files := map[string]string{"/root/key-a": strings.Repeat("s", 32), "/root/key-b": strings.Repeat("t", 32)}
 	read := func(path, gid string) (string, bool) { value, ok := files[path]; return value, ok }
-	if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err != nil {
-		t.Fatal(err)
+	inspect := func() map[string]*tenantScheduleApproval {
+		return inspectTenantSchedulesWithReaders(map[string]tenantSettings{"a": a, "b": b}, read, func(string, string) (*servicecredentials.ScheduleAnchorInventory, error) {
+			return &servicecredentials.ScheduleAnchorInventory{}, nil
+		})
+	}
+	if got := inspect(); got["a"].problem != "" || got["b"].problem != "" {
+		t.Fatal("distinct keys rejected")
 	}
 	t.Setenv("ENV_ENCRYPTION_KEY", base64.URLEncoding.EncodeToString([]byte(strings.Repeat("q", 32))))
-	for _, bad := range []string{files["/root/key-a"], a.APIKeys[0], b.ReadOnlyAPIKeys[0], a.IssuerKeys["ISSUER"], b.Encryption, string([]byte(strings.Repeat("q", 32))), strings.Repeat("a", 32) + "\x00", "short"} {
-		old := files["/root/key-b"]
+	for _, bad := range []string{a.APIKeys[0], b.ReadOnlyAPIKeys[0], a.IssuerKeys["ISSUER"], b.Encryption, strings.Repeat("q", 32), strings.Repeat("a", 32) + "\x00", "short"} {
 		files["/root/key-b"] = bad
-		if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err == nil {
-			t.Fatal("shared or invalid schedule key accepted")
+		if got := inspect(); got["a"].problem != "" || got["b"].problem == "" {
+			t.Fatal("key reuse did not isolate the affected tenant")
 		}
-		files["/root/key-b"] = old
+	}
+	files["/root/key-b"] = files["/root/key-a"]
+	if got := inspect(); got["a"].problem == "" || got["b"].problem == "" {
+		t.Fatal("both key claimants must be disabled")
 	}
 	b.Schedule = nil
-	if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err != nil {
+	if got := inspect(); got["a"].problem != "" || got["b"] != nil {
 		t.Fatal("unconfigured tenant must remain available")
 	}
 }

@@ -73,7 +73,7 @@ func runAuthorityFixture(t *testing.T, private bool) (*Store, session.Acceptance
 	}
 	state := servicecredentials.State{RetainedAssignment: private, Context: session.AccessContext{Assignment: new(json.RawMessage(raw)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: author.Namespace, ID: author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}, Entries: map[string]servicecredentials.Entry{"kord": {Config: cfg, Grant: grant}}}
 	if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
-		if err := s.insertCredentials(t.Context(), tx, *record, accepted.RunID, nil, state); err != nil {
+		if err := s.insertCredentials(t.Context(), tx, *record, accepted.RunID, state); err != nil {
 			return err
 		}
 		run, err := GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)

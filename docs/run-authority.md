@@ -39,19 +39,24 @@ signed CreateRun requires a signed first CreateSession receipt for the same
 exact operator binding and current session configuration; an old unsigned
 session can still run normally but cannot acquire schedule authority. The
 resolved configuration (including encrypted session environment), provider
-configuration, invocation, operation, signed raw request hash, and run and
-session IDs are checked and sealed in the tenant's existing encrypted run
+configuration, invocation, operation, signed raw request hash, compatible
+model-only override (if present), and run and session IDs are checked and sealed in the tenant's existing encrypted run
 credential transaction. Exact retries return the same acceptance only while
 the stored proof still validates. A continued run requires its own new signed
 assignment and idempotency key.
 
 ### Operator provisioning
 
-`serve-shared` selects a tenant by its authenticated API bearer, then uses
-that tenant's optional `schedule` object in its operator settings:
+`serve-shared` selects a tenant by its authenticated API bearer. Optional
+schedule settings are read only from the protected path
+`$ORPHEUS_SHARED_SCHEDULE_ROOT/<tenant-directory>/schedule.json`, with the
+numeric `ORPHEUS_SHARED_SCHEDULE_CONFIG_GID`. The file must contain the exact
+preconfigured tenant directory name as `tenant_id`; a request cannot select
+a tenant or supply a path. Legacy tenant settings never grant schedule authority:
 
 ```json
 {
+  "tenant_id": "tenant-directory",
   "anchor_file": "/opt/orpheus/schedule/anchor.json",
   "anchor_gid": "1520",
   "secrets": {"workspace-a-v1": "/opt/orpheus/schedule/workspace-a-v1.key"},
@@ -59,8 +64,9 @@ that tenant's optional `schedule` object in its operator settings:
 }
 ```
 
-Single-tenant `serve` takes the same object in a protected file pointed to by
-`ORPHEUS_SCHEDULE_CONFIG_FILE` and `ORPHEUS_SCHEDULE_CONFIG_GID`. Workers do not
+Single-tenant `serve` takes the same object with `tenant_id` omitted in a
+protected file pointed to by `ORPHEUS_SCHEDULE_CONFIG_FILE` and
+`ORPHEUS_SCHEDULE_CONFIG_GID`. Workers do not
 load this configuration. Only these metadata values may be supplied in the
 environment; never export a key or copy it to a sandbox. Restrict the
 provisioned file/mount and the dedicated non-root group to unprivileged Core
@@ -96,11 +102,13 @@ automatic distributed fence.
 
 Before enabling a tenant resolver, the Core supervisor checks the effective
 HMAC key fingerprints for reuse across all schedule keys and the known process
-API, issuer, encryption and environment values. Only the authenticated
-tenant's own approved paths and fingerprints reach its Store. Missing,
-colliding or changed files deny schedule evidence. An absent configuration
-does not affect normal runs; an unsafe schedule key inventory disables only
-schedule admission in that process.
+API, issuer, encryption and environment values. It also checks global ownership
+of operator binding and generation IDs across the exact anchors it approves.
+Multiple routes can share one binding within the same tenant; tenants may share
+a deployment ID, not a binding or generation. Only the authenticated tenant's
+own approved paths and fingerprints reach its Store. Missing or unsafe files
+disable only their tenant's schedule admission. Collisions disable all affected
+tenants' schedule admissions without disrupting ordinary API routes.
 
 Coordinate a **separately approved** drain, rotation and restart of Core and
 its owning connectors. Retire the old key IDs and never reuse a generation
