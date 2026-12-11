@@ -45,6 +45,71 @@ paths:
         '404': {description: 'Unknown path, method, or query'}
         '415': {description: Unsupported request content type}
         '503': {description: Core verification unavailable}
+  /internal/v1/schedule-occurrences/dispatch:
+    post:
+      summary: Admit an exact signed Space occurrence
+      operationId: dispatchScheduledOccurrence
+      security:
+        - SpaceOccurrenceMAC: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OccurrenceDispatch'}
+      responses:
+        '200': {$ref: '#/components/responses/OccurrenceAccepted'}
+        '400': {description: Malformed request}
+        '401': {description: Space authentication failed}
+        '403': {description: Dispatch was not authorized}
+        '409': {description: Conflicting occurrence binding}
+        '415': {description: Unsupported request content type}
+        '503': {description: Occurrence admission unavailable}
+  /internal/v1/schedule-occurrences/reconcile:
+    post:
+      summary: Read the committed acceptance of the same occurrence intent
+      operationId: reconcileScheduledOccurrence
+      security:
+        - SpaceOccurrenceMAC: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OccurrenceReconcile'}
+      responses:
+        '200': {$ref: '#/components/responses/OccurrenceAccepted'}
+        '400': {description: Malformed request}
+        '401': {description: Space authentication failed}
+        '403': {description: Occurrence was not authorized}
+        '404': {description: Acceptance cannot be confirmed; no negative proof}
+        '409': {description: Conflicting occurrence binding}
+        '415': {description: Unsupported request content type}
+        '503': {description: Reconciliation unavailable}
+  /internal/v1/schedule-occurrences/terminal:
+    post:
+      summary: Confirm a completed occurrence and exact final text to Box
+      operationId: verifyScheduledOccurrenceTerminal
+      security:
+        - BoxOccurrenceMAC: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OccurrenceTerminalRequest'}
+      responses:
+        '200':
+          description: A point-in-time Core proof; not authorization to deliver.
+          headers:
+            X-Orpheus-Occurrence-Terminal-Response-MAC:
+              required: true
+              schema: {$ref: '#/components/schemas/Hex256'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OccurrenceTerminal'}
+        '400': {description: Malformed request}
+        '401': {description: Box authentication failed}
+        '403': {description: The result could not be confirmed}
+        '415': {description: Unsupported request content type}
+        '503': {description: Terminal verification unavailable}
 components:
   securitySchemes:
     ProviderRequestMAC:
@@ -55,6 +120,26 @@ components:
         Lowercase hexadecimal HMAC-SHA256 with the tenant-specific request key
         over ASCII orpheus.run-authority.request.v1 plus LF, then the exact raw
         request body bytes. Not the run bearer or a public API key.
+    SpaceOccurrenceMAC:
+      type: apiKey
+      in: header
+      name: X-Orpheus-Scheduled-Occurrence-Request-MAC
+      description: Independent Space tenant key. HMAC covers exact path and outer body.
+    BoxOccurrenceMAC:
+      type: apiKey
+      in: header
+      name: X-Orpheus-Occurrence-Terminal-Request-MAC
+      description: Independent Box tenant key. HMAC covers exact request body.
+  responses:
+    OccurrenceAccepted:
+      description: The exact committed Core session and run pair for one Space intent.
+      headers:
+        X-Orpheus-Scheduled-Occurrence-Response-MAC:
+          required: true
+          schema: {$ref: '#/components/schemas/Hex256'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/OccurrenceAcceptance'}
   schemas:
     Hex256: {type: string, pattern: '^[a-f0-9]{64}$'}
     ResolveRequest:
@@ -154,3 +239,69 @@ components:
         policy_agent: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
         deployment_id: {type: string, format: uuid}
         operator_binding_id: {type: string, format: uuid}
+    OccurrenceDispatch:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, intent, intent_signature, request_body]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_request.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        intent: {type: string, description: Unpadded base64url of exact immutable intent JSON.}
+        intent_signature: {$ref: '#/components/schemas/Hex256'}
+        request_body: {type: string, description: Unpadded base64url of exact frozen Core payload.}
+    OccurrenceReconcile:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, intent, intent_signature]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_request.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        intent: {type: string, description: Unpadded base64url of exact immutable intent JSON.}
+        intent_signature: {$ref: '#/components/schemas/Hex256'}
+    OccurrenceAcceptance:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, occurrence_id, intent_sha256, session_id, run_id, accepted_at]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_accepted.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        occurrence_id: {type: string, format: uuid}
+        intent_sha256: {$ref: '#/components/schemas/Hex256'}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        accepted_at: {type: string, format: date-time}
+    OccurrenceTerminalRequest:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, occurrence_id, intent_sha256, session_id, run_id, result_sha256]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_terminal_request.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        occurrence_id: {type: string, format: uuid}
+        intent_sha256: {$ref: '#/components/schemas/Hex256'}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        result_sha256: {$ref: '#/components/schemas/Hex256'}
+    OccurrenceTerminal:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, occurrence_id, intent_sha256, session_id, run_id, registration_digest, target_digest, result_sha256, final_message_id, finished_at, observed_at, expires_at]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_terminal.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        occurrence_id: {type: string, format: uuid}
+        intent_sha256: {$ref: '#/components/schemas/Hex256'}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        registration_digest: {$ref: '#/components/schemas/Hex256'}
+        target_digest: {$ref: '#/components/schemas/Hex256'}
+        result_sha256: {$ref: '#/components/schemas/Hex256'}
+        final_message_id: {type: string, format: uuid}
+        finished_at: {type: string, format: date-time}
+        observed_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
