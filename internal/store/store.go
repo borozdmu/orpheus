@@ -550,6 +550,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
 	RetainAssignment  bool
 	reportInputDigest string
 	ModelProfile      *string
@@ -640,11 +641,12 @@ func fingerprint(a Admission) (string, error) {
 			access = &canonical
 		}
 		value = struct {
-			Value            any                     `json:"value"`
-			AccessContext    *session.AccessContext  `json:"access_context,omitzero"`
-			InputSubjects    []session.AccessSubject `json:"input_subjects,omitzero"`
-			RetainAssignment bool                    `json:"retain_assignment,omitzero"`
-		}{value, access, a.InputSubjects, a.RetainAssignment}
+			Value            any                                        `json:"value"`
+			AccessContext    *session.AccessContext                     `json:"access_context,omitzero"`
+			InputSubjects    []session.AccessSubject                    `json:"input_subjects,omitzero"`
+			RetainAssignment bool                                       `json:"retain_assignment,omitzero"`
+			ScheduleProof    *servicecredentials.ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
+		}{value, access, a.InputSubjects, a.RetainAssignment, a.ScheduleProof}
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {

@@ -123,6 +123,14 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 				if (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" {
 					r = r.WithContext(context.WithValue(r.Context(), reportBodyDigestKey{}, sha256.Sum256(raw)))
 				}
+				if r.URL.Path == "/api/v1/sessions" || strings.HasSuffix(r.URL.Path, "/runs") {
+					var object map[string]json.RawMessage
+					if json.Unmarshal(raw, &object) == nil {
+						if binding, present := object["schedule_agent_binding"]; present {
+							r = r.WithContext(context.WithValue(r.Context(), scheduleBindingKey{}, binding))
+						}
+					}
+				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))
 			}
 			route, params, err := router.FindRoute(r)

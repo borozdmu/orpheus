@@ -402,9 +402,26 @@ components:
                     maxItems: 256
                     items:
                         $ref: '#/components/schemas/AccessSubject'
+        ScheduleAgentBinding:
+            description: Operator binding asserted by the connector and authenticated as part of the raw signed request.
+            type: object
+            additionalProperties: false
+            required: [schema, workspace_id, instance_id, generation_id, policy_agent, deployment_id, operator_binding_id, invocation_id, assignment_digest]
+            properties:
+                schema: {type: string, enum: [schedule-agent-binding.v2]}
+                workspace_id: {type: string}
+                instance_id: {type: string}
+                generation_id: {type: string}
+                policy_agent: {type: string}
+                deployment_id: {type: string}
+                operator_binding_id: {type: string}
+                invocation_id: {type: string}
+                assignment_digest: {type: string}
         CreateSession:
             additionalProperties: false
             properties:
+                schedule_agent_binding:
+                    $ref: '#/components/schemas/ScheduleAgentBinding'
                 access_context:
                     $ref: '#/components/schemas/AccessContext'
                 allow_multiple_runs:
@@ -1212,6 +1229,8 @@ components:
         CreateRun:
             additionalProperties: false
             properties:
+                schedule_agent_binding:
+                    $ref: '#/components/schemas/ScheduleAgentBinding'
                 model_profile:
                     type: string
                     minLength: 1

@@ -20,7 +20,7 @@ import (
 
 // The provider call deliberately runs outside admission's transaction and locks.
 func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecredentials.State, error) {
-	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment}
+	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment, ScheduleProof: a.ScheduleProof}
 	if a.RunID != uuid.Nil {
 		return state, nil
 	}
@@ -161,6 +161,22 @@ func (s *Store) sandboxOwner(profile string, state servicecredentials.State) (*s
 	return &session.SandboxOwner{Workspace: scope.Workspace, Role: task.Agent, Dialog: task.Delivery.Chat, Reader: hex.EncodeToString(digest[:])}, nil
 }
 func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID, state servicecredentials.State) error {
+	if state.ScheduleProof != nil {
+		proof := *state.ScheduleProof
+		proof.SessionID, proof.RunID = sid, rid
+		record, err := GetSession(ctx, tx, sid, false)
+		if err != nil {
+			return err
+		}
+		proof.SessionConfigSHA256, err = scheduleSessionConfigDigest(record)
+		if err != nil {
+			return err
+		}
+		state.ScheduleProof = &proof
+		if !s.validScheduleProof(state, record, sid, rid) {
+			return session.Problem(403, "schedule_admission_unconfirmed", "The schedule binding could not be confirmed.")
+		}
+	}
 	if len(state.Entries) == 0 {
 		return nil
 	}

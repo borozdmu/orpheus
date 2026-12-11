@@ -11,13 +11,48 @@ A store resolver can be exercised with synthetic grant and route verifiers; it m
 not be wired to the handler until both real verifiers and tenant-bound service
 configuration have been reviewed.
 
+## Schedule admission anchor (experimental, disabled without provisioning)
+
+A connector may include `schedule_agent_binding` in the signed CreateSession or
+CreateRun body. Its `schema` is `schedule-agent-binding.v2`; the required strings
+are `workspace_id`, `instance_id`, `generation_id`, `policy_agent`,
+`deployment_id`, `operator_binding_id`, `invocation_id` and `assignment_digest`.
+The ordinary assignment HMAC covers the exact body, endpoint and idempotency key.
+The binding is an assertion, not an operator source. Missing bindings keep normal
+admission behavior but cannot authorize a schedule snapshot; present invalid or
+unsigned bindings fail admission.
+
+Core reads `ORPHEUS_SCHEDULE_BINDINGS_FILE` and
+`ORPHEUS_SCHEDULE_BINDINGS_GID` at each check. The file is a JSON object with
+`version: 1` and a `bindings` array. Each entry contains exact strings
+`connector`, `source`, `agent`, `workspace_id`, `instance_id`, `generation_id`,
+`policy_agent`, `deployment_id`, and `operator_binding_id`. Entries must be
+unique by connector/source/agent/workspace, generation and operator binding.
+A deployment and connector route may serve multiple workspaces; the signed
+workspace and every other tuple field must match the corresponding entry. The file must
+be an absolute, root-owned regular file with one link, mode 0640 and the configured
+numeric group; all ancestors must be root-owned and not group/world writable.
+The Core process must be unprivileged. Symlinks and unsafe or missing files deny.
+Provision it out of band from the authoritative operator registry; never copy
+values from model input. The operator must fence concurrent replacement and retain
+non-reusable generation IDs; rereading a file is not a distributed transaction.
+
+The encrypted run state retains the signed request hash, signature, operator tuple,
+provider and session configuration hashes, invocation and run/session IDs. Core
+rechecks the current file, signature, config, run and bearer for the local snapshot.
+This does not prove current Provider enrollment or rights, and the snapshot has no
+production transport. Old binaries and restored databases need an independent
+rollout/restore epoch fence before enabling any schedule operation.
+
 ## Local classification snapshot (research only)
 
 `SnapshotLocalScheduleAssignment` is a trusted-Go-only local classification of
 persisted Core state. `LocalRetained` is only Core's retained flag; `Kind` only
 classifies the saved signed assignment. Neither asserts Provider grant status,
-current identity, a delivery route or a schedule permission. Challenge echo is
-not bearer validation, caller authentication or replay prevention. The result
+current identity, a delivery route or a schedule permission. It compares a presented
+bearer to the stored grant, but does not check Provider revocation; challenge echo
+is not caller authentication or replay prevention. A bearer does not prove physical
+user presence. Never log the request or bearer. The result
 contains personal identifiers, separate delivery/policy audiences, actors and
 reader identities. Do not log, expose or serialize it. The top-level JSON
 marshal rejection is a best-effort guard, not a security boundary: nested values,

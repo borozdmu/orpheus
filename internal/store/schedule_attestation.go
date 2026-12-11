@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -12,11 +15,58 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
 const LocalScheduleAssignmentSnapshotPurpose = "schedule_assignment"
+
+// A receipt is meaningful only under the current operator and credential
+// configuration. This check is repeated while holding the session transaction.
+func scheduleSessionConfigDigest(record SessionRecord) (string, error) {
+	raw, err := json.Marshal(record.Configuration)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) validScheduleProof(state servicecredentials.State, record SessionRecord, sid, rid uuid.UUID) bool {
+	p := state.ScheduleProof
+	if p == nil || p.Version != 1 || !state.RetainedAssignment || p.SessionID != sid || p.RunID != rid || p.Key == uuid.Nil || state.Context.Assignment == nil || p.Binding.InvocationID != state.Context.InvocationID.String() {
+		return false
+	}
+	a, err := agentcontract.Decode(*state.Context.Assignment)
+	if err != nil || a.InvocationID != state.Context.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source || a.Agent != p.Agent {
+		return false
+	}
+	entry, ok := state.Entries["kord"]
+	if !ok {
+		return false
+	}
+	current := s.Profiles.Services["kord"].ProviderFor(&state.Context)
+	if current == nil {
+		return false
+	}
+	sessionHash, configErr := scheduleSessionConfigDigest(record)
+	if configErr != nil || sessionHash != p.SessionConfigSHA256 {
+		return false
+	}
+	oldHash, e1 := servicecredentials.ScheduleConfigDigest(entry.Config)
+	currentHash, e2 := servicecredentials.ScheduleConfigDigest(*current)
+	raw, err := hex.DecodeString(p.RequestSHA256)
+	if e1 != nil || e2 != nil || err != nil || len(raw) != sha256.Size || p.RequestSHA256 != hex.EncodeToString(raw) || oldHash != p.ConfigSHA256 || currentHash != p.ConfigSHA256 {
+		return false
+	}
+	var digest [sha256.Size]byte
+	copy(digest[:], raw)
+	if p.Path != "/api/v1/sessions" && p.Path != "/api/v1/sessions/"+sid.String()+"/runs" {
+		return false
+	}
+	return servicecredentials.ScheduleAnchorMatches(p.Connector, p.Source, p.Agent, p.Binding) && s.CredentialClient.VerifyAssignmentEnvelope(entry.Config, a, p.Path, p.Key, digest, p.Signature)
+}
 
 // MarshalJSON is a best-effort top-level guard, not a security boundary.
 // Nested values, alternate types and formatting can still disclose personal data.
@@ -26,12 +76,25 @@ func (LocalScheduleAssignmentSnapshot) MarshalJSON() ([]byte, error) {
 }
 
 // LocalScheduleSnapshotRequest contains assertions only, never actor authority.
+// A request carries a bearer and must not be logged or serialized.
+func (LocalScheduleSnapshotRequest) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("local schedule snapshot request must not be serialized")
+}
+
+// String and GoString reduce accidental bearer disclosure in formatted logs.
+// Aliases, reflection and memory dumps can still expose the bearer.
+func (LocalScheduleSnapshotRequest) String() string   { return "[redacted schedule snapshot request]" }
+func (LocalScheduleSnapshotRequest) GoString() string { return "[redacted schedule snapshot request]" }
+
 type LocalScheduleSnapshotRequest struct {
-	RequestID        uuid.UUID
-	Challenge        [32]byte
-	Purpose          string
-	InvocationID     uuid.UUID
-	CredentialID     string
+	RequestID    uuid.UUID
+	Challenge    [32]byte
+	Purpose      string
+	InvocationID uuid.UUID
+	CredentialID string
+	// Credential is a sensitive run bearer, never a caller identity or physical presence proof.
+	// Never log or serialize the request.
+	Credential       string
 	AssignmentDigest string
 }
 
@@ -55,6 +118,7 @@ type LocalScheduleAssignmentSnapshot struct {
 	CredentialID     string
 	AssignmentDigest string
 	Agent            string
+	OperatorBinding  servicecredentials.ScheduleBinding
 	SessionProfile   string
 	LocalRetained    bool
 	Kind             string
@@ -68,8 +132,10 @@ var scheduleDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
-// Trusted Go callers only: no transport, caller authentication, replay or bearer
-// verification is implemented. LocalRetained is Core state, not Provider evidence.
+// Trusted Go callers only: no transport, caller authentication or replay
+// protection is implemented. It checks the presented bearer against the saved
+// credential, but not Provider's active state. LocalRetained is Core state, not
+// Provider evidence.
 // The result contains personal identifiers: do not log, expose or serialize it.
 // It does not prove a route, current identities, Provider status or permission.
 func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalScheduleSnapshotRequest) (LocalScheduleAssignmentSnapshot, error) {
@@ -79,7 +145,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 	if s.RunAuthority == nil || len(s.RunAuthority.AgentProfiles) == 0 || s.Pool == nil {
 		return out, unavailable
 	}
-	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || !scheduleDigest.MatchString(req.AssignmentDigest) {
+	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || !scheduleString(req.Credential, 8192) || !scheduleDigest.MatchString(req.AssignmentDigest) {
 		return out, denied
 	}
 	row, err := db.New(s.Pool).InvocationRun(ctx, req.InvocationID)
@@ -108,11 +174,11 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return unavailable
 		}
 		now := time.Now().UTC()
-		if state.Context.InvocationID != req.InvocationID || state.Context.Assignment == nil || state.Expired(now) {
+		if state.Context.InvocationID != req.InvocationID || state.Context.Assignment == nil || state.Expired(now) || !s.validScheduleProof(state, *record, current.SessionID, current.ID) {
 			return denied
 		}
 		entry, ok := state.Entries["kord"]
-		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || entry.Grant.AccessToken == "" || entry.Grant.ScopeKey == "" {
+		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || subtle.ConstantTimeCompare([]byte(req.Credential), []byte(entry.Grant.AccessToken)) != 1 || entry.Grant.ScopeKey == "" {
 			return denied
 		}
 		a, err := agentcontract.Decode(*state.Context.Assignment)
@@ -150,7 +216,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		if !now.Before(expires) {
 			return denied
 		}
-		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, Policy: policy, ObservedAt: now, ExpiresAt: expires}
+		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, OperatorBinding: state.ScheduleProof.Binding, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, Policy: policy, ObservedAt: now, ExpiresAt: expires}
 		return nil
 	})
 	if err != nil {

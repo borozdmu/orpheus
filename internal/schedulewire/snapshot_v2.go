@@ -1,0 +1,100 @@
+package schedulewire
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"unicode/utf8"
+
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
+	"github.com/orpheus-agents/orpheus/internal/store"
+)
+
+// OperatorBinding is a correlation assertion from the persisted Core receipt.
+// A decoded value is not authenticated and is never a Provider permission.
+type OperatorBinding struct {
+	WorkspaceID       string `json:"workspace_id"`
+	InstanceID        string `json:"instance_id"`
+	GenerationID      string `json:"generation_id"`
+	PolicyAgent       string `json:"policy_agent"`
+	DeploymentID      string `json:"deployment_id"`
+	OperatorBindingID string `json:"operator_binding_id"`
+}
+type SnapshotV2 struct {
+	Snapshot
+	OperatorBinding OperatorBinding `json:"operator_binding"`
+}
+
+func (SnapshotV2) String() string   { return "[redacted schedule snapshot v2]" }
+func (SnapshotV2) GoString() string { return "[redacted schedule snapshot v2]" }
+
+// FromLocalSnapshotV2 does not perform I/O or authenticate the source. The
+// consumer must authenticate Core, correlate and consume the nonce, and check
+// current Provider enrollment and rights independently.
+func FromLocalSnapshotV2(v store.LocalScheduleAssignmentSnapshot) (SnapshotV2, error) {
+	b := v.OperatorBinding
+	if !b.Valid() || b.InvocationID != v.InvocationID.String() || b.AssignmentDigest != v.AssignmentDigest {
+		return SnapshotV2{}, invalid
+	}
+	base, err := FromLocalSnapshot(v)
+	if err != nil {
+		return SnapshotV2{}, err
+	}
+	base.Schema = "schedule_assignment.v2"
+	out := SnapshotV2{Snapshot: base, OperatorBinding: OperatorBinding{WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID}}
+	return out, nil
+}
+
+// DecodeV2 rejects ambiguity and returns an unauthenticated assertion.
+func DecodeV2(raw []byte) (SnapshotV2, error) {
+	if len(raw) == 0 || len(raw) > MaxBytes || !utf8.Valid(raw) || !validUnicodeEscapes(raw) {
+		return SnapshotV2{}, invalid
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	v, err := value(d, 0)
+	if err != nil {
+		return SnapshotV2{}, invalid
+	}
+	if _, err = d.Token(); err != io.EOF {
+		return SnapshotV2{}, invalid
+	}
+	m, ok := keys(v, "schema", "request_id", "challenge", "purpose", "invocation_id", "credential_id", "assignment_digest", "agent", "session_profile", "local_retained", "kind", "delivery", "policy", "observed_at", "expires_at", "operator_binding")
+	if !ok || m["schema"] != "schedule_assignment.v2" {
+		return SnapshotV2{}, invalid
+	}
+	if _, ok = keys(m["operator_binding"], "workspace_id", "instance_id", "generation_id", "policy_agent", "deployment_id", "operator_binding_id"); !ok {
+		return SnapshotV2{}, invalid
+	}
+	delete(m, "operator_binding")
+	m["schema"] = "schedule_assignment.v1"
+	baseRaw, err := json.Marshal(m)
+	if err != nil {
+		return SnapshotV2{}, invalid
+	}
+	base, err := Decode(baseRaw)
+	if err != nil {
+		return SnapshotV2{}, err
+	}
+	var out SnapshotV2
+	d = json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&out) != nil {
+		return SnapshotV2{}, invalid
+	}
+	b := out.OperatorBinding
+	check := servicecredentials.ScheduleBinding{Schema: "schedule-agent-binding.v2", WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID, InvocationID: out.InvocationID, AssignmentDigest: out.AssignmentDigest}
+	if !check.Valid() || base.Snapshot().InvocationID != out.InvocationID {
+		return SnapshotV2{}, invalid
+	}
+	return out, nil
+}
+func EncodeV2(s SnapshotV2) ([]byte, error) {
+	raw, err := json.Marshal(s)
+	if err != nil || len(raw) > MaxBytes {
+		return nil, invalid
+	}
+	if _, err = DecodeV2(raw); err != nil {
+		return nil, invalid
+	}
+	return raw, nil
+}

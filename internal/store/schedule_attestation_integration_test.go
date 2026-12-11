@@ -36,36 +36,22 @@ func scheduleAttestationFixture(t *testing.T, private bool) (*Store, LocalSchedu
 	s.RunAuthority.AgentProfiles = map[string]string{"mark": "default"}
 	var challenge [32]byte
 	challenge[0] = 1
-	return s, LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: grant.CredentialID, AssignmentDigest: a.Confirmation.Digest}
+	return s, LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: grant.CredentialID, Credential: grant.AccessToken, AssignmentDigest: a.Confirmation.Digest}
 }
 
-func TestScheduleAttestationSeparateSignedSides(t *testing.T) {
+func TestScheduleAttestationLegacyWithoutProofDenied(t *testing.T) {
 	for _, private := range []bool{false, true} {
-		t.Run(map[bool]string{false: "ordinary-eligible-nonretained", true: "retained-private"}[private], func(t *testing.T) {
+		t.Run(map[bool]string{false: "ordinary", true: "private"}[private], func(t *testing.T) {
 			s, req := scheduleAttestationFixture(t, private)
-			got, err := s.SnapshotLocalScheduleAssignment(t.Context(), req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.Agent != "mark" || got.LocalRetained != private || got.RequestID != req.RequestID || got.Challenge != req.Challenge || got.ExpiresAt.After(got.ObservedAt.Add(time.Minute)) {
-				t.Fatal("incorrect attestation")
-			}
-			if private {
-				if got.Kind != "private_group" || got.Delivery.Audience.ChannelID != "10" || got.Policy.Audience.ChannelID != "-70" || got.Delivery.Actor.Namespace == got.Policy.Actor.Namespace || len(got.Delivery.Readers) != 1 || len(got.Policy.Readers) != 1 || got.Delivery.Readers[0].Namespace != got.Delivery.Actor.Namespace || got.Policy.Readers[0].Namespace != got.Policy.Actor.Namespace {
-					t.Fatal("private authority conflated")
-				}
-			} else if got.Kind != "ordinary" || got.Delivery.Actor != got.Policy.Actor || got.Delivery.Audience.ChannelID != got.Policy.Audience.ChannelID {
-				t.Fatal("ordinary authority differs")
-			}
-			if _, err := json.Marshal(got); err == nil {
-				t.Fatal("local snapshot must not serialize")
+			if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), req); err == nil {
+				t.Fatal("legacy run without admission proof was accepted")
 			}
 		})
 	}
 }
 
 func TestScheduleAttestationRejectsAssertionsAndRevocation(t *testing.T) {
-	for _, tc := range []string{"no-config", "wrong-profile", "wrong-agent", "zero-challenge", "purpose", "invocation", "credential", "digest", "cancel", "revoke", "lost-grant", "expired-grant", "actor-swap", "forged-signature", "stale-signature"} {
+	for _, tc := range []string{"no-config", "wrong-profile", "wrong-agent", "zero-challenge", "purpose", "invocation", "credential", "wrong-token", "empty-token", "oversized-token", "digest", "cancel", "revoke", "lost-grant", "expired-grant", "actor-swap", "forged-signature", "stale-signature"} {
 		t.Run(tc, func(t *testing.T) {
 			s, req := scheduleAttestationFixture(t, false)
 			row, err := db.New(s.Pool).InvocationRun(t.Context(), req.InvocationID)
@@ -87,6 +73,12 @@ func TestScheduleAttestationRejectsAssertionsAndRevocation(t *testing.T) {
 				req.InvocationID = uuid.New()
 			case "credential":
 				req.CredentialID = "other"
+			case "wrong-token":
+				req.Credential = "other-valid-looking-token"
+			case "empty-token":
+				req.Credential = ""
+			case "oversized-token":
+				req.Credential = strings.Repeat("x", 8193)
 			case "digest":
 				req.AssignmentDigest = strings.Repeat("0", 64)
 			case "cancel":

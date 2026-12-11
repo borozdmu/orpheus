@@ -12,7 +12,7 @@ import (
 
 func TestLocalScheduleSnapshotFieldAllowlist(t *testing.T) {
 	typ := reflect.TypeFor[LocalScheduleAssignmentSnapshot]()
-	want := []string{"Schema", "RequestID", "Challenge", "Purpose", "InvocationID", "CredentialID", "AssignmentDigest", "Agent", "SessionProfile", "LocalRetained", "Kind", "Delivery", "Policy", "ObservedAt", "ExpiresAt"}
+	want := []string{"Schema", "RequestID", "Challenge", "Purpose", "InvocationID", "CredentialID", "AssignmentDigest", "Agent", "OperatorBinding", "SessionProfile", "LocalRetained", "Kind", "Delivery", "Policy", "ObservedAt", "ExpiresAt"}
 	if typ.NumField() != len(want) {
 		t.Fatalf("unexpected snapshot fields: %d", typ.NumField())
 	}
@@ -23,6 +23,18 @@ func TestLocalScheduleSnapshotFieldAllowlist(t *testing.T) {
 	}
 	if _, err := json.Marshal(LocalScheduleAssignmentSnapshot{}); err == nil {
 		t.Fatal("snapshot serialization accepted")
+	}
+}
+
+func TestLocalScheduleRequestRedactsBearer(t *testing.T) {
+	req := LocalScheduleSnapshotRequest{Credential: "synthetic-secret"}
+	if _, err := json.Marshal(req); err == nil {
+		t.Fatal("request serialization accepted")
+	}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if strings.Contains(fmt.Sprintf(format, req), req.Credential) {
+			t.Fatal("request formatting disclosed bearer")
+		}
 	}
 }
 
