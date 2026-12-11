@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -150,12 +151,7 @@ func (a Audience) valid() bool {
 	return true
 }
 func contains(a []string, s string) bool {
-	for _, v := range a {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a, s)
 }
 func (s Side) valid() bool {
 	if !s.Actor.valid(true) || !s.Audience.valid() || len(s.Readers) == 0 || len(s.Readers) > 1000 {
