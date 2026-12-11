@@ -29,10 +29,11 @@ type occurrenceSocketSettings struct {
 }
 
 type occurrenceSettings struct {
-	Tenant    httpserver.OccurrenceTenant `json:"tenant"`
-	Space     occurrenceSocketSettings    `json:"space"`
-	Box       *occurrenceSocketSettings   `json:"box"`
-	IntentKey string                      `json:"intent_key_hex"`
+	Tenant           httpserver.OccurrenceTenant `json:"tenant"`
+	Space            occurrenceSocketSettings    `json:"space"`
+	Box              *occurrenceSocketSettings   `json:"box"`
+	IntentKey        string                      `json:"intent_key_hex"`
+	OtherPrivateGIDs []string                    `json:"other_private_gids"`
 }
 
 func readOccurrenceSettings(path, gid, tenant string) (*occurrenceSettings, error) {
@@ -67,11 +68,35 @@ func sharedOccurrenceSettings(root, gid, tenant string) (*occurrenceSettings, er
 	return s, err
 }
 
+const occurrencePrivateGIDsEnv = "ORPHEUS_OCCURRENCE_OTHER_PRIVATE_GIDS"
+
+func canonicalOccurrenceGroups(groups []string) ([]string, bool) {
+	if groups == nil {
+		return nil, false
+	}
+	ordered := slices.Clone(groups)
+	slices.Sort(ordered)
+	for i, group := range ordered {
+		if _, err := operatorfile.Group(group); err != nil || (i > 0 && group == ordered[i-1]) {
+			return nil, false
+		}
+	}
+	return ordered, true
+}
+
 // Check every claim even when another field in the same file is invalid. No
 // collision may leave another claimant enabled. Known interactive/issuer and
 // schedule keys are reserved, not reusable for a new occurrence purpose.
 func inspectOccurrences(tenants map[string]tenantSettings, cfgs map[string]*occurrenceSettings, gid string) map[string]bool {
 	valid := make(map[string]bool)
+	var launchGroups []string
+	if json.Unmarshal([]byte(os.Getenv(occurrencePrivateGIDsEnv)), &launchGroups) != nil {
+		return valid
+	}
+	launchGroups, ok := canonicalOccurrenceGroups(launchGroups)
+	if !ok {
+		return valid
+	}
 	reserved := make(map[string]bool)
 	groupOwners := map[string]string{}
 	fingerprint := func(key string) string {
@@ -91,6 +116,9 @@ func inspectOccurrences(tenants map[string]tenantSettings, cfgs map[string]*occu
 		}
 	}
 	reserved["group:"+gid] = true
+	for _, group := range launchGroups {
+		reserved["group:"+group] = true
+	}
 	for _, env := range []string{"ORPHEUS_SCHEDULE_CONFIG_GID", "ORPHEUS_SHARED_SCHEDULE_CONFIG_GID"} {
 		reserved["group:"+os.Getenv(env)] = true
 	}
@@ -98,15 +126,11 @@ func inspectOccurrences(tenants map[string]tenantSettings, cfgs map[string]*occu
 		_, v, _ := strings.Cut(entry, "=")
 		reserveKey(v)
 	}
-	for _, name := range []string{"PUBLIC_API_KEYS", "READ_ONLY_API_KEYS", "ORPHEUS_OCCURRENCE_OTHER_PRIVATE_GIDS"} {
+	for _, name := range []string{"PUBLIC_API_KEYS", "READ_ONLY_API_KEYS"} {
 		var entries []string
 		if json.Unmarshal([]byte(os.Getenv(name)), &entries) == nil {
 			for _, v := range entries {
-				if name == "ORPHEUS_OCCURRENCE_OTHER_PRIVATE_GIDS" {
-					reserved["group:"+v] = true
-				} else {
-					reserveKey(v)
-				}
+				reserveKey(v)
 			}
 		}
 	}
@@ -145,12 +169,27 @@ func inspectOccurrences(tenants map[string]tenantSettings, cfgs map[string]*occu
 		}
 		groupOwners[value] = tenant
 	}
+	identityOwners := map[string]string{}
+	claimIdentity := func(name, identity string) {
+		if prior, ok := identityOwners[identity]; ok && prior != name {
+			valid[name], valid[prior] = false, false
+		}
+		identityOwners[identity] = name
+	}
 	for name, cfg := range cfgs {
 		if cfg == nil {
 			continue
 		}
-		valid[name] = true
-		claim(name, "space-generation:"+cfg.Tenant.SpaceDeploymentID+":"+cfg.Tenant.DispatchEpoch)
+		protectedGroups, verified := canonicalOccurrenceGroups(cfg.OtherPrivateGIDs)
+		valid[name] = verified && slices.Equal(protectedGroups, launchGroups)
+		for _, binding := range cfg.Tenant.Enrollments {
+			// One Space deployment/epoch can serve many independent Core tenants.
+			claimIdentity(name, "schedule:"+cfg.Tenant.SpaceDeploymentID+":"+binding.ScheduleID)
+			claimIdentity(name, "instance:"+binding.WorkspaceID+":"+binding.InstanceID)
+			claimIdentity(name, "generation:"+binding.GenerationID)
+			claimIdentity(name, "operator:"+binding.OperatorBindingID)
+			claimIdentity(name, "registration:"+binding.RegistrationID)
+		}
 		keys := []string{cfg.IntentKey}
 		for _, s := range []*occurrenceSocketSettings{&cfg.Space, cfg.Box} {
 			if s == nil {

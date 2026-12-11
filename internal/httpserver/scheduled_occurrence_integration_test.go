@@ -87,10 +87,36 @@ func TestScheduledOccurrenceRealStore(t *testing.T) {
 	wrongTenant := tenant
 	wrongTenant.TenantID = "other"
 	call(ScheduledOccurrenceHandler(foreign, wrongTenant, intentKey, requestKey, responseKey), occurrenceDispatchPath, encode(intent, payload, intentKey), requestKey, responseKey, 403)
+	other := enrollment
+	other.ScheduleID, other.InstanceID, other.GenerationID, other.OperatorBindingID, other.RegistrationID = uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	other.WorkspaceID = uuid.NewString()
+	wrongTenant.Enrollments = []OccurrenceEnrollment{other}
+	otherPayload := []byte(strings.Replace(string(payload), sid, other.ScheduleID, 1))
+	otherIntent := intent
+	otherIntent.TenantID, otherIntent.ScheduleID, otherIntent.InstanceID, otherIntent.GenerationID, otherIntent.OperatorBindingID = wrongTenant.TenantID, other.ScheduleID, other.InstanceID, other.GenerationID, other.OperatorBindingID
+	otherIntent.RegistrationID, otherIntent.WorkspaceID, otherIntent.RequestSHA256 = other.RegistrationID, other.WorkspaceID, hashOccurrence(otherPayload)
+	otherIntent.OccurrenceID, otherIntent.RequestKey, otherIntent.Nonce = uuid.NewString(), uuid.NewString(), uuid.NewString()
+	otherRequest, otherResponse, otherSigning := [32]byte{31}, [32]byte{32}, [32]byte{33}
+	otherHandler := ScheduledOccurrenceHandler(foreign, wrongTenant, otherSigning, otherRequest, otherResponse)
+	call(otherHandler, occurrenceDispatchPath, encode(intent, payload, intentKey), requestKey, otherResponse, 401)
+	call(otherHandler, occurrenceDispatchPath, encode(intent, payload, otherSigning), otherRequest, otherResponse, 403)
+	call(otherHandler, occurrenceDispatchPath, encode(otherIntent, otherPayload, otherSigning), otherRequest, otherResponse, 200)
 	stale := intent
 	stale.DispatchNotAfter = now.Add(-time.Millisecond).Format(occurrenceTimeLayout)
 	call(h, occurrenceDispatchPath, encode(stale, payload, intentKey), requestKey, responseKey, 403)
 	call(h, occurrenceReconcilePath, encode(intent, nil, intentKey), requestKey, responseKey, 404)
+	call(h, occurrenceStatusPath, encode(intent, nil, intentKey), requestKey, responseKey, 404)
+	call(h, occurrenceCancelPath, encode(intent, nil, intentKey), requestKey, responseKey, 404)
+	for _, field := range []string{`"model":"another-model"`, `"instructions":"override enrolled role"`} {
+		bad := []byte(strings.Replace(string(payload), `"profile":"default"`, `"profile":"default",`+field, 1))
+		changed := intent
+		changed.RequestSHA256 = hashOccurrence(bad)
+		call(h, occurrenceDispatchPath, encode(changed, bad, intentKey), requestKey, responseKey, 403)
+	}
+	invalidTimeout := []byte(strings.Replace(string(payload), `"sandbox":{"template":"codex"}`, `"sandbox":{"template":"codex"},"limits":{"run_timeout_seconds":0}`, 1))
+	withInvalidTimeout := intent
+	withInvalidTimeout.RequestSHA256 = hashOccurrence(invalidTimeout)
+	call(h, occurrenceDispatchPath, encode(withInvalidTimeout, invalidTimeout, intentKey), requestKey, responseKey, 400)
 	accepted := call(h, occurrenceDispatchPath, encode(intent, payload, intentKey), requestKey, responseKey, 200)
 	for _, path := range []string{occurrenceDispatchPath, occurrenceReconcilePath} {
 		var body []byte
@@ -117,6 +143,17 @@ func TestScheduledOccurrenceRealStore(t *testing.T) {
 		t.Fatalf("public exposed private occurrence route: %d", status)
 	}
 	acceptedSID, acceptedRID := uuid.MustParse(accepted["session_id"]), uuid.MustParse(accepted["run_id"])
+	current := call(h, occurrenceStatusPath, encode(intent, nil, intentKey), requestKey, responseKey, 200)
+	if len(current) != 9 || current["schema"] != "scheduled_occurrence_status.v1" || current["session_id"] != acceptedSID.String() || current["run_id"] != acceptedRID.String() || current["intent_sha256"] != accepted["intent_sha256"] || current["run_status"] != "accepted" || current["execution_started_at"] != "" || current["finished_at"] != "" {
+		t.Fatal("status was not the minimal exact committed state")
+	}
+	if _, err := s.Cancel(t.Context(), acceptedSID, acceptedRID); err == nil {
+		t.Fatal("ordinary API key was allowed to cancel a protected occurrence")
+	}
+	cancelOther := ScheduledOccurrenceHandler(foreign, wrongTenant, intentKey, requestKey, responseKey)
+	call(cancelOther, occurrenceCancelPath, encode(intent, nil, intentKey), requestKey, responseKey, 403)
+	legacyAfterFinish := checkLegacyOccurrenceBeforeFinish(t, s, acceptedSID, acceptedRID)
+
 	terminal := map[string]string{"schema": "scheduled_occurrence_terminal_request.v1", "occurrence_id": oid, "intent_sha256": accepted["intent_sha256"], "session_id": acceptedSID.String(), "run_id": acceptedRID.String(), "result_sha256": hashOccurrence([]byte("synthetic final answer"))}
 	call(box, occurrenceTerminalPath, terminal, boxRequestKey, boxResponseKey, 403)
 	if _, err := s.Admit(t.Context(), store.Admission{SessionID: acceptedSID, RunID: acceptedRID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "unauthenticated continuation"}}}); err == nil {
@@ -135,9 +172,22 @@ func TestScheduledOccurrenceRealStore(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	legacyAfterFinish()
+	finished := call(h, occurrenceStatusPath, encode(intent, nil, intentKey), requestKey, responseKey, 200)
+	if finished["run_status"] != "completed" || finished["finished_at"] == "" {
+		t.Fatal("protected status did not observe completion")
+	}
 	result := call(box, occurrenceTerminalPath, terminal, boxRequestKey, boxResponseKey, 200)
 	if result["target_digest"] != enrollment.TargetDigest || result["registration_digest"] != enrollment.RegistrationDigest || result["final_message_id"] == "" {
 		t.Fatal("terminal receipt omitted its persisted binding")
+	}
+	continuation := intent
+	continuation.OccurrenceID, continuation.RequestKey, continuation.Nonce = uuid.NewString(), uuid.NewString(), uuid.NewString()
+	continuation.RequestPath = "/api/v1/sessions/" + accepted["session_id"] + "/runs"
+	continuationBody := []byte(`{"messages":[{"text":"new occurrence in same protected session"}]}`)
+	continuation.RequestSHA256 = hashOccurrence(continuationBody)
+	if p := call(h, occurrenceDispatchPath, encode(continuation, continuationBody, intentKey), requestKey, responseKey, 200); p["session_id"] != accepted["session_id"] || p["run_id"] == accepted["run_id"] {
+		t.Fatal("authenticated continuation did not create its own exact run")
 	}
 	terminal["result_sha256"] = strings.Repeat("f", 64)
 	call(box, occurrenceTerminalPath, terminal, boxRequestKey, boxResponseKey, 403)
@@ -147,8 +197,10 @@ func TestScheduledOccurrenceRealStore(t *testing.T) {
 	cancelled := intent
 	cancelled.OccurrenceID, cancelled.RequestKey, cancelled.Nonce = uuid.NewString(), uuid.NewString(), uuid.NewString()
 	cancelledPair := call(h, occurrenceDispatchPath, encode(cancelled, payload, intentKey), requestKey, responseKey, 200)
-	if _, err := s.Cancel(t.Context(), uuid.MustParse(cancelledPair["session_id"]), uuid.MustParse(cancelledPair["run_id"])); err != nil {
-		t.Fatal(err)
+	call(h, occurrenceCancelPath, encode(cancelled, nil, intentKey), [32]byte{99}, responseKey, 401)
+	cancelStatus := call(h, occurrenceCancelPath, encode(cancelled, nil, intentKey), requestKey, responseKey, 200)
+	if cancelStatus["run_status"] != "cancelled" || cancelStatus["run_id"] != cancelledPair["run_id"] {
+		t.Fatal("authenticated Space cancellation was not persisted")
 	}
 	if got := call(h, occurrenceReconcilePath, encode(cancelled, nil, intentKey), requestKey, responseKey, 200); got["run_id"] != cancelledPair["run_id"] {
 		t.Fatal("cancellation rewrote acceptance")

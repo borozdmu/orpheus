@@ -73,6 +73,10 @@ func key(p *string) (uuid.UUID, error) {
 func location(a session.Acceptance) string {
 	return fmt.Sprintf("/api/v1/sessions/%s/runs/%s", a.SessionID, a.RunID)
 }
+func defaultCreateSessionInput() session.CreateSession {
+	return session.CreateSession{Configuration: session.ConfigurationInput{Limits: session.Limits{RunTimeoutSeconds: 3600}}}
+}
+
 func (s *Server) CreateSession(ctx context.Context, r api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
 	id, err := key(r.Params.IdempotencyKey)
 	if err != nil {
@@ -81,7 +85,7 @@ func (s *Server) CreateSession(ctx context.Context, r api.CreateSessionRequestOb
 	if r.Body == nil {
 		return nil, session.Problem(422, "validation_error", "Request body is required.")
 	}
-	in := session.CreateSession{Configuration: session.ConfigurationInput{Limits: session.Limits{RunTimeoutSeconds: 3600}}}
+	in := defaultCreateSessionInput()
 	b, err := json.Marshal(r.Body)
 	if err != nil {
 		return nil, err

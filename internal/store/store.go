@@ -788,6 +788,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 				return err
 			}
 		}
+		if a.occurrence != nil {
+			if err := db.New(tx).EnableScheduledOccurrenceAdmission(ctx, record.ID.String()); err != nil {
+				return err
+			}
+		}
 		if a.Create == nil && a.RunID == uuid.Nil {
 			owner, err := s.sandboxOwner(record.Configuration.Public.Agent.Profile, credentials)
 			if err != nil {
@@ -932,8 +937,28 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	return result, err
 }
 func (s *Store) Cancel(ctx context.Context, sid, rid uuid.UUID) (session.Cancellation, error) {
+	return s.cancel(ctx, sid, rid, nil)
+}
+
+func (s *Store) cancel(ctx context.Context, sid, rid uuid.UUID, occurrence *OccurrenceAdmission) (session.Cancellation, error) {
 	var out session.Cancellation
 	err := s.Mutate(ctx, sid, true, func(tx pgx.Tx, record *SessionRecord) error {
+		if occurrence == nil {
+			if err := validateOccurrenceContinuation(ctx, tx, *record, nil); err != nil {
+				return err
+			}
+		} else {
+			p, err := reconcileOccurrence(ctx, tx, *occurrence)
+			if err != nil {
+				return err
+			}
+			if p.SessionID != sid || p.RunID != rid || p.AcceptedAt.Before(occurrence.ScheduledAt) || p.AcceptedAt.After(occurrence.DispatchNotAfter) {
+				return occurrenceDenied()
+			}
+			if err := db.New(tx).EnableScheduledOccurrenceAdmission(ctx, sid.String()); err != nil {
+				return err
+			}
+		}
 		run, err := GetRun(ctx, tx, sid, rid)
 		if err != nil {
 			return err

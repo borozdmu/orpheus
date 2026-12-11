@@ -27,6 +27,8 @@ import (
 const (
 	occurrenceDispatchPath        = "/internal/v1/schedule-occurrences/dispatch"
 	occurrenceReconcilePath       = "/internal/v1/schedule-occurrences/reconcile"
+	occurrenceStatusPath          = "/internal/v1/schedule-occurrences/status"
+	occurrenceCancelPath          = "/internal/v1/schedule-occurrences/cancel"
 	occurrenceTerminalPath        = "/internal/v1/schedule-occurrences/terminal"
 	occurrenceRequestMAC          = "X-Orpheus-Scheduled-Occurrence-Request-MAC"
 	occurrenceResponseMAC         = "X-Orpheus-Scheduled-Occurrence-Response-MAC"
@@ -201,8 +203,8 @@ func occurrenceAdmissionInput(raw []byte, path string, key uuid.UUID, b Occurren
 		a.Messages = input.Messages
 		return a, true
 	}
-	var in session.CreateSession
-	if decoder.Decode(&in) != nil || len(in.Messages) != 1 || in.AccessContext != nil || in.Namespace == nil || *in.Namespace != "schedule" || in.ExternalKey == nil || *in.ExternalKey != b.ScheduleID || len(in.Env) != 0 || len(in.EnvFrom) != 0 || len(in.Services) != 0 || in.Configuration.Agent.Profile != b.Profile || in.Configuration.Sandbox.Template != b.Template || in.Configuration.Hooks != nil || len(in.Configuration.Sandbox.Env) != 0 || len(in.Configuration.Sandbox.EnvFrom) != 0 {
+	in := defaultCreateSessionInput()
+	if decoder.Decode(&in) != nil || len(in.Messages) != 1 || in.AccessContext != nil || in.Namespace == nil || *in.Namespace != "schedule" || in.ExternalKey == nil || *in.ExternalKey != b.ScheduleID || len(in.Env) != 0 || len(in.EnvFrom) != 0 || len(in.Services) != 0 || in.Configuration.Agent.Profile != b.Profile || in.Configuration.Agent.Instructions != nil || in.Configuration.Agent.Model != nil || in.Configuration.Sandbox.Template != b.Template || in.Configuration.Hooks != nil || len(in.Configuration.Sandbox.Env) != 0 || len(in.Configuration.Sandbox.EnvFrom) != 0 {
 		return a, false
 	}
 	if slices.ContainsFunc(in.Configuration.Sandbox.Services, func(code string) bool { return !slices.Contains(b.Services, code) }) {
@@ -252,7 +254,7 @@ func receiveOccurrence(w http.ResponseWriter, r *http.Request, header string, ke
 	return raw, true
 }
 
-func occurrenceResponse(w http.ResponseWriter, key [32]byte, header, domain string, payload map[string]string) {
+func occurrenceResponse(w http.ResponseWriter, key [32]byte, header, domain string, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil || len(raw) > 4096 {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -300,7 +302,7 @@ func ScheduledOccurrenceHandler(s *store.Store, tenant OccurrenceTenant, intentK
 			return
 		}
 		path := r.URL.Path
-		if r.Method != http.MethodPost || r.RequestURI != path || (path != occurrenceDispatchPath && path != occurrenceReconcilePath) {
+		if r.Method != http.MethodPost || r.RequestURI != path || (path != occurrenceDispatchPath && path != occurrenceReconcilePath && path != occurrenceStatusPath && path != occurrenceCancelPath) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -335,6 +337,33 @@ func ScheduledOccurrenceHandler(s *store.Store, tenant OccurrenceTenant, intentK
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		if path == occurrenceStatusPath || path == occurrenceCancelPath {
+			var state store.OccurrenceRunStatus
+			var err error
+			if path == occurrenceCancelPath {
+				state, err = s.CancelOccurrence(ctx, o)
+			} else {
+				state, err = s.ReadOccurrenceStatus(ctx, o)
+			}
+			if err != nil {
+				occurrenceStatus(w, err)
+				return
+			}
+			if ctx.Err() != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			timestamp := func(t *time.Time) *string {
+				if t == nil {
+					return nil
+				}
+				return new(t.UTC().Format(occurrenceTimeLayout))
+			}
+			occurrenceResponse(w, responseKey, occurrenceResponseMAC, "orpheus.scheduled-occurrence.response.v1\n", map[string]any{
+				"schema": "scheduled_occurrence_status.v1", "request_id": body["request_id"], "challenge": body["challenge"], "intent_sha256": state.IntentSHA256, "session_id": state.SessionID.String(), "run_id": state.RunID.String(), "run_status": state.Status, "execution_started_at": timestamp(state.ExecutionStartedAt), "finished_at": timestamp(state.FinishedAt),
+			})
+			return
+		}
 		var p store.OccurrenceReceipt
 		var err error
 		if path == occurrenceReconcilePath {

@@ -71,6 +71,26 @@ blocks its terminal delivery proof but never rewrites which pair was accepted. C
 a protected session; a scheduled continuation must match the session's
 persisted owner generation, registration, route, and operator execution policy.
 
+### Current status and cancellation
+
+`POST /internal/v1/schedule-occurrences/status` uses the reconcile wrapper, no
+request body payload, and the same Space keys; the exact path is part of the
+MAC. A signed `scheduled_occurrence_status.v1` response contains the challenge,
+request ID, intent digest, exact committed Core session/run pair, current run
+status and the nullable `execution_started_at` and `finished_at` timestamps.
+Status and admission are read in one read-only database snapshot. Missing,
+conflicting and unavailable results are unknown, not terminal; never fall back
+to the public Run API for protected scheduling.
+
+`POST /internal/v1/schedule-occurrences/cancel` uses the same no-payload
+wrapper. It can only cancel that exact committed occurrence after authenticated
+Space enrollment validation, never create a run or choose a caller-supplied run
+ID, and returns a freshly signed status. Missing occurrences stay unknown.
+Generic Core API keys cannot cancel, steer or continue protected occurrence
+runs. Public cancellation of ordinary runs and worker lifecycle/limit stops are
+unchanged. This revision exposes no human/admin override; the protected Space
+scheduler is the cancellation authority.
+
 ## Box terminal proof
 
 Send `POST /internal/v1/schedule-occurrences/terminal` to the tenant's distinct
@@ -112,7 +132,12 @@ ID `single`. Settings have:
   policy agent, Core deployment, operator binding, registration ID/digest,
   and target digest. It also names exact trusted Core `profile`, `template`,
   and allowed non-credential `services` (none if omitted). Start a new signed
-  session when any immutable registration or owner generation changes.
+  session when any immutable registration or owner generation changes. Space
+  supplies the task message, not `configuration.agent.instructions` or a model
+  override; those stay in the trusted profile. An omitted run timeout uses the
+  same default as the public API, and an explicit invalid timeout remains invalid.
+- `other_private_gids`: required array of distinct canonical positive decimal
+  GID strings. It must match the root-provisioned launcher inventory.
 - `intent_key_hex`: a single independent key for this tenant's Space intent.
 - `space`: `socket_path`, `socket_gid`, `socket_fd_name`, `request_key_hex`,
   and `response_key_hex`.
@@ -124,8 +149,13 @@ socket groups, and descriptor names starting `run-authority-`. Mount only the
 Space socket into Space and the Box socket into Box. Never mount keys or sockets
 in workers/sandboxes; only separately provision the expected peer with the
 minimum key set. Declare unrelated service-private GIDs in the launcher with
-`ORPHEUS_OCCURRENCE_OTHER_PRIVATE_GIDS` (JSON array of decimal strings);
-do not include the two occurrence socket groups in that array. Review UID/GID,
+`ORPHEUS_OCCURRENCE_OTHER_PRIVATE_GIDS` (JSON array of decimal strings), from
+the root-owned launch unit, and the same set in `other_private_gids` inside
+each protected file. Explicit `[]` means the operator verified it is empty;
+missing, invalid or mismatched inventory disables occurrence only. Do not
+include the occurrence socket groups in that array. Separate Core tenants
+may use the same Space deployment/epoch but not the same binding, schedule,
+or key; route through distinct sockets and enrollment. Review UID/GID,
 mount, and capability boundaries. Reuse of
 known keys, groups, paths and descriptors disables conflicting occurrence
 configurations. Use the same startup trust model as the private Core listener.
@@ -134,3 +164,20 @@ A private listen failure does not alter public readiness or other tenants.
 Rebootstrap enrollment and rotate credentials under an operator-coordinated
 drain. Restore/rollbacks require a new fenced Space dispatch epoch; do not
 re-enable an old generation if an irreversible send may already have occurred.
+
+### Writer rollout and restore
+
+Keep occurrence listeners disabled until the database fence migration is applied,
+all API writers are inventoried, and the mixed-binary CI test passes. Stop and
+drain old API writers before enabling protected dispatch, and fence their
+activation/restart; do not rely on successful old releases to protect new
+occurrence sessions. PostgreSQL rejects legacy attempts to insert a run or a
+user message into a protected session or initiate user-request cancellation.
+Only authenticated admission/cancellation sets a transaction-local session
+matcher; connection reuse cannot retain it. Normal sessions and worker final
+messages/limit-driven stops are unaffected. This is a mixed-application-version
+fence, not protection against arbitrary SQL access as the database role. Do not
+roll back the trigger while an occurrence session remains protected. On restore,
+keep both occurrence and delivery disabled until operators reconcile the ledger
+with Space and Box and fence the deployment/epoch; a restored snapshot does not
+establish that a prior Telegram send did not happen.

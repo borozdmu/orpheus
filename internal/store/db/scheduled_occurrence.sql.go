@@ -12,6 +12,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const enableScheduledOccurrenceAdmission = `-- name: EnableScheduledOccurrenceAdmission :exec
+SELECT set_config('orpheus.scheduled_occurrence_session', $1::text, true)
+`
+
+func (q *Queries) EnableScheduledOccurrenceAdmission(ctx context.Context, allowedSession string) error {
+	_, err := q.db.Exec(ctx, enableScheduledOccurrenceAdmission, allowedSession)
+	return err
+}
+
 const getOccurrenceAdmission = `-- name: GetOccurrenceAdmission :one
 SELECT occurrence_id, schedule_id, space_deployment_id, dispatch_epoch, owner_id, owner_generation, registration_digest, target_digest, intent_sha256, request_key, session_id, run_id, accepted_at FROM scheduled_occurrence_admissions WHERE occurrence_id = $1
 `

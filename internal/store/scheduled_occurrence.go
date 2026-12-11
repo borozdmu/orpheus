@@ -40,6 +40,13 @@ type OccurrenceTerminal struct {
 	FinishedAt, ObservedAt time.Time
 }
 
+// OccurrenceRunStatus is deliberately narrower than session.Run; it carries no result or error data.
+type OccurrenceRunStatus struct {
+	OccurrenceReceipt
+	Status                         session.Status
+	ExecutionStartedAt, FinishedAt *time.Time
+}
+
 func occurrenceDenied() error {
 	return session.Problem(403, "occurrence_unconfirmed", "The scheduled occurrence could not be confirmed.")
 }
@@ -77,7 +84,11 @@ func asOccurrenceReceipt(row db.ScheduledOccurrenceAdmission) OccurrenceReceipt 
 
 // Absence is an unknown outcome, not proof that dispatch did not or cannot commit.
 func (s *Store) ReconcileOccurrence(ctx context.Context, o OccurrenceAdmission) (OccurrenceReceipt, error) {
-	row, err := db.New(s.Pool).GetOccurrenceAdmission(ctx, o.OccurrenceID)
+	return reconcileOccurrence(ctx, s.Pool, o)
+}
+
+func reconcileOccurrence(ctx context.Context, q db.DBTX, o OccurrenceAdmission) (OccurrenceReceipt, error) {
+	row, err := db.New(q).GetOccurrenceAdmission(ctx, o.OccurrenceID)
 	if err != nil {
 		return OccurrenceReceipt{}, err
 	}
@@ -85,6 +96,40 @@ func (s *Store) ReconcileOccurrence(ctx context.Context, o OccurrenceAdmission) 
 		return OccurrenceReceipt{}, occurrenceConflict()
 	}
 	return asOccurrenceReceipt(row), nil
+}
+
+// ReadOccurrenceStatus reads the accepted pair and run in one read-only snapshot.
+func (s *Store) ReadOccurrenceStatus(ctx context.Context, o OccurrenceAdmission) (OccurrenceRunStatus, error) {
+	var out OccurrenceRunStatus
+	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
+		p, err := reconcileOccurrence(ctx, tx, o)
+		if err != nil {
+			return err
+		}
+		run, err := GetRun(ctx, tx, p.SessionID, p.RunID)
+		if err != nil {
+			return err
+		}
+		if !run.Status.Valid() || p.AcceptedAt.Before(o.ScheduledAt) || p.AcceptedAt.After(o.DispatchNotAfter) {
+			return occurrenceDenied()
+		}
+		out = OccurrenceRunStatus{OccurrenceReceipt: p, Status: run.Status, ExecutionStartedAt: run.ExecutionStartedAt, FinishedAt: run.FinishedAt}
+		return nil
+	})
+	return out, err
+}
+
+// CancelOccurrence is called exclusively by the authenticated Space listener.
+// A missing receipt is unknown and does not create or cancel any run.
+func (s *Store) CancelOccurrence(ctx context.Context, o OccurrenceAdmission) (OccurrenceRunStatus, error) {
+	p, err := s.ReconcileOccurrence(ctx, o)
+	if err != nil {
+		return OccurrenceRunStatus{}, err
+	}
+	if _, err := s.cancel(ctx, p.SessionID, p.RunID, &o); err != nil {
+		return OccurrenceRunStatus{}, err
+	}
+	return s.ReadOccurrenceStatus(ctx, o)
 }
 
 func validateOccurrenceContinuation(ctx context.Context, tx pgx.Tx, record SessionRecord, o *OccurrenceAdmission) error {
