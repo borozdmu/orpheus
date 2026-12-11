@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,15 +28,17 @@ import (
 // Each entry is operator-owned and mounted read-only. The caller cannot select
 // a database, provider, or catalog through a URL, header hint, or session ID.
 type tenantSettings struct {
-	APIKeys          []string          `json:"api_keys"`
-	ReadOnlyAPIKeys  []string          `json:"read_only_api_keys"`
-	Database         string            `json:"database_url"`
-	Encryption       string            `json:"encryption_key"`
-	IssuerKeys       map[string]string `json:"issuer_keys"`
-	ProviderCA       string            `json:"provider_ca_file"`
-	MaxSessions      int               `json:"max_concurrent_sessions"`
-	MaxSessionTokens int64             `json:"default_max_session_tokens"`
-	Allowlist        []string          `json:"harness_env_allowlist"`
+	APIKeys          []string                `json:"api_keys"`
+	ReadOnlyAPIKeys  []string                `json:"read_only_api_keys"`
+	Database         string                  `json:"database_url"`
+	Encryption       string                  `json:"encryption_key"`
+	IssuerKeys       map[string]string       `json:"issuer_keys"`
+	Schedule         *tenantScheduleSettings `json:"-"`
+	DraftSchedule    json.RawMessage         `json:"schedule"` // Ignored; never an authority source.
+	ProviderCA       string                  `json:"provider_ca_file"`
+	MaxSessions      int                     `json:"max_concurrent_sessions"`
+	MaxSessionTokens int64                   `json:"default_max_session_tokens"`
+	Allowlist        []string                `json:"harness_env_allowlist"`
 }
 
 type tenantRoutes map[[sha256.Size]byte]http.Handler
@@ -133,6 +136,25 @@ func serveShared(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
+	// Read all tenant configurations before checking cross-tenant key reuse.
+	tenants := make(map[string]tenantSettings)
+	scheduleRoot, scheduleGID := os.Getenv("ORPHEUS_SHARED_SCHEDULE_ROOT"), os.Getenv("ORPHEUS_SHARED_SCHEDULE_CONFIG_GID")
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		t, err := loadTenant(filepath.Join(root, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.Name(), err)
+		}
+		sc, err := readSharedScheduleSettings(scheduleRoot, scheduleGID, entry.Name())
+		if err != nil {
+			slog.Warn("Tenant schedule admission unavailable: protected configuration did not validate", "tenant", entry.Name())
+		}
+		t.Schedule, t.DraftSchedule = sc, nil
+		tenants[entry.Name()] = t
+	}
+	approved := inspectTenantSchedules(tenants, scheduleGID)
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
@@ -142,10 +164,7 @@ func serveShared(ctx context.Context, root string) error {
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())
-		t, err := loadTenant(dir)
-		if err != nil {
-			return fmt.Errorf("%s: %w", entry.Name(), err)
-		}
+		t := tenants[entry.Name()]
 		settings := config.DefaultSettings()
 		settings.DatabaseURL, settings.EnvEncryptionKey, settings.PublicAPIKeys = t.Database, t.Encryption, t.APIKeys
 		settings.ReadOnlyAPIKeys = t.ReadOnlyAPIKeys
@@ -186,6 +205,7 @@ func serveShared(ctx context.Context, root string) error {
 			return fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
+		configureSchedule(storage, entry.Name(), t.Schedule, approved[entry.Name()])
 		handler, err := httpserver.Handler(storage, streams)
 		if err != nil {
 			return fmt.Errorf("%s: API initialization failed", entry.Name())

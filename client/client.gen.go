@@ -667,6 +667,21 @@ func (e SandboxStateState) Valid() bool {
 	}
 }
 
+// Defines values for ScheduleAgentBindingSchema.
+const (
+	ScheduleAgentBindingV2 ScheduleAgentBindingSchema = "schedule-agent-binding.v2"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleAgentBindingSchema enum.
+func (e ScheduleAgentBindingSchema) Valid() bool {
+	switch e {
+	case ScheduleAgentBindingV2:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionPhase.
 const (
 	SessionPhaseAfterCreate SessionPhase = "after_create"
@@ -1254,6 +1269,9 @@ type CreateRun struct {
 	// ModelProfile Select the model and reasoning effort of a compatible variant of the session profile for this run. The native thread and its authority are preserved.
 	ModelProfile *string `json:"model_profile,omitempty"`
 
+	// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+	ScheduleAgentBinding *ScheduleAgentBinding `json:"schedule_agent_binding,omitempty"`
+
 	// Services Services available only to this run's before_run and after_run hooks, as with run env_from. Never passed to the harness, after_create, or before_remove.
 	Services *ServiceCodes `json:"services,omitempty"`
 }
@@ -1284,6 +1302,9 @@ type CreateSession struct {
 
 	// Namespace Logical integration or workflow name. Opaque identifier, 1–128 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
 	Namespace *string `json:"namespace,omitempty"`
+
+	// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+	ScheduleAgentBinding *ScheduleAgentBinding `json:"schedule_agent_binding,omitempty"`
 
 	// Services Services available only to this run's before_run and after_run hooks, as with run env_from. Never passed to the harness, after_create, or before_remove.
 	Services *ServiceCodes `json:"services,omitempty"`
@@ -1645,6 +1666,23 @@ type SandboxState struct {
 // SandboxStateState defines model for SandboxState.State.
 type SandboxStateState string
 
+// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+type ScheduleAgentBinding struct {
+	AssignmentDigest  string                     `json:"assignment_digest"`
+	DeploymentID      string                     `json:"deployment_id"`
+	GenerationID      string                     `json:"generation_id"`
+	InstanceID        string                     `json:"instance_id"`
+	InvocationID      string                     `json:"invocation_id"`
+	KeyID             string                     `json:"key_id"`
+	OperatorBindingID string                     `json:"operator_binding_id"`
+	PolicyAgent       string                     `json:"policy_agent"`
+	Schema            ScheduleAgentBindingSchema `json:"schema"`
+	WorkspaceID       string                     `json:"workspace_id"`
+}
+
+// ScheduleAgentBindingSchema defines model for ScheduleAgentBinding.Schema.
+type ScheduleAgentBindingSchema string
+
 // SendMessage defines model for SendMessage.
 type SendMessage struct {
 	// AccessContext Confirmed authors of every message in order, checked against the active run's allowed_input_subjects without issuing another credential.
@@ -1952,6 +1990,9 @@ type CreateSessionParams struct {
 
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+
+	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
 }
 
 // GetEventsParams defines parameters for GetEvents.
@@ -1992,6 +2033,9 @@ type CreateRunParams struct {
 
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+
+	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
 }
 
 // SendMessageParams defines parameters for SendMessage.
@@ -4046,6 +4090,17 @@ func NewCreateSessionRequestWithBody(server string, params *CreateSessionParams,
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam2)
 		}
 
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam3 string
+
+			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam3)
+		}
+
 	}
 
 	return req, nil
@@ -4506,6 +4561,17 @@ func NewCreateRunRequestWithBody(server string, sid openapi_types.UUID, params *
 			}
 
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
+		}
+
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam2)
 		}
 
 	}

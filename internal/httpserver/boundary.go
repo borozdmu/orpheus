@@ -16,6 +16,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/browserauth"
@@ -84,8 +85,8 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1") {
+			operation := ""
 			if r.URL.Path != "/api/v1/auth/session" {
-				operation := ""
 				if route, _, routeErr := router.FindRoute(r); routeErr == nil {
 					operation = route.Operation.OperationID
 				}
@@ -120,7 +121,35 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						return
 					}
 				}
-				if (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" {
+				var scheduleHeaders []string
+				var binding json.RawMessage
+				var present bool
+				if operation == "create_session" || operation == "create_run" || isScheduleAdmissionPath(r.URL.Path) {
+					scheduleHeaders = r.Header.Values(agentcontract.ScheduleRequestHeader)
+					var object map[string]json.RawMessage
+					if json.Unmarshal(raw, &object) == nil {
+						binding, present = object["schedule_agent_binding"]
+					}
+				}
+				if present || len(scheduleHeaders) > 0 {
+					ids := r.Header.Values("Idempotency-Key")
+					if !isScheduleAdmissionPath(r.URL.Path) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(scheduleHeaders) > 1 || len(ids) != 1 {
+						writeError(w, session.Problem(400, "invalid_request", "Invalid schedule envelope headers or path."))
+						return
+					}
+					id, err := uuid.Parse(ids[0])
+					if err != nil || id == uuid.Nil || ids[0] != id.String() {
+						writeError(w, session.Problem(400, "invalid_request", "A canonical schedule idempotency key is required."))
+						return
+					}
+					if present {
+						r = r.WithContext(context.WithValue(r.Context(), scheduleBindingKey{}, binding))
+					}
+					if len(scheduleHeaders) == 1 {
+						r = r.WithContext(context.WithValue(r.Context(), scheduleSignatureKey{}, scheduleHeaders[0]))
+					}
+				}
+				if (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" || len(scheduleHeaders) == 1 {
 					r = r.WithContext(context.WithValue(r.Context(), reportBodyDigestKey{}, sha256.Sum256(raw)))
 				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -146,6 +175,19 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 		}
 		generated.ServeHTTP(w, r)
 	}), nil
+}
+
+func isScheduleAdmissionPath(path string) bool {
+	const base = "/api/v1/sessions"
+	if path == base {
+		return true
+	}
+	if !strings.HasPrefix(path, base+"/") || !strings.HasSuffix(path, "/runs") {
+		return false
+	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(path, base+"/"), "/runs")
+	id, err := uuid.Parse(raw)
+	return err == nil && id != uuid.Nil && raw == id.String()
 }
 
 func validationProblem(err error) *session.APIError {

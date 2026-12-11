@@ -3,10 +3,13 @@ package httpserver
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/api"
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
@@ -26,6 +29,33 @@ func (s *Server) CloseReportJob(ctx context.Context, request api.CloseReportJobR
 
 // reportBodyDigestKey carries a digest from the size-limited HTTP boundary.
 type reportBodyDigestKey struct{}
+type scheduleBindingKey struct{}
+type scheduleSignatureKey struct{}
+
+func (s *Server) scheduleAdmissionProof(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string) (*servicecredentials.ScheduleAdmissionProof, error) {
+	raw, present := ctx.Value(scheduleBindingKey{}).(json.RawMessage)
+	signature, signed := ctx.Value(scheduleSignatureKey{}).(string)
+	if !present && !signed {
+		return nil, nil
+	}
+	denied := session.Problem(403, "schedule_admission_unconfirmed", "The schedule binding could not be confirmed.")
+	if !present || !signed || access == nil || access.Assignment == nil {
+		return nil, denied
+	}
+	b, ok := servicecredentials.ParseScheduleBinding(raw)
+	a, err := agentcontract.Decode(*access.Assignment)
+	digest, haveDigest := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
+	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
+	if !ok || err != nil || !haveDigest || cfg == nil || access.Subject.Namespace != a.Author.Namespace || access.Subject.ID != a.Author.ID ||
+		access.InvocationID != a.InvocationID || s.Store.CredentialClient.VerifyAssignment(*cfg, a) != nil || !s.Store.VerifyScheduleEnvelope(*cfg, a, b, path, key, digest, signature) {
+		return nil, denied
+	}
+	configHash, err := servicecredentials.ScheduleConfigDigest(*cfg)
+	if err != nil {
+		return nil, denied
+	}
+	return &servicecredentials.ScheduleAdmissionProof{Version: 2, Binding: b, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Agent: a.Agent, Path: path, Key: key, RequestSHA256: hex.EncodeToString(digest[:]), Signature: signature, ConfigSHA256: configHash}, nil
+}
 
 func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, signature string) error {
 	if access == nil || access.Assignment == nil {

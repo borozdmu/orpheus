@@ -12,6 +12,48 @@ import (
 	"github.com/google/uuid"
 )
 
+const firstSessionRun = `-- name: FirstSessionRun :one
+SELECT id, session_id, number, status, observation, created_at, execution_started_at, deadline_at, finished_at, cancel_requested_at, cancel_attempted_at, stop_reason, stop_method, error, native_turn_id, next_delivery_number, final_message_id, input_fingerprint, env_ciphertext, env_names, env_from, phase, agent_status, agent_error, input_tokens, output_tokens, total_tokens, cached_input_tokens, reasoning_output_tokens, services FROM runs WHERE session_id = $1 ORDER BY number ASC LIMIT 1
+`
+
+func (q *Queries) FirstSessionRun(ctx context.Context, sessionID uuid.UUID) (Run, error) {
+	row := q.db.QueryRow(ctx, firstSessionRun, sessionID)
+	var i Run
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.Number,
+		&i.Status,
+		&i.Observation,
+		&i.CreatedAt,
+		&i.ExecutionStartedAt,
+		&i.DeadlineAt,
+		&i.FinishedAt,
+		&i.CancelRequestedAt,
+		&i.CancelAttemptedAt,
+		&i.StopReason,
+		&i.StopMethod,
+		&i.Error,
+		&i.NativeTurnID,
+		&i.NextDeliveryNumber,
+		&i.FinalMessageID,
+		&i.InputFingerprint,
+		&i.EnvCiphertext,
+		&i.EnvNames,
+		&i.EnvFrom,
+		&i.Phase,
+		&i.AgentStatus,
+		&i.AgentError,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.TotalTokens,
+		&i.CachedInputTokens,
+		&i.ReasoningOutputTokens,
+		&i.Services,
+	)
+	return i, err
+}
+
 const lastSessionRun = `-- name: LastSessionRun :one
 SELECT id, session_id, number, status, observation, created_at, execution_started_at, deadline_at, finished_at, cancel_requested_at, cancel_attempted_at, stop_reason, stop_method, error, native_turn_id, next_delivery_number, final_message_id, input_fingerprint, env_ciphertext, env_names, env_from, phase, agent_status, agent_error, input_tokens, output_tokens, total_tokens, cached_input_tokens, reasoning_output_tokens, services FROM runs WHERE session_id = $1 ORDER BY number DESC LIMIT 1
 `

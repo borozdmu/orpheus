@@ -121,9 +121,10 @@ type Entry struct {
 	Grant  Grant  `json:"grant"`
 }
 type State struct {
-	RetainedAssignment bool                  `json:"retained_assignment,omitzero"`
-	Context            session.AccessContext `json:"context"`
-	Entries            map[string]Entry      `json:"entries"`
+	ScheduleProof      *ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
+	RetainedAssignment bool                    `json:"retained_assignment,omitzero"`
+	Context            session.AccessContext   `json:"context"`
+	Entries            map[string]Entry        `json:"entries"`
 }
 type Client struct {
 	HTTP *http.Client

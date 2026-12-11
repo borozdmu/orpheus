@@ -29,6 +29,7 @@ const CapacityLock int64 = 4857668146151
 const WorkerLock int64 = 4857668146152
 
 type Store struct {
+	Schedule         *servicecredentials.ScheduleVerifier
 	CredentialClient servicecredentials.Client
 	RunAuthority     *RunAuthorityConfig
 	Pool             *pgxpool.Pool
@@ -550,6 +551,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
 	RetainAssignment  bool
 	reportInputDigest string
 	ModelProfile      *string
@@ -640,11 +642,12 @@ func fingerprint(a Admission) (string, error) {
 			access = &canonical
 		}
 		value = struct {
-			Value            any                     `json:"value"`
-			AccessContext    *session.AccessContext  `json:"access_context,omitzero"`
-			InputSubjects    []session.AccessSubject `json:"input_subjects,omitzero"`
-			RetainAssignment bool                    `json:"retain_assignment,omitzero"`
-		}{value, access, a.InputSubjects, a.RetainAssignment}
+			Value            any                                        `json:"value"`
+			AccessContext    *session.AccessContext                     `json:"access_context,omitzero"`
+			InputSubjects    []session.AccessSubject                    `json:"input_subjects,omitzero"`
+			RetainAssignment bool                                       `json:"retain_assignment,omitzero"`
+			ScheduleProof    *servicecredentials.ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
+		}{value, access, a.InputSubjects, a.RetainAssignment, a.ScheduleProof}
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -862,7 +865,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 					return err
 				}
 			}
-			if err := s.insertCredentials(ctx, tx, record.ID, run.ID, credentials); err != nil {
+			if err := s.insertCredentials(ctx, tx, record, run.ID, credentials); err != nil {
 				return err
 			}
 			record.NextRunNumber++

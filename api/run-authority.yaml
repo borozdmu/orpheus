@@ -9,6 +9,9 @@ info:
     Proposed disabled-by-default server-to-server interface. A successful response
     requires the separately specified Provider verifier and current connector witness.
     It is not a schedule permission decision or a write authorization.
+servers:
+  - url: https://core.internal.invalid
+    description: Placeholder for a private Core listener; no listener is deployed by this draft.
 paths:
   /internal/v1/run-authority/resolve:
     post:
@@ -64,7 +67,7 @@ paths:
                   expires_at: {type: string, format: date-time}
         '400': {description: Invalid request body}
         '401': {description: Service authentication failed}
-        '404': {description: Unknown path, method, or query}
+        '404': {description: 'Unknown path, method, or query'}
         '415': {description: Unsupported request content type}
         '403': {description: Run authority was not confirmed}
         '503': {description: Verification is not configured or unavailable}

@@ -41,6 +41,29 @@ func (s *Store) replay(ctx context.Context, q db.DBTX, a Admission, op, resource
 		if !same {
 			return session.Acceptance{}, false, session.Problem(409, "idempotency_conflict", "Idempotency key was used for another request.")
 		}
+		if a.ScheduleProof != nil {
+			record, err := GetSession(ctx, q, result.SessionID, false)
+			if err != nil {
+				return session.Acceptance{}, false, err
+			}
+			state, err := s.credentials(ctx, q, result.SessionID, result.RunID)
+			if err != nil {
+				return session.Acceptance{}, false, err
+			}
+			if !s.validScheduleProof(state, record, result.SessionID, result.RunID) || state.ScheduleProof.RequestSHA256 != a.ScheduleProof.RequestSHA256 {
+				return session.Acceptance{}, false, scheduleAdmissionDenied()
+			}
+			modelHash, err := scheduleRunModelDigest(ctx, q, result.RunID)
+			if err != nil {
+				return session.Acceptance{}, false, err
+			}
+			if modelHash != state.ScheduleProof.RunModelSHA256 {
+				return session.Acceptance{}, false, scheduleAdmissionDenied()
+			}
+			if err := s.checkScheduleSessionOrigin(ctx, q, record, state.ScheduleProof); err != nil {
+				return session.Acceptance{}, false, err
+			}
+		}
 		return result, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

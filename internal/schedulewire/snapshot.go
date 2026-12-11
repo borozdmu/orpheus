@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ import (
 const MaxBytes = 1 << 20
 const timeLayout = "2006-01-02T15:04:05.000000Z"
 
-var invalid = errors.New("invalid schedule snapshot")
+var errInvalid = errors.New("invalid schedule snapshot")
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var agentPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
@@ -150,12 +151,7 @@ func (a Audience) valid() bool {
 	return true
 }
 func contains(a []string, s string) bool {
-	for _, v := range a {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a, s)
 }
 func (s Side) valid() bool {
 	if !s.Actor.valid(true) || !s.Audience.valid() || len(s.Readers) == 0 || len(s.Readers) > 1000 {
@@ -180,7 +176,7 @@ func (s Side) valid() bool {
 func parseTime(s string) (time.Time, error) {
 	t, e := time.Parse(timeLayout, s)
 	if e != nil || t.Year() < 1000 || t.UTC().Format(timeLayout) != s {
-		return time.Time{}, invalid
+		return time.Time{}, errInvalid
 	}
 	return t, nil
 }
@@ -248,30 +244,30 @@ func validUnicodeEscapes(raw []byte) bool {
 // malformed UTF-8 and unknown fields. Its result has not been authenticated.
 func Decode(raw []byte) (Unattested, error) {
 	if len(raw) == 0 || len(raw) > MaxBytes || !utf8.Valid(raw) || !validUnicodeEscapes(raw) {
-		return Unattested{}, invalid
+		return Unattested{}, errInvalid
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	v, e := value(d, 0)
 	if e != nil {
-		return Unattested{}, invalid
+		return Unattested{}, errInvalid
 	}
-	if _, e = d.Token(); e != io.EOF {
-		return Unattested{}, invalid
+	if _, e = d.Token(); !errors.Is(e, io.EOF) {
+		return Unattested{}, errInvalid
 	}
 	if !shape(v) {
-		return Unattested{}, invalid
+		return Unattested{}, errInvalid
 	}
 	var s Snapshot
 	d = json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if e = d.Decode(&s); e != nil || !s.valid() {
-		return Unattested{}, invalid
+		return Unattested{}, errInvalid
 	}
 	return Unattested{snapshot: s}, nil
 }
 func value(d *json.Decoder, depth int) (any, error) {
 	if depth > 16 {
-		return nil, invalid
+		return nil, errInvalid
 	}
 	t, e := d.Token()
 	if e != nil {
@@ -288,10 +284,10 @@ func value(d *json.Decoder, depth int) (any, error) {
 				}
 				key, ok := k.(string)
 				if !ok {
-					return nil, invalid
+					return nil, errInvalid
 				}
 				if _, exists := m[key]; exists {
-					return nil, invalid
+					return nil, errInvalid
 				}
 				v, e := value(d, depth+1)
 				if e != nil {
@@ -302,7 +298,9 @@ func value(d *json.Decoder, depth int) (any, error) {
 			_, e = d.Token()
 			return m, e
 		case '[':
-			var a []any
+			// Preserve an empty JSON array when v2 is re-encoded for v1
+			// structural validation; a nil slice would become JSON null.
+			a := make([]any, 0)
 			for d.More() {
 				v, e := value(d, depth+1)
 				if e != nil {
@@ -310,13 +308,13 @@ func value(d *json.Decoder, depth int) (any, error) {
 				}
 				a = append(a, v)
 				if len(a) > 1000 {
-					return nil, invalid
+					return nil, errInvalid
 				}
 			}
 			_, e = d.Token()
 			return a, e
 		default:
-			return nil, invalid
+			return nil, errInvalid
 		}
 	}
 	return t, nil
@@ -387,7 +385,7 @@ func (u Unattested) Correlate(e Expectations) error {
 	start, _ := parseTime(s.ObservedAt)
 	end, _ := parseTime(s.ExpiresAt)
 	if !validUUID(e.RequestID) || !validUUID(e.InvocationID) || !validUUID(e.CredentialID) || e.Challenge == [32]byte{} || !digestPattern.MatchString(e.AssignmentDigest) || s.RequestID != e.RequestID || s.InvocationID != e.InvocationID || s.CredentialID != e.CredentialID || s.AssignmentDigest != e.AssignmentDigest || s.Challenge != hex.EncodeToString(e.Challenge[:]) || e.Now.IsZero() || start.After(e.Now.Add(5*time.Second)) || !e.Now.Before(end) {
-		return invalid
+		return errInvalid
 	}
 	return nil
 }
@@ -408,11 +406,11 @@ func FromLocalSnapshot(v store.LocalScheduleAssignmentSnapshot) (Snapshot, error
 		return Side{Actor: sub(s.Actor), Audience: a, Readers: r}
 	}
 	if v.Schema != "local_schedule_snapshot.v1" || v.Purpose != store.LocalScheduleAssignmentSnapshotPurpose {
-		return Snapshot{}, invalid
+		return Snapshot{}, errInvalid
 	}
 	s := Snapshot{Schema: "schedule_assignment.v1", RequestID: v.RequestID.String(), Challenge: hex.EncodeToString(v.Challenge[:]), Purpose: v.Purpose, InvocationID: v.InvocationID.String(), CredentialID: v.CredentialID, AssignmentDigest: v.AssignmentDigest, Agent: v.Agent, SessionProfile: v.SessionProfile, LocalRetained: v.LocalRetained, Kind: v.Kind, Delivery: convert(v.Delivery), Policy: convert(v.Policy), ObservedAt: v.ObservedAt.UTC().Truncate(time.Microsecond).Format(timeLayout), ExpiresAt: v.ExpiresAt.UTC().Truncate(time.Microsecond).Format(timeLayout)}
 	if !s.valid() {
-		return Snapshot{}, invalid
+		return Snapshot{}, errInvalid
 	}
 	return s, nil
 }
@@ -420,11 +418,11 @@ func FromLocalSnapshot(v store.LocalScheduleAssignmentSnapshot) (Snapshot, error
 // Encode serializes the explicit projection only; it confers no authenticity.
 func Encode(s Snapshot) ([]byte, error) {
 	if !s.valid() {
-		return nil, invalid
+		return nil, errInvalid
 	}
 	raw, e := json.Marshal(s)
 	if e != nil || len(raw) > MaxBytes {
-		return nil, invalid
+		return nil, errInvalid
 	}
 	if _, e = Decode(raw); e != nil {
 		return nil, fmt.Errorf("invalid schedule snapshot")
