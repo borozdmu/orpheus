@@ -112,6 +112,34 @@ paths:
         '409': {description: Conflicting occurrence binding}
         '415': {description: Unsupported request content type}
         '503': {description: Occurrence status unavailable}
+  /internal/v1/schedule-occurrences/cancel:
+    post:
+      summary: Request cancellation for one exact accepted Space occurrence
+      operationId: cancelScheduledOccurrence
+      security:
+        - SpaceOccurrenceMAC: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OccurrenceReconcile'}
+      responses:
+        '200':
+          description: A signed status observation after the authorized cancellation request. No result or error details.
+          headers:
+            X-Orpheus-Scheduled-Occurrence-Response-MAC:
+              required: true
+              schema: {$ref: '#/components/schemas/Hex256'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OccurrenceRunStatus'}
+        '400': {description: Malformed request}
+        '401': {description: Space authentication failed}
+        '403': {description: Occurrence was not authorized}
+        '404': {description: Cancellation cannot be confirmed; no negative proof}
+        '409': {description: Conflicting occurrence binding}
+        '415': {description: Unsupported request content type}
+        '503': {description: Occurrence cancellation unavailable}
   /internal/v1/schedule-occurrences/terminal:
     post:
       summary: Confirm a completed occurrence and exact final text to Box
