@@ -58,12 +58,13 @@ func TestRealSharedTenantScheduleIsolation(t *testing.T) {
 		input map[string]tenantSettings
 		ready map[string]bool
 	}{
-		"operator ownership collision":         {pick("a", "b", "c"), map[string]bool{"c": true}},
-		"distinct instances in same workspace": {pick("a", "d", "c"), map[string]bool{"a": true, "c": true, "d": true}},
-		"same instance different generations":  {pick("a", "e", "d"), map[string]bool{"d": true}},
-		"missing key":                          {pick("a", "c"), map[string]bool{"a": true}},
-		"signer group reuse within one tenant": {pick("a", "c"), map[string]bool{"c": true}},
-		"key collision independent anchors":    {pick("a", "c"), map[string]bool{}},
+		"operator ownership collision":          {pick("a", "b", "c"), map[string]bool{"c": true}},
+		"distinct instances in same workspace":  {pick("a", "d", "c"), map[string]bool{"a": true, "c": true, "d": true}},
+		"same instance different generations":   {pick("a", "e", "d"), map[string]bool{"d": true}},
+		"missing key":                           {pick("a", "c"), map[string]bool{"a": true}},
+		"signer group reuse within one tenant":  {pick("a", "c"), map[string]bool{"c": true}},
+		"signer overlaps another tenant anchor": {pick("b", "c", "d"), map[string]bool{"d": true}},
+		"key collision independent anchors":     {pick("a", "c"), map[string]bool{}},
 	} {
 		if name == "missing key" || name == "key collision independent anchors" {
 			c := tc.input["c"]
@@ -87,8 +88,17 @@ func TestRealSharedTenantScheduleIsolation(t *testing.T) {
 			a.Schedule = &settings
 			tc.input["a"] = a
 		}
+		if name == "signer overlaps another tenant anchor" {
+			c := tc.input["c"]
+			settings := *c.Schedule
+			key := settings.Secrets["healthy-key"]
+			key.SignerGID = tc.input["b"].Schedule.AnchorGID
+			settings.Secrets = map[string]servicecredentials.ScheduleKeyLocation{"healthy-key": key}
+			c.Schedule = &settings
+			tc.input["c"] = c
+		}
 		t.Run(name, func(t *testing.T) {
-			approved := inspectTenantSchedules(tc.input)
+			approved := inspectTenantSchedules(tc.input, gid)
 			routes := tenantRoutes{}
 			for tenant, conf := range tc.input {
 				settings := config.DefaultSettings()

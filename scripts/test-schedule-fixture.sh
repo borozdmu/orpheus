@@ -11,6 +11,7 @@ group=$(id -g)
 ordinary_gid=58601
 private_gid=58602
 b_gid=58603
+b_anchor_gid=58617
 c_gid=58604
 d_gid=58605
 e_gid=58606
@@ -68,11 +69,11 @@ EOF
 # identity with independent keys; c shares the deployment only. d shares a
 # workspace, but e claims the exact instance with different generation/binding.
 for tenant in a b c d e wrong-tenant symlink wrong-uid; do
-  sudo install -d -o root -g "$group" -m 0750 "$dir/$tenant"
+  sudo install -d -o root -g "$group" -m 0755 "$dir/$tenant"
 done
 printf '%040d' 0 | tr 0 h | put healthy.key "$c_gid"
 printf '%040d' 0 | tr 0 j | put shared-b.key "$b_gid"
-python3 - "$dir" <<'PYFIX' | put shared-b-anchor.json
+python3 - "$dir" <<'PYFIX' | put shared-b-anchor.json "$b_anchor_gid"
 import json, sys
 with open(sys.argv[1] + '/anchor.json') as f:
     original = json.load(f)
@@ -89,7 +90,7 @@ entry.update(schedule_key_id='healthy-key', workspace_id='11111111-1111-4111-811
 print(json.dumps({'version': 1, 'bindings': [entry]}))
 PYFIX
 printf '{"tenant_id":"a","anchor_file":"%s/anchor.json","anchor_gid":"%s","secrets":{"schedule-test-ordinary":{"path":"%s/ordinary.key","signer_gid":"%s"},"schedule-test-private":{"path":"%s/private.key","signer_gid":"%s"}},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" "$ordinary_gid" "$dir" "$private_gid" | put a/schedule.json
-printf '{"tenant_id":"b","anchor_file":"%s/shared-b-anchor.json","anchor_gid":"%s","secrets":{"another-key":{"path":"%s/shared-b.key","signer_gid":"%s"}},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" "$b_gid" | put b/schedule.json
+printf '{"tenant_id":"b","anchor_file":"%s/shared-b-anchor.json","anchor_gid":"%s","secrets":{"another-key":{"path":"%s/shared-b.key","signer_gid":"%s"}},"agent_profiles":{"mark":"default"}}' "$dir" "$b_anchor_gid" "$dir" "$b_gid" | put b/schedule.json
 printf '{"tenant_id":"c","anchor_file":"%s/shared-c-anchor.json","anchor_gid":"%s","secrets":{"healthy-key":{"path":"%s/healthy.key","signer_gid":"%s"}},"agent_profiles":{"mark":"default"}}' "$dir" "$group" "$dir" "$c_gid" | put c/schedule.json
 for tenant in d e; do
   case $tenant in
@@ -112,6 +113,22 @@ print(json.dumps({'version': 1, 'bindings': [entry]}))
 PYFIX
   printf '{"tenant_id":"%s","anchor_file":"%s/shared-%s-anchor.json","anchor_gid":"%s","secrets":{"another-%s":{"path":"%s/shared-%s.key","signer_gid":"%s"}},"agent_profiles":{"mark":"default"}}' "$tenant" "$dir" "$tenant" "$group" "$tenant" "$dir" "$tenant" "$key_gid" | put "$tenant/schedule.json"
 done
+# Test two separate tenants with the same synthetic UID but different
+# supplementary groups. No connector gets Core's config or anchor group.
+# Read via a subprocess so no sample key or metadata reaches stdout/stderr.
+check_foreign_tenant() {
+  local signer=$1 own=$2
+  shift 2
+  sudo setpriv --reuid=58613 --regid=58614 --groups="58615,$signer" \
+    --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+    sh -c 'dd if="$1" of=/dev/null bs=1 count=1 status=none 2>/dev/null || exit 1
+      shift
+      for foreign do
+        if dd if="$foreign" of=/dev/null bs=1 count=1 status=none 2>/dev/null; then exit 1; fi
+      done' sh "$own" "$@"
+}
+check_foreign_tenant "$ordinary_gid" "$dir/ordinary.key" "$dir/shared-b.key" "$dir/shared-b-anchor.json" "$dir/b/schedule.json"
+check_foreign_tenant "$b_gid" "$dir/shared-b.key" "$dir/ordinary.key" "$dir/anchor.json" "$dir/a/schedule.json"
 sudo install -o root -g "$group" -m 0640 "$dir/a/schedule.json" "$dir/wrong-tenant/schedule.json"
 sed 's/"tenant_id":"a"/"tenant_id":"wrong-uid"/' "$dir/a/schedule.json" | put wrong-uid/schedule.json
 sudo chown "65534:$group" "$dir/wrong-uid/schedule.json"
@@ -130,5 +147,6 @@ sudo install -m 0644 "$dir/ordinary.key" "$dir/key-public"
   printf 'ORPHEUS_TEST_SCHEDULE_UNSAFE=%s\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_GID=%s\n' "$ordinary_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID=%s\n' "$private_gid"
-  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$c_gid,$d_gid,$e_gid"
+  printf 'ORPHEUS_SCHEDULE_PRIVATE_GIDS=["58616"]\n'
+  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$b_anchor_gid,$c_gid,$d_gid,$e_gid"
 } >> "$env_output"

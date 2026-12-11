@@ -154,7 +154,7 @@ func serveShared(ctx context.Context, root string) error {
 		t.Schedule, t.DraftSchedule = sc, nil
 		tenants[entry.Name()] = t
 	}
-	approved := inspectTenantSchedules(tenants)
+	approved := inspectTenantSchedules(tenants, scheduleGID)
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())

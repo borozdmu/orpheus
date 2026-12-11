@@ -79,15 +79,24 @@ Single-tenant `serve` takes the same object with `tenant_id` omitted in a
 protected file pointed to by `ORPHEUS_SCHEDULE_CONFIG_FILE` and
 `ORPHEUS_SCHEDULE_CONFIG_GID`. Workers do not
 load this configuration. Only these metadata values may be supplied in the
-environment; never export a key or copy it to a sandbox. Each `key_id` requires a separate non-root `signer_gid`, distinct from the
-anchor group and every other signer group in the Core process, even within the
-same tenant. The unprivileged trusted Core verifier needs these supplementary
-groups. Give each owning connector only its own key group, or mount only its
-key read-only in its separate namespace. Use distinct unprivileged connector
-identities; no broad supplementary groups or DAC override capabilities. Do not
-mount the secrets into worker/sandbox containers. Review the real process group
-memberships, mounts, and host ACL/capability policy before rollout; Core's file
-checks do not attest other processes' live privileges. The chosen agent profile must be from the tenant's
+environment; never export a key or copy it to a sandbox. Each `key_id` needs a
+separate non-root `signer_gid`, distinct from every other signer group, every
+configured tenant's anchor group, the schedule configuration group, and every
+other service-private group in the Core process. In the trusted Core launcher,
+set `ORPHEUS_SCHEDULE_PRIVATE_GIDS` to a JSON array of those other private GIDs
+as decimal strings. Use `[]` only after confirming there are no other private
+groups; a missing or invalid declaration disables schedule admission.
+
+The unprivileged Core verifier needs the approved signer groups. Give each
+unprivileged connector only its own key group; preferably give it a separate
+UID and mount only its own key read-only in a dedicated namespace. Do not mount
+the secrets into worker or sandbox containers. File mode `0640` grants access
+to a process given the file's GID, even as a supplementary group. It cannot
+protect against foreign group injection, DAC override, or same-UID process
+access. Review real UIDs, group memberships, mounts, ACLs and capabilities
+before rollout; Core does not attest those process properties.
+
+The chosen agent profile must be from the tenant's
 Core profile catalog. This profile map never supplies the workspace/agent
 identity: the anchor maps the **exact signed** connector/source/agent/policy
 instance/type/channel tuple to the exact workspace and generation, without
@@ -142,7 +151,10 @@ In disposable Linux CI, after `make generate`, build the Core binary and run
 The script creates protected synthetic files and exercises the real root-only
 key generator. It also executes both directions of a Linux read test: two
 connector UIDs in different workspaces of one tenant can read their own key and
-cannot read each other's. With the fixture environment and test PostgreSQL set,
+cannot read each other's. A second check uses the same synthetic UID with
+separate supplementary signer groups and tests denial of reads of another
+tenant's key, anchor and config. Neither check grants any foreign access group.
+With the fixture environment and test PostgreSQL set,
 run the Go suite as the non-root Core test user with the reported supplementary
 groups, for example:
 

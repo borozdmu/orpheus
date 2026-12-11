@@ -33,13 +33,44 @@ type tenantScheduleApproval struct {
 	problem string
 }
 
-// The supervisor alone sees the inventory for every tenant. A failure only
-// disables schedule admission for its owner; collisions taint all claimants.
-func inspectTenantSchedules(tenants map[string]tenantSettings) map[string]*tenantScheduleApproval {
-	return inspectTenantSchedulesWithReaders(tenants, servicecredentials.ReadScheduleKeyFile, servicecredentials.ReadScheduleAnchorInventory)
+const schedulePrivateGroupsEnv = "ORPHEUS_SCHEDULE_PRIVATE_GIDS"
+
+// The runtime supervisor must declare its other service-private groups, or
+// explicitly confirm an empty list. This is launch metadata, not request data.
+func schedulePrivateGroups(configGID, raw string) ([]string, error) {
+	invalid := errors.New("schedule private group inventory unavailable")
+	if _, err := operatorfile.Group(configGID); err != nil {
+		return nil, invalid
+	}
+	var groups []string
+	if json.Unmarshal([]byte(raw), &groups) != nil || groups == nil {
+		return nil, invalid
+	}
+	for _, group := range groups {
+		if _, err := operatorfile.Group(group); err != nil {
+			return nil, invalid
+		}
+	}
+	return groups, nil
 }
 
-func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKey func(string, string) (string, bool), readAnchor func(string, string) (*servicecredentials.ScheduleAnchorInventory, error)) map[string]*tenantScheduleApproval {
+// The supervisor alone sees the inventory for every tenant. A failure only
+// disables schedule admission for its owner; collisions taint all claimants.
+func inspectTenantSchedules(tenants map[string]tenantSettings, configGID string) map[string]*tenantScheduleApproval {
+	privateGroups, err := schedulePrivateGroups(configGID, os.Getenv(schedulePrivateGroupsEnv))
+	if err != nil {
+		approvals := make(map[string]*tenantScheduleApproval)
+		for name, tenant := range tenants {
+			if tenant.Schedule != nil {
+				approvals[name] = &tenantScheduleApproval{problem: "schedule private group inventory unavailable"}
+			}
+		}
+		return approvals
+	}
+	return inspectTenantSchedulesWithReaders(tenants, configGID, privateGroups, servicecredentials.ReadScheduleKeyFile, servicecredentials.ReadScheduleAnchorInventory)
+}
+
+func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, configGID string, privateGroups []string, readKey func(string, string) (string, bool), readAnchor func(string, string) (*servicecredentials.ScheduleAnchorInventory, error)) map[string]*tenantScheduleApproval {
 	reserved := make(map[[sha256.Size]byte]bool)
 	reserve := func(value string) {
 		if value != "" {
@@ -77,6 +108,17 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 		}
 	}
 	approved := make(map[string]*tenantScheduleApproval)
+	anchorGroupOwners := make(map[string][]*tenantScheduleApproval)
+	for name, t := range tenants {
+		if t.Schedule == nil {
+			continue
+		}
+		a := &tenantScheduleApproval{keys: make(map[string][sha256.Size]byte)}
+		approved[name] = a
+		if _, err := operatorfile.Group(t.Schedule.AnchorGID); err == nil {
+			anchorGroupOwners[t.Schedule.AnchorGID] = append(anchorGroupOwners[t.Schedule.AnchorGID], a)
+		}
+	}
 	fingerprintOwner := make(map[[sha256.Size]byte]*tenantScheduleApproval)
 	pathOwner := make(map[string]*tenantScheduleApproval)
 	signerGroupOwner := make(map[string]*tenantScheduleApproval)
@@ -88,8 +130,7 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 		if sc == nil {
 			continue
 		}
-		a := &tenantScheduleApproval{keys: make(map[string][sha256.Size]byte)}
-		approved[name] = a
+		a := approved[name]
 		if len(sc.Secrets) == 0 || len(sc.Profiles) == 0 {
 			a.problem = "invalid schedule configuration"
 		}
@@ -127,9 +168,6 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 				a.problem, owner.problem = "schedule signer group reused", "schedule signer group reused"
 			}
 			signerGroupOwner[file.SignerGID] = a
-			if file.SignerGID == sc.AnchorGID {
-				a.problem = "signer group is also the anchor group"
-			}
 			if !servicecredentials.ValidScheduleKeyID(id) || !filepath.IsAbs(path) || filepath.Clean(path) != path || path == sc.AnchorFile {
 				a.problem = "invalid schedule key file configuration"
 				continue
@@ -151,6 +189,21 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 				a.problem = "schedule key reuse"
 			}
 			fingerprintOwner[hash], a.keys[path] = a, hash
+		}
+	}
+	// Evaluate this after collecting every group: an unrelated branch of
+	// validation (e.g. missing key) must not mask a collision with its claim.
+	for group, signer := range signerGroupOwner {
+		for _, anchor := range anchorGroupOwners[group] {
+			signer.problem, anchor.problem = "signer group overlaps a private group", "signer group overlaps a private group"
+		}
+		if group == configGID {
+			// Every configured tenant's metadata is readable by this group.
+			for _, owner := range approved {
+				owner.problem = "signer group overlaps the schedule configuration group"
+			}
+		} else if slices.Contains(privateGroups, group) {
+			signer.problem = "signer group overlaps a private group"
 		}
 	}
 	return approved
@@ -240,6 +293,6 @@ func configureSingleTenantSchedule(s *store.Store) {
 		return
 	}
 	const tenant = "single"
-	approved := inspectTenantSchedules(map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}})
+	approved := inspectTenantSchedules(map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}, gid)
 	configureSchedule(s, tenant, settings, approved[tenant])
 }
