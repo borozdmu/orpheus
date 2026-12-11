@@ -18,8 +18,23 @@ b_anchor_gid=58617
 c_gid=58604
 d_gid=58605
 e_gid=58606
+# Check the actual runner hierarchy before invoking the key generator. The
+# generator still enforces the root-owned, no-follow policy independently.
+check_ancestors() {
+  local ancestor metadata owner mode
+  for ancestor in "$@"; do
+    [[ -d $ancestor && ! -L $ancestor ]]
+    metadata=$(stat -c '%u %a' -- "$ancestor")
+    read -r owner mode <<< "$metadata"
+    printf 'schedule fixture ancestor: %s owner=%s mode=%s\n' "$ancestor" "$owner" "$mode"
+    [[ $owner = 0 && $mode =~ ^[0-7]{3,4}$ ]]
+    (( (8#$mode & 0022) == 0 ))
+  done
+}
+stage=check-protected-ancestors
+check_ancestors / /var /var/lib
 stage=create-protected-directory
-dir=$(sudo mktemp -d /opt/orpheus-schedule-ci.XXXXXXXX)
+dir=$(sudo mktemp -d /var/lib/orpheus-schedule-ci.XXXXXXXX)
 sudo chown "root:$group" "$dir"
 sudo chmod 0755 "$dir"
 
