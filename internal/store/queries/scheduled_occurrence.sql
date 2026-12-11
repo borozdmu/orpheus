@@ -12,3 +12,6 @@ SELECT EXISTS(SELECT 1 FROM scheduled_occurrence_admissions WHERE session_id = $
 INSERT INTO scheduled_occurrence_admissions (occurrence_id, schedule_id, space_deployment_id, dispatch_epoch,
   registration_digest, target_digest, intent_sha256, request_key, session_id, run_id, accepted_at, owner_id, owner_generation)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13);
+
+-- name: EnableScheduledOccurrenceAdmission :exec
+SELECT set_config('orpheus.scheduled_occurrence_session', sqlc.arg(allowed_session)::text, true);

@@ -84,6 +84,34 @@ paths:
         '409': {description: Conflicting occurrence binding}
         '415': {description: Unsupported request content type}
         '503': {description: Reconciliation unavailable}
+  /internal/v1/schedule-occurrences/status:
+    post:
+      summary: Read the current run state of an exact accepted Space occurrence
+      operationId: getScheduledOccurrenceStatus
+      security:
+        - SpaceOccurrenceMAC: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OccurrenceReconcile'}
+      responses:
+        '200':
+          description: A read-only signed status observation. It contains no result or error details.
+          headers:
+            X-Orpheus-Scheduled-Occurrence-Response-MAC:
+              required: true
+              schema: {$ref: '#/components/schemas/Hex256'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OccurrenceRunStatus'}
+        '400': {description: Malformed request}
+        '401': {description: Space authentication failed}
+        '403': {description: Occurrence was not authorized}
+        '404': {description: Status cannot be confirmed; no negative proof}
+        '409': {description: Conflicting occurrence binding}
+        '415': {description: Unsupported request content type}
+        '503': {description: Occurrence status unavailable}
   /internal/v1/schedule-occurrences/terminal:
     post:
       summary: Confirm a completed occurrence and exact final text to Box
@@ -305,3 +333,17 @@ components:
         finished_at: {type: string, format: date-time}
         observed_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
+    OccurrenceRunStatus:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, intent_sha256, session_id, run_id, run_status, execution_started_at, finished_at]
+      properties:
+        schema: {type: string, enum: [scheduled_occurrence_status.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        intent_sha256: {$ref: '#/components/schemas/Hex256'}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        run_status: {type: string, enum: [accepted, starting, running, cancelling, finalizing, completed, failed, cancelled]}
+        execution_started_at: {type: [string, 'null'], format: date-time}
+        finished_at: {type: [string, 'null'], format: date-time}
