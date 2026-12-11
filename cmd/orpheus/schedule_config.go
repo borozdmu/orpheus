@@ -20,11 +20,12 @@ import (
 )
 
 type tenantScheduleSettings struct {
-	TenantID   string                                            `json:"tenant_id"`
-	AnchorFile string                                            `json:"anchor_file"`
-	AnchorGID  string                                            `json:"anchor_gid"`
-	Secrets    map[string]servicecredentials.ScheduleKeyLocation `json:"secrets"`
-	Profiles   map[string]string                                 `json:"agent_profiles"`
+	RunAuthority *runAuthoritySettings                             `json:"run_authority"`
+	TenantID     string                                            `json:"tenant_id"`
+	AnchorFile   string                                            `json:"anchor_file"`
+	AnchorGID    string                                            `json:"anchor_gid"`
+	Secrets      map[string]servicecredentials.ScheduleKeyLocation `json:"secrets"`
+	Profiles     map[string]string                                 `json:"agent_profiles"`
 }
 
 type tenantScheduleApproval struct {
@@ -282,17 +283,19 @@ func readSharedScheduleSettings(root, gid, tenant string) (*tenantScheduleSettin
 
 // Workers do not call this function. Only config metadata (never a key value)
 // may come from the process environment.
-func configureSingleTenantSchedule(s *store.Store) {
+func configureSingleTenantSchedule(s *store.Store) *privateServer {
 	path, gid := os.Getenv("ORPHEUS_SCHEDULE_CONFIG_FILE"), os.Getenv("ORPHEUS_SCHEDULE_CONFIG_GID")
 	if path == "" && gid == "" {
-		return
+		return nil
 	}
 	settings, err := readTenantScheduleSettings(path, gid, "")
 	if err != nil {
 		slog.Warn("Schedule admission unavailable: operator configuration did not validate")
-		return
+		return nil
 	}
 	const tenant = "single"
-	approved := inspectTenantSchedules(map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}, gid)
+	tenants := map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}
+	approved := inspectTenantSchedules(tenants, gid)
 	configureSchedule(s, tenant, settings, approved[tenant])
+	return configureRunAuthority(s, tenant, inspectRunAuthority(tenants, approved, gid)[tenant])
 }

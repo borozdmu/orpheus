@@ -177,6 +177,8 @@ type ScheduleSide struct {
 	Audience agentcontract.Audience
 	Readers  []ScheduleSubject
 }
+type ScheduleDeliveryRoute struct{ Connector, Source, Chat, Thread string }
+
 type LocalScheduleAssignmentSnapshot struct {
 	Schema           string
 	RequestID        uuid.UUID
@@ -191,6 +193,7 @@ type LocalScheduleAssignmentSnapshot struct {
 	LocalRetained    bool
 	Kind             string
 	Delivery         ScheduleSide
+	DeliveryRoute    ScheduleDeliveryRoute
 	Policy           ScheduleSide
 	ObservedAt       time.Time
 	ExpiresAt        time.Time
@@ -200,12 +203,12 @@ var scheduleDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
-// Trusted Go callers only: no transport, caller authentication or replay
-// protection is implemented. It checks the presented bearer against the saved
+// Caller authentication and challenge correlation are the transport’s duty.
+// This function checks the presented bearer against the saved
 // credential, but not Provider's active state. LocalRetained is Core state, not
 // Provider evidence.
 // The result contains personal identifiers: do not log, expose or serialize it.
-// It does not prove a route, current identities, Provider status or permission.
+// It does not prove a transport-native destination, current identities, Provider status or permission.
 func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalScheduleSnapshotRequest) (LocalScheduleAssignmentSnapshot, error) {
 	var out LocalScheduleAssignmentSnapshot
 	unavailable := session.Problem(503, "schedule_attestation_unavailable", "Schedule attestation is unavailable.")
@@ -227,7 +230,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		return out, denied
 	}
 	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
-		current, err := db.New(tx).InvocationRun(ctx, req.InvocationID)
+		current, err := db.New(tx).LockScheduleInvocationRun(ctx, req.InvocationID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return denied
@@ -235,6 +238,13 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return unavailable
 		}
 		if current.ID != row.ID || current.SessionID != row.SessionID || current.CancelRequestedAt != nil || current.Status != session.Running {
+			return denied
+		}
+		active, err := ActiveRun(ctx, tx, current.SessionID)
+		if err != nil {
+			return unavailable
+		}
+		if active == nil || active.ID != current.ID {
 			return denied
 		}
 		state, err := s.credentials(ctx, tx, current.SessionID, current.ID)
@@ -291,7 +301,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		if !now.Before(expires) {
 			return denied
 		}
-		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, OperatorBinding: state.ScheduleProof.Binding, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, Policy: policy, ObservedAt: now, ExpiresAt: expires}
+		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, OperatorBinding: state.ScheduleProof.Binding, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, DeliveryRoute: ScheduleDeliveryRoute{a.Delivery.Connector, a.Delivery.Source, a.Delivery.Chat, a.Delivery.Thread}, Policy: policy, ObservedAt: now, ExpiresAt: expires}
 		return nil
 	})
 	if err != nil {

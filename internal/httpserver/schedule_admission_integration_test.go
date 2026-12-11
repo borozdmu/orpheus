@@ -1,15 +1,20 @@
-//go:build integration
+//go:build integration && schedulefixture
 
 package httpserver
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +38,7 @@ import (
 // containing 40 repetitions of s, p, w, and r for purpose, private, bearer, rotation.
 func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR") != "1" {
-		t.Skip("requires synthetic CI root-owned operator anchor")
+		t.Fatal("required synthetic CI root-owned operator anchor is missing")
 	}
 	server, s := testServer(t)
 	secret := strings.Repeat("w", 40)
@@ -221,6 +226,80 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	send(rotatedReplay, 403)
 	s.Schedule = originalVerifier
+	_, foreignStore := testServer(t)
+	foreignStore.Schedule = originalVerifier
+	local := socketAuthority(t, s, testAuthorityRequestKey, testAuthorityResponseKey)
+	foreign := socketAuthority(t, foreignStore, [32]byte{7}, [32]byte{8})
+	resolve := func(client *http.Client, signing [32]byte, probe store.LocalScheduleSnapshotRequest, status int) schedulewire.SnapshotV2 {
+		t.Helper()
+		probe.RequestID = uuid.New()
+		_, _ = rand.Read(probe.Challenge[:])
+		body, err := json.Marshal(map[string]string{
+			"request_id": probe.RequestID.String(), "challenge": hex.EncodeToString(probe.Challenge[:]), "purpose": probe.Purpose,
+			"invocation_id": probe.InvocationID.String(), "credential_id": probe.CredentialID, "credential": probe.Credential, "assignment_digest": probe.AssignmentDigest,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://core.internal.invalid"+runAuthorityPath, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signAuthorityRequest(r, signing, body)
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != status {
+			t.Fatalf("authority got %d want %d (read: %v)", resp.StatusCode, status, err)
+		}
+		mac := resp.Header.Get(runAuthorityResponseMAC)
+		if status != http.StatusOK {
+			if mac != "" || len(raw) != 0 {
+				t.Fatal("error leaked proof/details")
+			}
+			return schedulewire.SnapshotV2{}
+		}
+		expected := runAuthorityMAC(testAuthorityResponseKey, "orpheus.run-authority.response.v1\n", raw)
+		decodedMAC, err := hex.DecodeString(mac)
+		if err != nil || !hmac.Equal(decodedMAC, expected) || bytes.Contains(raw, []byte(probe.Credential)) {
+			t.Fatal("missing authentication or credential leak")
+		}
+		wire, err := schedulewire.DecodeV2(raw)
+		if err != nil || wire.RequestID != probe.RequestID.String() || wire.Challenge != hex.EncodeToString(probe.Challenge[:]) || wire.InvocationID != probe.InvocationID.String() || wire.CredentialID != probe.CredentialID || wire.AssignmentDigest != probe.AssignmentDigest {
+			t.Fatal("mismatched invocation assertion")
+		}
+		return wire
+	}
+	got := resolve(local, testAuthorityRequestKey, req, http.StatusOK)
+	if got.OperatorBinding.WorkspaceID != b.WorkspaceID || got.Delivery.Actor.ID != a.Author.ID || got.DeliveryRoute.Thread != a.Delivery.Thread {
+		t.Fatal("persisted authority differs from signed receipt")
+	}
+	forgedState := state
+	forgedProof := *state.ScheduleProof
+	forgedProof.Binding.WorkspaceID = "11111111-1111-4111-8111-111111111111"
+	forgedState.ScheduleProof = &forgedProof
+	if err := s.SaveServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID, forgedState); err != nil {
+		t.Fatal(err)
+	}
+	resolve(local, testAuthorityRequestKey, req, http.StatusForbidden)
+	if err := s.SaveServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID, state); err != nil {
+		t.Fatal(err)
+	}
+	resolve(local, [32]byte{7}, req, http.StatusUnauthorized)
+	resolve(foreign, [32]byte{7}, req, http.StatusForbidden)
+	mismatch := req
+	mismatch.Credential = "borrowed-token"
+	resolve(local, testAuthorityRequestKey, mismatch, http.StatusForbidden)
+	mismatch = req
+	mismatch.AssignmentDigest = strings.Repeat("a", 64)
+	resolve(local, testAuthorityRequestKey, mismatch, http.StatusForbidden)
+	public, header, _ := requestHTTP(t, server, http.MethodPost, runAuthorityPath, testAuthorityBody, "key", "")
+	if public != http.StatusNotFound || header.Get(runAuthorityResponseMAC) != "" {
+		t.Fatalf("authority route handled by public API: %d", public)
+	}
 	if snapshot.OperatorBinding != b || snapshot.Delivery.Actor != snapshot.Policy.Actor {
 		t.Fatal("incorrect snapshot")
 	}
@@ -247,6 +326,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), req); err == nil {
 		t.Fatal("revoked grant accepted")
 	}
+	resolve(local, testAuthorityRequestKey, req, http.StatusForbidden)
 	// An ordinary run admitted with no proof remains usable, but its unsigned
 	// CreateSession configuration cannot acquire schedule authority later.
 	a.InvocationID = uuid.New()
@@ -285,6 +365,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	legacySnapshot := req
 	legacySnapshot.InvocationID, legacySnapshot.AssignmentDigest = a.InvocationID, a.Confirmation.Digest
+	resolve(local, testAuthorityRequestKey, legacySnapshot, http.StatusForbidden)
 	if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), legacySnapshot); err == nil {
 		t.Fatal("unsigned active legacy run acquired schedule authority")
 	}
@@ -433,8 +514,21 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	req.InvocationID = a.InvocationID
-	req.AssignmentDigest = a.Confirmation.Digest
+	privateState, err := s.ServiceCredentials(t.Context(), privateAccepted.SessionID, privateAccepted.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateGrant := privateState.Entries["kord"]
+	privateGrant.Grant.AccessToken, privateGrant.Grant.CredentialID = "different-synthetic-token", uuid.NewString()
+	privateState.Entries["kord"] = privateGrant
+	if err := s.SaveServiceCredentials(t.Context(), privateAccepted.SessionID, privateAccepted.RunID, privateState); err != nil {
+		t.Fatal(err)
+	}
+	borrowed := req // The old bearer is real, but is not this invocation's current grant.
+	borrowed.InvocationID, borrowed.AssignmentDigest, borrowed.CredentialID = a.InvocationID, a.Confirmation.Digest, privateGrant.Grant.CredentialID
+	resolve(local, testAuthorityRequestKey, borrowed, http.StatusForbidden)
+	req.InvocationID, req.AssignmentDigest = a.InvocationID, a.Confirmation.Digest
+	req.Credential, req.CredentialID = privateGrant.Grant.AccessToken, privateGrant.Grant.CredentialID
 	privateSnapshot, err := s.SnapshotLocalScheduleAssignment(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -442,4 +536,35 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if privateSnapshot.Kind != "private_group" || privateSnapshot.Delivery.Audience.ChannelID != "10" || privateSnapshot.Policy.Audience.ChannelID != "-70" || privateSnapshot.Delivery.Actor.Namespace == privateSnapshot.Policy.Actor.Namespace {
 		t.Fatal("policy and delivery conflated")
 	}
+	privateWire := resolve(local, testAuthorityRequestKey, req, http.StatusOK)
+	if privateWire.Delivery.Audience.ChannelID != "10" || privateWire.Policy.Audience.ChannelID != "-70" || privateWire.DeliveryRoute.Chat != "10" || privateWire.Delivery.Actor.Namespace == privateWire.Policy.Actor.Namespace {
+		t.Fatal("wire conflated delivery and policy")
+	}
+	if _, err := s.Cancel(t.Context(), privateAccepted.SessionID, privateAccepted.RunID); err != nil {
+		t.Fatal(err)
+	}
+	resolve(local, testAuthorityRequestKey, req, http.StatusForbidden)
+}
+
+func socketAuthority(t *testing.T, s *store.Store, request, response [32]byte) *http.Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "authority.sock")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: RunAuthorityHandler(s, request, response), ReadHeaderTimeout: time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		_ = server.Close()
+		if err := <-done; err != http.ErrServerClosed {
+			t.Errorf("authority listener: %v", err)
+		}
+	})
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
 }

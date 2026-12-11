@@ -1,20 +1,14 @@
-# Internal run authority: proposed contract
+# Internal schedule run authority
 
-This API is **not wired to a listener and cannot succeed over HTTP in this revision**. The
-separate OpenAPI contract is in `api/run-authority.yaml`. It is not part of the
-public Orpheus API. The service handler accepts a dedicated tenant-bound key,
-never a public Core API key or a browser session. The shipped constructor is not used by the server, and its handler always
-returns unavailable after authentication and request validation. There is no
-production verifier or successful HTTP stub in this revision. No HTTP 200
-adapter exists: the generated 200 model is only a contract, not an implementation.
-A store resolver can be exercised with synthetic grant and route verifiers; it must
-not be wired to the handler until both real verifiers and tenant-bound service
-configuration have been reviewed.
+The Provider-only endpoint is available on an optional, dedicated Unix listener
+for each configured Core tenant. It is not mounted on public or system HTTP.
+See [the OpenAPI contract](../api/run-authority.yaml). A successful response
+is a point-in-time Core assertion, **not** a schedule permission, write
+authorization, transport-native destination proof, or future occurrence grant.
 
 ## Schedule admission anchor
 
-Core admission is separate from a schedule rights decision. There is no
-Core-to-Provider snapshot transport in this revision.
+Core admission is separate from the Provider's current schedule rights decision.
 
 ### Connector request
 
@@ -162,148 +156,118 @@ groups, for example:
 sudo -E setpriv --reuid="$(id -u)" --regid="$(id -g)" \
   --groups="$ORPHEUS_TEST_SCHEDULE_GROUPS" --inh-caps=-all \
   --ambient-caps=-all --bounding-set=-all --no-new-privs \
-  "$(command -v go)" test -tags=integration ./cmd/orpheus ./internal/operatorfile ./internal/httpserver
+  "$(command -v go)" test -tags=integration,schedulefixture ./cmd/orpheus ./internal/operatorfile ./internal/httpserver
 ```
 
 Skipping the fixture is not a pass.
 
-## Local classification snapshot (research only)
+## Provider transport
 
-`SnapshotLocalScheduleAssignment` is a trusted-Go-only local classification of
-persisted Core state. `LocalRetained` is only Core's retained flag; `Kind` only
-classifies the saved signed assignment. Neither asserts Provider grant status,
-current identity, a delivery route or a schedule permission. It compares a presented
-bearer to the stored grant, but does not check Provider revocation; challenge echo
-is not caller authentication or replay prevention. A bearer does not prove physical
-user presence. Never log the request or bearer. The result
-contains personal identifiers, separate delivery/policy audiences, actors and
-reader identities. Do not log, expose or serialize it. The top-level JSON
-marshal rejection is a best-effort guard, not a security boundary: nested values,
-alternate types and formatted logging can still disclose personal data. Any
-future Provider-only projection needs a separate reviewed bounded codec,
-authentication, tenant isolation, challenge ownership and replay control.
-Reader bot identifiers are preserved; actor bots are rejected in this research
-slice, and Provider must reject reader bots until ownership is freshly verified.
-These temporary restrictions do not define final product support.
+Make one `POST /internal/v1/run-authority/resolve` directly over the tenant's
+Unix socket. Exact path only; no query, proxy, redirect, Authorization header,
+content encoding, or media parameters. Send `Content-Type: application/json`
+and one `X-Orpheus-Run-Authority-Request-MAC` header. The MAC is lowercase hex
+HMAC-SHA256 with the independent 32-byte request key over ASCII
+`orpheus.run-authority.request.v1` + LF + the exact body bytes (16 KiB max).
 
-The snapshot rechecks run state and saved credentials under the session mutation
-lock, but the existing credential-revocation update does not take that lock. Thus
-local revocation can race after the read; do not treat this snapshot as atomic
-revocation proof. It makes no external connector or Provider calls. Private-group
-classification is not permission, and future occurrences require new admission.
+Provider chooses its Core route from its trusted issuer-side inventory,
+never a model input, agent slug, request workspace, or unverified token claim.
+Generate a new RFC 4122 UUIDv4 `request_id` and nonzero private random 32-byte
+`challenge` (lowercase hex) within the call. Purpose is `schedule_assignment`.
+Take `invocation_id`, `credential_id` and `assignment_digest` from the exact
+current Provider issuance; send the presented run bearer in `credential`.
+The request must not be logged, traced, forwarded or exposed to the model.
 
-The request contains untrusted run and invocation identifiers and a sensitive
-run capability. Identifiers are lookup hints only, never proof. Credentials must
-not appear in URLs, logs, traces, errors, or responses. A successful response
-would contain the signed assignment's agent and author, plus the independently
-confirmed canonical delivery route (connector/source/chat/thread, **not the
-original message**); policy audience is
-independent and, for private-group assignments, comes from `private_group.audience`.
-The response contains no full assignment, text, attachments, token or readers.
-It is not a schedule permission decision, a schedule write authorization or a
-future occurrence authorization. A stolen bearer remains a bearer: this endpoint
-does not prove physical user presence.
+On 200, authenticate the exact bounded body (at most 1 MiB) against the single
+`X-Orpheus-Run-Authority-Response-MAC` header before parsing `schedule_assignment.v2`.
+Use the independent response key, lowercase hex HMAC-SHA256, and ASCII
+`orpheus.run-authority.response.v1` + LF + the exact response bytes. Treat any
+non-200, duplicate fields, MAC failure, or unsupported schema as denial.
+Check request ID, challenge, purpose, invocation, credential ID and assignment
+digest against the pending check; check exact operator tuple against current
+Provider enrollment independently. Do not retry with the old challenge, cache,
+forward or reuse the response. A captured signed body cannot satisfy a new
+challenge. Core does not store challenges: replay of an authenticated request
+can only cause another current lookup; it is not replay protection at the
+Provider operation boundary. The Provider owns and consumes challenge state
+within the one local operation, not on model instructions.
 
-## Required connector route RPC (separate PR)
+`observed_at` and `expires_at` are UTC with exactly six fractional digits. The
+expiry is the earliest of one minute after observation, the lease and absolute
+run deadlines, and the original signed assignment's freshness bound. Provider
+must impose a short in-flight request timeout, validate time, and recheck its
+own revocation/authorization state at the operation boundary. The running
+session lock and share lock on the persisted grant row order the snapshot with
+Core cancellation, token replacements and local revocation; state can change as
+soon as the transaction completes. There is no distributed lock with Provider
+or with a connector, and no reusable proof is issued. A bearer does not prove
+physical presence.
 
-The existing assignment's `delivery.thread` is not a transport thread: Telegram
-stores a conversation UUID there, while forum delivery uses the separate topic ID.
-Do not infer a topic from it. **Integration blocker:** an authenticated proof from
-the owning connector must bind the invocation, assignment digest, agent, author,
-and exact canonical connector/source/chat/topic to the trusted connector journal.
-The existing `RunRouteVerificationRequest` lacks agent and author; its fields
-cannot establish this binding. The ordinary audience/roster confirmation does not
-prove the canonical destination or topic either. There is no approved wire
-contract for the missing owner proof: do not infer one from the current in-process
-interface or enable the resolver with it. A future joint Core/connector contract
-must specify how the owner authenticates and validates all of these fields, how
-its proof is bound to the current assignment and journal, and how Core verifies it.
+`delivery` and `policy` are separate signed audiences/readers/actors. For a
+private-group assignment the private chat is on the delivery side and the
+retained group is on the policy side. `operator_binding` comes from the exact
+Core signed admission receipt and root-owned enrollment anchor, never caller
+selection. `delivery_route` is only the signed assignment's connector/source/chat/
+thread coordinates, excluding message ID. **The Telegram thread here can be a
+conversation UUID, not a forum topic.** Write/delivery code must obtain an
+independent, current transport-native route from the owning connector; never
+infer a topic here. Core does not contact Provider or the connector from this
+snapshot handler. Provider rechecks identity, active grant, audience and policy
+independently. No bearer, scope, prompt, message or attachments are returned.
+Treat the snapshot's actor/reader IDs as private server data.
 
-A present empty thread must mean an explicitly confirmed no-topic route; missing
-or null is unknown. Unknown, unsupported, stale, changed, or ambiguous routes
-deny. The response must not contain text, message, token or full assignment. A
-request nonce binds each response, but does not establish freshness. Core checks
-at most one minute of age and five seconds of clock skew both on receipt and
-again after the other external decisions, then rechecks its stored grant,
-assignment and session under the mutation lock. Projection expiry is bounded by
-both witness timestamps; this is a point-in-time snapshot, not an atomic lock
-on the connector. Recheck route at the actual write/delivery boundary. No
-production connector route verifier is present in this revision.
+### Private socket provisioning (disabled by default)
 
-## Required Provider RPC (separate PR)
+In the protected `schedule.json` for a tenant (or the protected single-tenant
+file), add `run_authority` with these keys:
 
-`session_profile` means the session's immutable authorization/sandbox profile,
-not an optional per-run model-only override (which does not change sandbox
-settings). The trusted binding must include the complete execution context where
-profile names alone are not unique.
+| Field | Provisioned value |
+| --- | --- |
+| `socket_path` | Absolute path of this tenant's filesystem Unix listener |
+| `socket_gid` | Nonzero decimal string for the dedicated Provider socket group |
+| `socket_fd_name` | Activation name, e.g. `run-authority-mark` |
+| `request_key_hex` | Independent random 32 bytes encoded as lowercase hex |
+| `response_key_hex` | Another independent random 32 bytes encoded as lowercase hex |
 
-Define a dedicated, authenticated `verify_run_grant.v1` Provider operation for
-Core. The Core client is selected from tenant-owned server configuration, not
-request data. Authentication must identify and bind the Core tenant, service and
-Provider; protect in transit with mutually authenticated TLS or an equivalently
-isolated authenticated channel. No environment proxy, redirects, request-controlled
-URLs, permissive decoding, or unbounded bodies/timeouts. Do not log either service
-or run credentials. No fallback to `native.authorize`, a token hash comparison,
-or the schedule permission RPC. The existing private `native.authorize` returns
-full policy scope/context and does not provide the required Core-facing identity,
-service, lifetime and audience-purpose contract.
+Only trusted Core supervisor and the intended Provider may receive the keys;
+Provider receives only its tenant's pair in its own protected config, not the
+Core tenant tree. Decode the hex first for this MAC protocol (unlike the
+connector purpose-key file). Do not export keys in process environment, mount
+into sandboxes or reuse public, issuer, admission or another tenant's key.
+Inventory validation rejects duplicate sockets, descriptor names, socket GIDs
+and keys, as well as collisions with known keys and service-private groups.
+Use isolated UIDs/GIDs and mount only the selected tenant's socket to Provider.
+Check capability and group assignments outside the app. A wrong or absent
+configuration does not stop public or system HTTP or permit a fallback.
 
-Request: `{schema, request_id, credential, service, invocation_id,
-assignment_digest, purpose, agent, session_profile}`; purpose is exactly
-`run_authority`. All fields are assertions to verify, never proof and never a
-way to select tenant. Provider must verify the token hash against its own active
-record, revoke and both expiry limits, issuance binding and assignment digest,
-its caller's Core identity and service. The proposed response echoes agent and
-session profile as correlation assertions, **not proof** of their binding to the
-execution. Current Provider has no such proof; the tenant-owned Core allowlist is
-a provisional additional check, not a substitute for a reviewed, authoritative
-execution binding. On success return exactly `{schema,
-request_id, invocation_id, credential_id, assignment_digest, service, agent,
-session_profile, expires_at, run_expires_at, verified_at}`. No token, scope, task,
-route, text, or policy data in the response. Unknown fields, identity mismatches,
-unsupported purpose, ambiguous matching, non-corporate or incomplete grants,
-errors or unavailable checks deny. `verified_at` is Provider-generated after
-its final check, not copied from the request. Core accepts at most one minute of
-age and five seconds of future clock skew, and repeats this check after all
-external calls. This bound does not promise atomicity with later revocation. Reconfirm after external calls before its
-transaction returns. Retained grants, including private-group grants, need explicit
-purpose-specific support; current admission limits retained permissions to a
-particular agent, and current schedule permission work denies retained grants.
-The resolver denies retained and private-group assignments until Provider supports
-their schedule-purpose contract. The private-group fixture tests denial, not
-end-to-end authorization. Provider must document whether revocation can race after the
-response: no cross-service distributed atomicity is claimed.
+Use a trusted Linux supervisor to pass the already-listening root-owned socket
+as a systemd-compatible activation descriptor, with `LISTEN_PID`, `LISTEN_FDS`
+and `LISTEN_FDNAMES` set by the launcher (not caller/agent data). Example for
+one systemd `.socket` attached to the unprivileged Core service:
 
-Core then checks returned fields against its persisted, decrypted grant, compares
-the presented token in constant time against that grant, verifies the signed
-assignment, the owning connector's fresh witness and its separate canonical route
-proof, and re-reads all authority
-under the session mutation lock. Reject terminal/cancelled runs, locally revoked
-credentials, changes of assignment/grant/config/identity or expired grants. A
-lease extensions across one or more services are accepted only when every other
-grant field and all other state remain unchanged; the output retains the shorter observed expiry. Limit
-projection expiry to the earliest of both grant lease/absolute deadlines and the
-Provider decision, connector route proof and audience witness lifetimes. Return
-the projection only after the transaction succeeds.
-A fresh Provider check is required for every operation: a projection is not a
-standalone reusable capability. Recheck permissions in Provider separately and
-bind the final operation to the authorized identity, agent and exact route.
+```ini
+[Socket]
+ListenStream=/run/orpheus/run-authority-mark.sock
+FileDescriptorName=run-authority-mark
+SocketUser=root
+SocketGroup=orpheus-provider-mark
+SocketMode=0660
+DirectoryMode=0755
+Service=orpheus-core.service
+```
 
-The verifier must not recursively deadlock if Provider calls Core's existing
-`ConfirmInvocation`. No remote call may run while holding the session mutation
-lock. Resolve cancellation, renew/revocation and tenant isolation with synthetic
-multi-service race tests, including private-group identity and route substitution,
-before enabling any listener. Configure a separate per-tenant listener/key mapping;
-reject duplicate keys, cross-tenant routing, public keys and request-chosen tenants.
-Do not enable on the ordinary public listener. The resolver requires an
-operator-owned tenant agent-to-profile allowlist in addition to verifier assertions;
-this revision has no production loader for that configuration. Key collision
-checks are meaningful only when the future tenant router supplies the complete
-public and other-tenant key sets; there is no production router here. The resolver
-requires a verifier, but no real verifier exists and the proposed verifier
-cannot itself prove the execution-profile binding.
-The ordinary assignment signature does not cover the full Core create-session
-envelope. The connector's current witness verifies the workflow agent, but not
-Core's stored profile. Define and verify a trusted agent-to-execution binding
-before any caller can treat this projection as authoritative. Rollout requires security review, shared fixtures,
-a real Provider implementation, and Gateway integration.
+Each shared tenant requires a distinct socket and name in the service's
+activation set. The process verifies the exact path, listening Unix stream
+FD, root owner, group, file mode and absence of an extended ACL. The path's
+ancestors must be non-symlink root-owned non-writable directories. No TCP
+fallback, socket creation by an agent, or dynamic tenant discovery exists.
+For container launch, explicitly preserve the activation descriptors and
+protected path inside Core; mapping a file path alone does not pass a listening
+FD. Rotate both keys and restart the authorized Provider and Core under an
+operator-coordinated drain. Missing/invalid settings leave the resolver closed.
+
+The `schedule-authority` CI job uses isolated synthetic PostgreSQL schemas,
+Linux operator-owned files and a Unix socket. It fails on missing fixtures;
+ordinary and private-group HTTP 200 cases verify both MAC and persisted data.
+It also tests wrong tenant keys/routes, borrowed/revoked/cancelled grants,
+forged/legacy receipts and rejection on public HTTP.
