@@ -4,6 +4,8 @@ CREATE TABLE scheduled_occurrence_admissions (
     schedule_id uuid NOT NULL,
     space_deployment_id uuid NOT NULL,
     dispatch_epoch uuid NOT NULL,
+    owner_id text NOT NULL,
+    owner_generation bigint NOT NULL CHECK (owner_generation >= 0),
     registration_digest text NOT NULL CHECK (registration_digest ~ '^[0-9a-f]{64}$'),
     target_digest text NOT NULL CHECK (target_digest ~ '^[0-9a-f]{64}$'),
     intent_sha256 text NOT NULL CHECK (intent_sha256 ~ '^[0-9a-f]{64}$'),
