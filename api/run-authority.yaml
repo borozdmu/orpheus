@@ -1,100 +1,156 @@
 openapi: 3.1.0
 info:
-  title: Orpheus internal run authority
-  version: 0.1.0
+  title: Orpheus internal schedule run authority
+  version: 1.0.0
   license:
     name: MIT
     identifier: MIT
   description: >-
-    Proposed disabled-by-default server-to-server interface. A successful response
-    requires the separately specified Provider verifier and current connector witness.
-    It is not a schedule permission decision or a write authorization.
+    Provider-only, point-in-time Core projection. The authenticated Unix
+    listener selects the tenant, never a request field or the run bearer.
+    A successful projection is not a schedule or delivery authorization.
 servers:
-  - url: https://core.internal.invalid
-    description: Placeholder for a private Core listener; no listener is deployed by this draft.
+  - url: http://core.internal.invalid
+    description: HTTP framing over a dedicated operator-owned Unix socket only.
 paths:
   /internal/v1/run-authority/resolve:
     post:
-      summary: Resolve a verified active run authority
+      summary: Resolve the signed assignment of a currently running invocation
       operationId: resolveRunAuthority
       security:
-        - RunAuthorityServiceBearer: []
+        - ProviderRequestMAC: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [run_id, invocation_id, credential]
-              properties:
-                run_id: {type: string, format: uuid}
-                invocation_id: {type: string, format: uuid}
-                credential: {type: string, minLength: 1, maxLength: 8192, format: password}
+              $ref: '#/components/schemas/ResolveRequest'
       responses:
         '200':
-          description: Minimal current projection; never grants schedule permissions
+          description: The authenticated schedule_assignment.v2 wire snapshot.
+          headers:
+            X-Orpheus-Run-Authority-Response-MAC:
+              required: true
+              description: >-
+                Lowercase hexadecimal HMAC-SHA256 with the independent response
+                key over ASCII orpheus.run-authority.response.v1 plus LF, then
+                the exact response body bytes.
+              schema: {$ref: '#/components/schemas/Hex256'}
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [schema, run_id, invocation_id, assignment_digest, agent, actor, policy_audience, delivery, expires_at]
-                properties:
-                  schema: {type: string, enum: [run-authority.v1]}
-                  run_id: {type: string, format: uuid}
-                  invocation_id: {type: string, format: uuid}
-                  assignment_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
-                  agent: {type: string, minLength: 1, maxLength: 256}
-                  actor:
-                    type: object
-                    additionalProperties: false
-                    required: [namespace, id, principal_id]
-                    properties:
-                      namespace: {type: string}
-                      id: {type: string}
-                      principal_id: {type: string}
-                  policy_audience: {$ref: '#/components/schemas/Audience'}
-                  delivery:
-                    type: object
-                    additionalProperties: false
-                    required: [connector, source, chat, thread]
-                    properties:
-                      connector: {type: string}
-                      source: {type: string}
-                      chat: {type: string}
-                      thread: {type: string}
-                  expires_at: {type: string, format: date-time}
-        '400': {description: Invalid request body}
-        '401': {description: Service authentication failed}
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        '400': {description: Malformed request}
+        '401': {description: Provider authentication failed}
+        '403': {description: Current run authority could not be confirmed}
         '404': {description: 'Unknown path, method, or query'}
         '415': {description: Unsupported request content type}
-        '403': {description: Run authority was not confirmed}
-        '503': {description: Verification is not configured or unavailable}
+        '503': {description: Core verification unavailable}
 components:
   securitySchemes:
-    RunAuthorityServiceBearer:
-      type: http
-      scheme: bearer
-      description: Dedicated tenant-bound service credential, never a public Core API key.
+    ProviderRequestMAC:
+      type: apiKey
+      in: header
+      name: X-Orpheus-Run-Authority-Request-MAC
+      description: >-
+        Lowercase hexadecimal HMAC-SHA256 with the tenant-specific request key
+        over ASCII orpheus.run-authority.request.v1 plus LF, then the exact raw
+        request body bytes. Not the run bearer or a public API key.
   schemas:
+    Hex256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    ResolveRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, challenge, purpose, invocation_id, credential_id, credential, assignment_digest]
+      properties:
+        request_id: {type: string, format: uuid, description: Non-nil canonical UUID v4 generated by Provider.}
+        challenge: {$ref: '#/components/schemas/Hex256', description: Nonzero private random 32-byte challenge generated by Provider.}
+        purpose: {type: string, enum: [schedule_assignment]}
+        invocation_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}
+        credential: {type: string, minLength: 1, maxLength: 8192, format: password}
+        assignment_digest: {$ref: '#/components/schemas/Hex256'}
+    Snapshot:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, purpose, invocation_id, credential_id, assignment_digest, agent, session_profile, local_retained, kind, delivery, delivery_route, policy, observed_at, expires_at, operator_binding]
+      properties:
+        schema: {type: string, enum: [schedule_assignment.v2]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        purpose: {type: string, enum: [schedule_assignment]}
+        invocation_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}
+        assignment_digest: {$ref: '#/components/schemas/Hex256'}
+        agent: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+        session_profile: {type: string, minLength: 1, maxLength: 128}
+        local_retained: {type: boolean}
+        kind: {type: string, enum: [ordinary, private_group]}
+        delivery: {$ref: '#/components/schemas/Side'}
+        delivery_route: {$ref: '#/components/schemas/DeliveryRoute'}
+        policy: {$ref: '#/components/schemas/Side'}
+        observed_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        operator_binding: {$ref: '#/components/schemas/OperatorBinding'}
+    Side:
+      type: object
+      additionalProperties: false
+      required: [actor, audience, readers]
+      properties:
+        actor: {$ref: '#/components/schemas/Subject'}
+        audience: {$ref: '#/components/schemas/Audience'}
+        readers:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/Subject'}
+    Subject:
+      type: object
+      additionalProperties: false
+      required: [namespace, id, principal_id, bot_id]
+      properties:
+        namespace: {type: string, minLength: 1, maxLength: 128}
+        id: {type: string, minLength: 1, maxLength: 128}
+        principal_id: {type: string, pattern: '^[1-9][0-9]{0,18}$'}
+        bot_id: {type: [string, 'null'], pattern: '^[1-9][0-9]{0,18}$'}
     Audience:
       type: object
       additionalProperties: false
       required: [kind, instance, channel_id, channel_type, complete, groups]
       properties:
-        kind: {type: string}
-        instance: {type: string}
-        channel_id: {type: string}
-        channel_type: {type: string}
-        complete: {type: boolean}
+        kind: {type: string, enum: [exact, team-current]}
+        instance: {type: string, minLength: 1, maxLength: 128}
+        channel_id: {type: string, minLength: 1, maxLength: 128}
+        channel_type: {type: string, enum: [P, D, O, telegram-managed, telegram-private, skillum-private]}
+        complete: {type: boolean, enum: [true]}
         groups:
           type: array
+          maxItems: 1000
           items:
             type: object
             additionalProperties: false
             required: [instance, team_id, revision]
             properties:
-              instance: {type: string}
-              team_id: {type: string}
-              revision: {type: string}
+              instance: {type: string, minLength: 1, maxLength: 128}
+              team_id: {type: string, minLength: 1, maxLength: 128}
+              revision: {type: string, minLength: 1, maxLength: 128}
+    DeliveryRoute:
+      type: object
+      description: Signed assignment coordinates, not a separately verified transport-native destination. Never interpret thread as a Telegram topic ID.
+      additionalProperties: false
+      required: [connector, source, chat, thread]
+      properties:
+        connector: {type: string, minLength: 1, maxLength: 256}
+        source: {type: string, minLength: 1, maxLength: 256}
+        chat: {type: string, minLength: 1, maxLength: 256}
+        thread: {type: string, minLength: 1, maxLength: 256}
+    OperatorBinding:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, instance_id, generation_id, policy_agent, deployment_id, operator_binding_id]
+      properties:
+        workspace_id: {type: string, format: uuid}
+        instance_id: {type: string, format: uuid}
+        generation_id: {type: string, format: uuid}
+        policy_agent: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+        deployment_id: {type: string, format: uuid}
+        operator_binding_id: {type: string, format: uuid}

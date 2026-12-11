@@ -11,16 +11,22 @@ import (
 	"time"
 )
 
-func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool) error {
+type privateServer struct {
+	server   *http.Server
+	listener net.Listener
+}
+
+func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, private ...*privateServer) error {
 	ready.Store(false)
 	if ctx.Err() != nil {
 		return nil
 	}
-	servers := []struct {
+	type endpoint struct {
 		name     string
 		server   *http.Server
 		listener net.Listener
-	}{{name: "API", server: api}, {name: "system", server: system}}
+	}
+	servers := []endpoint{{name: "API", server: api}, {name: "system", server: system}}
 	// Bind both sockets before either server starts accepting requests.
 	var listen net.ListenConfig
 	for i := range servers {
@@ -32,6 +38,11 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool) er
 		}
 		defer func() { _ = listener.Close() }()
 		s.listener = listener
+	}
+	for _, internal := range private {
+		const name = "run authority"
+		internal.server.ErrorLog = httpErrorLogger(name)
+		servers = append(servers, endpoint{name, internal.server, internal.listener})
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -55,6 +66,11 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool) er
 	// SSE has its own cancellation hook; probes need no graceful drain.
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	for _, internal := range private {
+		if err := internal.server.Close(); err != nil {
+			result = errors.Join(result, fmt.Errorf("stop run authority HTTP server: %w", err))
+		}
+	}
 	if err := api.Shutdown(shutdown); err != nil {
 		_ = api.Close()
 		result = errors.Join(result, fmt.Errorf("stop API HTTP server: %w", err))
