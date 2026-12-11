@@ -92,7 +92,7 @@ func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	before, err := f.Stat()
-	if err != nil || !Valid(before, gid) || before.Size() < int64(minSize) || before.Size() > int64(maxSize) {
+	if err != nil || !Valid(before, gid) || !NoExtendedACL(f) || before.Size() < int64(minSize) || before.Size() > int64(maxSize) {
 		return nil, ErrUnsafe
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, int64(maxSize)+1))
@@ -100,7 +100,7 @@ func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
 		return nil, ErrUnsafe
 	}
 	after, err := f.Stat()
-	if err != nil || !Valid(after, gid) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+	if err != nil || !Valid(after, gid) || !NoExtendedACL(f) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		return nil, ErrUnsafe
 	}
 	named, err := os.Lstat(path)

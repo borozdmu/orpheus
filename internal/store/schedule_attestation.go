@@ -101,6 +101,10 @@ func scheduleAdmissionDenied() error {
 	return session.Problem(403, "schedule_admission_unconfirmed", "The schedule binding could not be confirmed.")
 }
 
+func scheduleSessionStale() error {
+	return session.Problem(409, "schedule_session_stale", "Start a new signed session with the current assignment to use schedules. The existing session remains available without schedule authority.")
+}
+
 // A continuation may only inherit the original signed CreateSession
 // configuration. The first run's expired/revoked grant is not authority for
 // the new run; only its independently verified, encrypted config receipt is.
@@ -113,7 +117,7 @@ func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, recor
 	}
 	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return scheduleAdmissionDenied()
+		return scheduleSessionStale()
 	}
 	if err != nil {
 		return err
@@ -127,7 +131,7 @@ func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, recor
 		p.Connector != proof.Connector || p.Source != proof.Source || p.Agent != proof.Agent || p.Binding.KeyID != proof.Binding.KeyID ||
 		p.Binding.WorkspaceID != proof.Binding.WorkspaceID || p.Binding.InstanceID != proof.Binding.InstanceID || p.Binding.GenerationID != proof.Binding.GenerationID ||
 		p.Binding.PolicyAgent != proof.Binding.PolicyAgent || p.Binding.DeploymentID != proof.Binding.DeploymentID || p.Binding.OperatorBindingID != proof.Binding.OperatorBindingID {
-		return scheduleAdmissionDenied()
+		return scheduleSessionStale()
 	}
 	return nil
 }

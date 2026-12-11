@@ -62,10 +62,11 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	s.Profiles.Profiles["default--alternate"] = modelOnly
 	s.Profiles.Profiles["foreign-runtime"] = modelOnly
 	anchorPath, gid := os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_GID")
+	ordinaryGID, privateGID := os.Getenv("ORPHEUS_TEST_SCHEDULE_KEY_GID"), os.Getenv("ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID")
 	verifier := func(path, ordinary string) *servicecredentials.ScheduleVerifier {
 		t.Helper()
-		files := map[string]string{"schedule-test-ordinary": ordinary, "schedule-test-private": privateFile}
-		key, ok := servicecredentials.ReadScheduleKeyFile(ordinary, gid)
+		files := map[string]servicecredentials.ScheduleKeyLocation{"schedule-test-ordinary": {Path: ordinary, SignerGID: ordinaryGID}, "schedule-test-private": {Path: privateFile, SignerGID: privateGID}}
+		key, ok := servicecredentials.ReadScheduleKeyFile(ordinary, ordinaryGID)
 		if !ok {
 			t.Fatal("protected key unreadable")
 		}
@@ -139,7 +140,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(foreignKey, 403)
-	if raw, ok := servicecredentials.ReadScheduleKeyFile(bearerFile, gid); !ok || raw != secret {
+	if raw, ok := servicecredentials.ReadScheduleKeyFile(bearerFile, ordinaryGID); !ok || raw != secret {
 		t.Fatal("protected bearer-collision fixture unavailable")
 	}
 	duplicate := mk(encoded, key)
@@ -310,7 +311,9 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		return r
 	}
 	runReq := func(sid uuid.UUID, id string) *http.Request { return runReqWithBody(sid, id, runEncoded) }
-	send(runReq(legacy.SessionID, uuid.NewString()), 403)
+	if stale := send(runReq(legacy.SessionID, uuid.NewString()), 409); !bytes.Contains(stale, []byte(`"schedule_session_stale"`)) {
+		t.Fatal("legacy schedule continuation did not return recoverable context error")
+	}
 	if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, record *store.SessionRecord) error {
 		run, err := store.GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)
 		if err != nil {
@@ -342,6 +345,41 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal("continuation did not inherit exact config")
 	}
 
+	// The same legacy session can still accept an ordinary signed assignment
+	// with no schedule envelope and without acquiring a receipt.
+	if err := s.Mutate(t.Context(), legacy.SessionID, false, func(tx pgx.Tx, record *store.SessionRecord) error {
+		run, err := store.GetRun(t.Context(), tx, legacy.SessionID, legacy.RunID)
+		if err != nil {
+			return err
+		}
+		run.Status, run.FinishedAt = session.Completed, new(time.Now().UTC())
+		return store.PublishRun(t.Context(), tx, record, &run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.InvocationID = uuid.New()
+	if err := a.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	encodedAssignment, err = json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runAccess.Assignment, runAccess.InvocationID = new(json.RawMessage(encodedAssignment)), a.InvocationID
+	ordinaryRunBody, err := json.Marshal(map[string]any{"messages": body["messages"], "access_context": runAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinaryRun := mk(ordinaryRunBody, uuid.NewString())
+	ordinaryRun.URL.Path += "/" + legacy.SessionID.String() + "/runs"
+	var ordinaryAccepted session.Acceptance
+	if err := json.Unmarshal(send(ordinaryRun, 202), &ordinaryAccepted); err != nil || ordinaryAccepted.SessionID != legacy.SessionID {
+		t.Fatal("ordinary legacy continuation regressed")
+	}
+	if ordinaryState, err := s.ServiceCredentials(t.Context(), ordinaryAccepted.SessionID, ordinaryAccepted.RunID); err != nil || ordinaryState.ScheduleProof != nil {
+		t.Fatal("legacy continuation acquired schedule proof")
+	}
+
 	// A private delivery has a separate group policy actor and audience.
 	a.InvocationID = uuid.New()
 	a.Delivery.Thread = uuid.NewString()
@@ -357,6 +395,10 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	rawAssignment = json.RawMessage(privateRaw)
 	b.KeyID = "schedule-test-private"
+	b.WorkspaceID = "77777777-7777-4777-8777-777777777777"
+	b.InstanceID = "88888888-8888-4888-8888-888888888888"
+	b.GenerationID = "99999999-9999-4999-8999-999999999999"
+	b.OperatorBindingID = "66666666-6666-4666-8666-666666666666"
 	b.InvocationID = a.InvocationID.String()
 	b.AssignmentDigest = a.Confirmation.Digest
 	body["access_context"] = session.AccessContext{Assignment: &rawAssignment, InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: actor.Namespace, ID: actor.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}

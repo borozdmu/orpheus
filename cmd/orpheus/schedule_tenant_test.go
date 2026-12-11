@@ -62,6 +62,7 @@ func TestRealSharedTenantScheduleIsolation(t *testing.T) {
 		"distinct instances in same workspace": {pick("a", "d", "c"), map[string]bool{"a": true, "c": true, "d": true}},
 		"same instance different generations":  {pick("a", "e", "d"), map[string]bool{"d": true}},
 		"missing key":                          {pick("a", "c"), map[string]bool{"a": true}},
+		"signer group reuse within one tenant": {pick("a", "c"), map[string]bool{"c": true}},
 		"key collision independent anchors":    {pick("a", "c"), map[string]bool{}},
 	} {
 		if name == "missing key" || name == "key collision independent anchors" {
@@ -71,9 +72,20 @@ func TestRealSharedTenantScheduleIsolation(t *testing.T) {
 			if name == "key collision independent anchors" {
 				keyPath = filepath.Join(dir, "ordinary.key")
 			}
-			settings.Secrets = map[string]string{"healthy-key": keyPath}
+			key := settings.Secrets["healthy-key"]
+			key.Path = keyPath
+			settings.Secrets = map[string]servicecredentials.ScheduleKeyLocation{"healthy-key": key}
 			c.Schedule = &settings
 			tc.input["c"] = c
+		}
+		if name == "signer group reuse within one tenant" {
+			a := tc.input["a"]
+			settings := *a.Schedule
+			ordinary, private := settings.Secrets["schedule-test-ordinary"], settings.Secrets["schedule-test-private"]
+			private.SignerGID = ordinary.SignerGID
+			settings.Secrets = map[string]servicecredentials.ScheduleKeyLocation{"schedule-test-ordinary": ordinary, "schedule-test-private": private}
+			a.Schedule = &settings
+			tc.input["a"] = a
 		}
 		t.Run(name, func(t *testing.T) {
 			approved := inspectTenantSchedules(tc.input)

@@ -41,8 +41,14 @@ type ScheduleVerifier struct {
 	profiles   map[string]string
 }
 
+// ScheduleKeyLocation identifies a signer file and its dedicated non-root group.
+type ScheduleKeyLocation struct {
+	Path      string `json:"path"`
+	SignerGID string `json:"signer_gid"`
+}
+
 type scheduleKeyFile struct {
-	path        string
+	location    ScheduleKeyLocation
 	fingerprint [sha256.Size]byte
 }
 
@@ -90,21 +96,22 @@ func (i *ScheduleAnchorInventory) Owners() []ScheduleAnchorOwner {
 
 // NewScheduleVerifier accepts only an anchor and key files preapproved by the
 // supervisor. It never uses an environment fallback or a request path assertion.
-func NewScheduleVerifier(inventory *ScheduleAnchorInventory, files, profiles map[string]string, approved map[string][sha256.Size]byte) (*ScheduleVerifier, error) {
+func NewScheduleVerifier(inventory *ScheduleAnchorInventory, files map[string]ScheduleKeyLocation, profiles map[string]string, approved map[string][sha256.Size]byte) (*ScheduleVerifier, error) {
 	invalid := errors.New("schedule verifier configuration unavailable")
 	if inventory == nil || len(inventory.anchor.Bindings) == 0 || len(inventory.anchor.Bindings) != len(files) {
 		return nil, invalid
 	}
 	v := &ScheduleVerifier{path: inventory.path, gid: inventory.gid, anchorHash: inventory.fingerprint, profiles: maps.Clone(profiles), keys: make(map[string]scheduleKeyFile)}
 	seen := make(map[[sha256.Size]byte]bool)
+	groups := make(map[string]bool)
 	for _, binding := range inventory.anchor.Bindings {
 		file := files[binding.ScheduleKeyID]
-		fingerprint, ok := approved[file]
-		if !ok || seen[fingerprint] || !validSelector(profiles[binding.Agent]) || file == inventory.path {
+		fingerprint, ok := approved[file.Path]
+		if !ok || seen[fingerprint] || groups[file.SignerGID] || file.SignerGID == inventory.gid || !validSelector(profiles[binding.Agent]) || file.Path == inventory.path {
 			return nil, invalid
 		}
-		seen[fingerprint] = true
-		v.keys[binding.ScheduleKeyID] = scheduleKeyFile{path: file, fingerprint: fingerprint}
+		seen[fingerprint], groups[file.SignerGID] = true, true
+		v.keys[binding.ScheduleKeyID] = scheduleKeyFile{location: file, fingerprint: fingerprint}
 	}
 	if _, ok := v.currentAnchor(); !ok {
 		return nil, invalid
@@ -138,7 +145,7 @@ func (v *ScheduleVerifier) currentAnchor() (scheduleAnchor, bool) {
 		return scheduleAnchor{}, false
 	}
 	for _, file := range v.keys {
-		if secret, ok := ReadScheduleKeyFile(file.path, v.gid); !ok || ScheduleSecretFingerprint(secret) != file.fingerprint {
+		if secret, ok := ReadScheduleKeyFile(file.location.Path, file.location.SignerGID); !ok || ScheduleSecretFingerprint(secret) != file.fingerprint {
 			return scheduleAnchor{}, false
 		}
 	}
@@ -154,6 +161,6 @@ func (v *ScheduleVerifier) Verify(a agentcontract.Assignment, binding ScheduleBi
 		return false
 	}
 	file := v.keys[binding.KeyID]
-	secret, ok := ReadScheduleKeyFile(file.path, v.gid)
+	secret, ok := ReadScheduleKeyFile(file.location.Path, file.location.SignerGID)
 	return ok && ScheduleSecretFingerprint(secret) == file.fingerprint && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
 }

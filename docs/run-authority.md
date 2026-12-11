@@ -45,6 +45,17 @@ credential transaction. Exact retries return the same acceptance only while
 the stored proof still validates. A continued run requires its own new signed
 assignment and idempotency key.
 
+A verified schedule continuation against a legacy session (or a session with
+an obsolete receipt) returns `409 schedule_session_stale`. Do not retry that
+request against the old session. Use a fresh signed `CreateSession` with the
+current assignment and a new idempotency key; only after acceptance may the
+connector switch its route to the new session. Keep the existing session and
+its history on the old access boundary. Automatic Telegram mapping migration or
+history transfer is not implemented and must not be assumed: a connector must
+handle this recovery explicitly before enabling it for existing conversations.
+Never import history into the new session without an independent authorization
+for the same audience.
+
 ### Operator provisioning
 
 `serve-shared` selects a tenant by its authenticated API bearer. Optional
@@ -59,7 +70,7 @@ a tenant or supply a path. Legacy tenant settings never grant schedule authority
   "tenant_id": "tenant-directory",
   "anchor_file": "/opt/orpheus/schedule/anchor.json",
   "anchor_gid": "1520",
-  "secrets": {"workspace-a-v1": "/opt/orpheus/schedule/workspace-a-v1.key"},
+  "secrets": {"workspace-a-v1": {"path": "/opt/orpheus/schedule/workspace-a-v1.key", "signer_gid": "2520"}},
   "agent_profiles": {"assistant": "corporate"}
 }
 ```
@@ -68,10 +79,15 @@ Single-tenant `serve` takes the same object with `tenant_id` omitted in a
 protected file pointed to by `ORPHEUS_SCHEDULE_CONFIG_FILE` and
 `ORPHEUS_SCHEDULE_CONFIG_GID`. Workers do not
 load this configuration. Only these metadata values may be supplied in the
-environment; never export a key or copy it to a sandbox. Restrict the
-provisioned file/mount and the dedicated non-root group to unprivileged Core
-and the owning connector; do not mount it into worker/sandbox containers or use
-the group for sandbox users. The chosen agent profile must be from the tenant's
+environment; never export a key or copy it to a sandbox. Each `key_id` requires a separate non-root `signer_gid`, distinct from the
+anchor group and every other signer group in the Core process, even within the
+same tenant. The unprivileged trusted Core verifier needs these supplementary
+groups. Give each owning connector only its own key group, or mount only its
+key read-only in its separate namespace. Use distinct unprivileged connector
+identities; no broad supplementary groups or DAC override capabilities. Do not
+mount the secrets into worker/sandbox containers. Review the real process group
+memberships, mounts, and host ACL/capability policy before rollout; Core's file
+checks do not attest other processes' live privileges. The chosen agent profile must be from the tenant's
 Core profile catalog. This profile map never supplies the workspace/agent
 identity: the anchor maps the **exact signed** connector/source/agent/policy
 instance/type/channel tuple to the exact workspace and generation, without
@@ -87,12 +103,13 @@ from the operator registry, not from connector or model assertions. The
 `secrets` map must identify exactly the anchor's keys.
 
 The config, anchor and raw key files must be absolute, root-owned regular files
-with one link, mode 0640 and the configured dedicated group. All ancestor
-directories must be root-owned and not group/world writable; symlinks are
-rejected. Key lengths are 32–4096 bytes. To generate an independent 256-bit key:
+with one link, mode 0640 and the configured group. Schedule provisioning
+requires Linux filesystems that can prove the absence of an extended POSIX
+access ACL. All ancestor directories must be root-owned and not group/world
+writable; symlinks are rejected. Key lengths are 32–4096 bytes. To generate an independent 256-bit key:
 
 ```sh
-sudo orpheus generate-schedule-key /opt/orpheus/schedule/workspace-a-v1.key 1520 workspace-a-v1 1
+sudo orpheus generate-schedule-key /opt/orpheus/schedule/workspace-a-v1.key 2520 workspace-a-v1 1
 ```
 
 The generator refuses existing names and prints only key ID and provisioning
@@ -123,8 +140,20 @@ and restore fence; successful local tests are not rollout evidence.
 In disposable Linux CI, after `make generate`, build the Core binary and run
 `bash scripts/test-schedule-fixture.sh /absolute/path/to/orpheus "$GITHUB_ENV"`.
 The script creates protected synthetic files and exercises the real root-only
-key generator. Run the tests as the non-root fixture group member with the
-environment file and test PostgreSQL; skipping the fixture is not a pass.
+key generator. It also executes both directions of a Linux read test: two
+connector UIDs in different workspaces of one tenant can read their own key and
+cannot read each other's. With the fixture environment and test PostgreSQL set,
+run the Go suite as the non-root Core test user with the reported supplementary
+groups, for example:
+
+```sh
+sudo -E setpriv --reuid="$(id -u)" --regid="$(id -g)" \
+  --groups="$ORPHEUS_TEST_SCHEDULE_GROUPS" --inh-caps=-all \
+  --ambient-caps=-all --bounding-set=-all --no-new-privs \
+  "$(command -v go)" test -tags=integration ./cmd/orpheus ./internal/operatorfile ./internal/httpserver
+```
+
+Skipping the fixture is not a pass.
 
 ## Local classification snapshot (research only)
 

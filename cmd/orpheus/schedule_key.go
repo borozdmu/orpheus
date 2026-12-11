@@ -45,6 +45,9 @@ func generateScheduleKey(path, gid, keyID, epoch string, out io.Writer) error {
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
+	if !operatorfile.NoExtendedACL(f) {
+		return errors.New("cannot prove schedule key ACL isolation")
+	}
 	written, err := f.Write(encoded)
 	if err != nil || written != len(encoded) || f.Sync() != nil {
 		return errors.New("cannot write schedule key")
@@ -53,7 +56,7 @@ func generateScheduleKey(path, gid, keyID, epoch string, out io.Writer) error {
 		return errors.New("cannot protect schedule key")
 	}
 	st, err := f.Stat()
-	if err != nil || !operatorfile.Valid(st, group) || st.Size() != int64(len(encoded)) {
+	if err != nil || !operatorfile.Valid(st, group) || !operatorfile.NoExtendedACL(f) || st.Size() != int64(len(encoded)) {
 		return errors.New("invalid created schedule key")
 	}
 	named, err := os.Lstat(path)

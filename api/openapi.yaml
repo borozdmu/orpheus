@@ -2859,7 +2859,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Conflict
+                    description: Conflict. For schedule_session_stale, start a new signed session with the current assignment; the existing session keeps its ordinary authority.
                 "413":
                     content:
                         application/json:

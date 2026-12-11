@@ -20,11 +20,11 @@ import (
 )
 
 type tenantScheduleSettings struct {
-	TenantID   string            `json:"tenant_id"`
-	AnchorFile string            `json:"anchor_file"`
-	AnchorGID  string            `json:"anchor_gid"`
-	Secrets    map[string]string `json:"secrets"`
-	Profiles   map[string]string `json:"agent_profiles"`
+	TenantID   string                                            `json:"tenant_id"`
+	AnchorFile string                                            `json:"anchor_file"`
+	AnchorGID  string                                            `json:"anchor_gid"`
+	Secrets    map[string]servicecredentials.ScheduleKeyLocation `json:"secrets"`
+	Profiles   map[string]string                                 `json:"agent_profiles"`
 }
 
 type tenantScheduleApproval struct {
@@ -79,6 +79,7 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 	approved := make(map[string]*tenantScheduleApproval)
 	fingerprintOwner := make(map[[sha256.Size]byte]*tenantScheduleApproval)
 	pathOwner := make(map[string]*tenantScheduleApproval)
+	signerGroupOwner := make(map[string]*tenantScheduleApproval)
 	bindingOwner := make(map[string]*tenantScheduleApproval)
 	generationOwner := make(map[string]*tenantScheduleApproval)
 	instanceOwner := make(map[[2]string]*tenantScheduleApproval)
@@ -116,7 +117,19 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 				instanceOwner[instance] = a
 			}
 		}
-		for id, path := range sc.Secrets {
+		for id, file := range sc.Secrets {
+			path := file.Path
+			if _, err := operatorfile.Group(file.SignerGID); err != nil {
+				a.problem = "invalid dedicated schedule signer group"
+				continue
+			}
+			if owner := signerGroupOwner[file.SignerGID]; owner != nil {
+				a.problem, owner.problem = "schedule signer group reused", "schedule signer group reused"
+			}
+			signerGroupOwner[file.SignerGID] = a
+			if file.SignerGID == sc.AnchorGID {
+				a.problem = "signer group is also the anchor group"
+			}
 			if !servicecredentials.ValidScheduleKeyID(id) || !filepath.IsAbs(path) || filepath.Clean(path) != path || path == sc.AnchorFile {
 				a.problem = "invalid schedule key file configuration"
 				continue
@@ -125,7 +138,7 @@ func inspectTenantSchedulesWithReaders(tenants map[string]tenantSettings, readKe
 				a.problem, owner.problem = "schedule key path collision", "schedule key path collision"
 			}
 			pathOwner[path] = a
-			value, ok := readKey(path, sc.AnchorGID)
+			value, ok := readKey(path, file.SignerGID)
 			if !ok || len(value) < 32 {
 				a.problem = "schedule key unavailable"
 				continue
