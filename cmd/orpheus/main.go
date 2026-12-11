@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|migrate|healthcheck|accept-run-publication|release-run-publication>\nAll application configuration is supplied through environment variables.")
+		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|serve-shared|worker|migrate|healthcheck|accept-run-publication|release-run-publication|generate-schedule-key>")
 		return err
 	}
 	if args[0] == "accept-run-publication" || args[0] == "release-run-publication" {
@@ -106,6 +106,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New("service is not ready")
 		}
 		return nil
+	}
+	if args[0] == "generate-schedule-key" {
+		if len(args) != 5 {
+			return errors.New("generate-schedule-key requires absolute file path, numeric gid, key_id and epoch")
+		}
+		return generateScheduleKey(args[1], args[2], args[3], args[4], out)
 	}
 	if args[0] == "serve-shared" {
 		if len(args) != 2 {
@@ -189,6 +195,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	}
+	configureSingleTenantSchedule(storage)
 	streams, stopStreams := context.WithCancel(context.Background())
 	defer stopStreams()
 	handler, err := httpserver.Handler(storage, streams)

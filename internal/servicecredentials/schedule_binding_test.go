@@ -7,7 +7,7 @@ import (
 )
 
 func bindingFixture() ScheduleBinding {
-	return ScheduleBinding{Schema: "schedule-agent-binding.v2", WorkspaceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", InstanceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", GenerationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", PolicyAgent: "mark", DeploymentID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", OperatorBindingID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", InvocationID: "ffffffff-ffff-4fff-8fff-ffffffffffff", AssignmentDigest: strings.Repeat("a", 64)}
+	return ScheduleBinding{Schema: "schedule-agent-binding.v2", KeyID: "test-key", WorkspaceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", InstanceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", GenerationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", PolicyAgent: "mark", DeploymentID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", OperatorBindingID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", InvocationID: "ffffffff-ffff-4fff-8fff-ffffffffffff", AssignmentDigest: strings.Repeat("a", 64)}
 }
 func TestScheduleBindingStrict(t *testing.T) {
 	b := bindingFixture()
@@ -33,6 +33,8 @@ func TestScheduleBindingStrict(t *testing.T) {
 		})
 	}
 	for name, change := range map[string]func(*ScheduleBinding){
+		"missing key":     func(b *ScheduleBinding) { b.KeyID = "" },
+		"bad key":         func(b *ScheduleBinding) { b.KeyID = "bad\nkey" },
 		"schema":          func(b *ScheduleBinding) { b.Schema = "v1" },
 		"uppercase UUID":  func(b *ScheduleBinding) { b.WorkspaceID = strings.ToUpper(b.WorkspaceID) },
 		"same generation": func(b *ScheduleBinding) { b.GenerationID = b.InstanceID },
@@ -50,8 +52,7 @@ func TestScheduleBindingStrict(t *testing.T) {
 	}
 }
 func TestScheduleAnchorMissingDenies(t *testing.T) {
-	t.Setenv("ORPHEUS_SCHEDULE_BINDINGS_FILE", "")
-	if ScheduleAnchorMatches("telegram", "source", "mark", bindingFixture()) {
+	if v, err := NewScheduleVerifier("/nonexistent/anchor.json", "42", nil, nil, nil); err == nil || v.Ready() {
 		t.Fatal("missing trust anchor accepted")
 	}
 }

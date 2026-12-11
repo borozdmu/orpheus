@@ -30,28 +30,31 @@ func (s *Server) CloseReportJob(ctx context.Context, request api.CloseReportJobR
 // reportBodyDigestKey carries a digest from the size-limited HTTP boundary.
 type reportBodyDigestKey struct{}
 type scheduleBindingKey struct{}
+type scheduleSignatureKey struct{}
 
-func (s *Server) scheduleAdmissionProof(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string, signature *string, retained bool) (*servicecredentials.ScheduleAdmissionProof, error) {
+func (s *Server) scheduleAdmissionProof(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string) (*servicecredentials.ScheduleAdmissionProof, error) {
 	raw, present := ctx.Value(scheduleBindingKey{}).(json.RawMessage)
-	if !present {
+	signature, signed := ctx.Value(scheduleSignatureKey{}).(string)
+	if !present && !signed {
 		return nil, nil
 	}
 	denied := session.Problem(403, "schedule_admission_unconfirmed", "The schedule binding could not be confirmed.")
-	if !retained || signature == nil || access == nil || access.Assignment == nil {
+	if !present || !signed || access == nil || access.Assignment == nil {
 		return nil, denied
 	}
 	b, ok := servicecredentials.ParseScheduleBinding(raw)
 	a, err := agentcontract.Decode(*access.Assignment)
 	digest, haveDigest := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
 	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
-	if !ok || err != nil || !haveDigest || cfg == nil || b.InvocationID != a.InvocationID.String() || b.AssignmentDigest != a.Confirmation.Digest || !servicecredentials.ScheduleAnchorMatches(a.Delivery.Connector, a.Delivery.Source, a.Agent, b) {
+	if !ok || err != nil || !haveDigest || cfg == nil || access.Subject.Namespace != a.Author.Namespace || access.Subject.ID != a.Author.ID ||
+		access.InvocationID != a.InvocationID || s.Store.CredentialClient.VerifyAssignment(*cfg, a) != nil || !s.Store.VerifyScheduleEnvelope(*cfg, a, b, path, key, digest, signature) {
 		return nil, denied
 	}
 	configHash, err := servicecredentials.ScheduleConfigDigest(*cfg)
 	if err != nil {
 		return nil, denied
 	}
-	return &servicecredentials.ScheduleAdmissionProof{Version: 1, Binding: b, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Agent: a.Agent, Path: path, Key: key, RequestSHA256: hex.EncodeToString(digest[:]), Signature: *signature, ConfigSHA256: configHash}, nil
+	return &servicecredentials.ScheduleAdmissionProof{Version: 2, Binding: b, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Agent: a.Agent, Path: path, Key: key, RequestSHA256: hex.EncodeToString(digest[:]), Signature: signature, ConfigSHA256: configHash}, nil
 }
 
 func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, signature string) error {

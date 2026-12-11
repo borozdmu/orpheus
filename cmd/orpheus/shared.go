@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,15 +28,16 @@ import (
 // Each entry is operator-owned and mounted read-only. The caller cannot select
 // a database, provider, or catalog through a URL, header hint, or session ID.
 type tenantSettings struct {
-	APIKeys          []string          `json:"api_keys"`
-	ReadOnlyAPIKeys  []string          `json:"read_only_api_keys"`
-	Database         string            `json:"database_url"`
-	Encryption       string            `json:"encryption_key"`
-	IssuerKeys       map[string]string `json:"issuer_keys"`
-	ProviderCA       string            `json:"provider_ca_file"`
-	MaxSessions      int               `json:"max_concurrent_sessions"`
-	MaxSessionTokens int64             `json:"default_max_session_tokens"`
-	Allowlist        []string          `json:"harness_env_allowlist"`
+	APIKeys          []string                `json:"api_keys"`
+	ReadOnlyAPIKeys  []string                `json:"read_only_api_keys"`
+	Database         string                  `json:"database_url"`
+	Encryption       string                  `json:"encryption_key"`
+	IssuerKeys       map[string]string       `json:"issuer_keys"`
+	Schedule         *tenantScheduleSettings `json:"schedule"`
+	ProviderCA       string                  `json:"provider_ca_file"`
+	MaxSessions      int                     `json:"max_concurrent_sessions"`
+	MaxSessionTokens int64                   `json:"default_max_session_tokens"`
+	Allowlist        []string                `json:"harness_env_allowlist"`
 }
 
 type tenantRoutes map[[sha256.Size]byte]http.Handler
@@ -133,6 +135,24 @@ func serveShared(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
+	// Read all tenant configurations before checking cross-tenant key reuse.
+	tenants := make(map[string]tenantSettings)
+	var all []tenantSettings
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		t, err := loadTenant(filepath.Join(root, entry.Name()))
+		if err != nil {
+			return fmt.Errorf("%s: %w", entry.Name(), err)
+		}
+		tenants[entry.Name()] = t
+		all = append(all, t)
+	}
+	approved, scheduleErr := validateTenantScheduleSecrets(all)
+	if scheduleErr != nil {
+		slog.Warn("Schedule admission unavailable: process key inventory did not validate")
+	}
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
@@ -142,10 +162,7 @@ func serveShared(ctx context.Context, root string) error {
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())
-		t, err := loadTenant(dir)
-		if err != nil {
-			return fmt.Errorf("%s: %w", entry.Name(), err)
-		}
+		t := tenants[entry.Name()]
 		settings := config.DefaultSettings()
 		settings.DatabaseURL, settings.EnvEncryptionKey, settings.PublicAPIKeys = t.Database, t.Encryption, t.APIKeys
 		settings.ReadOnlyAPIKeys = t.ReadOnlyAPIKeys
@@ -186,6 +203,9 @@ func serveShared(ctx context.Context, root string) error {
 			return fmt.Errorf("%s: %w", entry.Name(), err)
 		}
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
+		if scheduleErr == nil {
+			configureSchedule(storage, t.Schedule, approved)
+		}
 		handler, err := httpserver.Handler(storage, streams)
 		if err != nil {
 			return fmt.Errorf("%s: API initialization failed", entry.Name())

@@ -22,10 +22,21 @@ import (
 
 const LocalScheduleAssignmentSnapshotPurpose = "schedule_assignment"
 
-// A receipt is meaningful only under the current operator and credential
-// configuration. This check is repeated while holding the session transaction.
+// VerifyScheduleEnvelope uses only the authenticated Store's protected verifier.
+func (s *Store) VerifyScheduleEnvelope(cfg servicecredentials.Config, a agentcontract.Assignment, binding servicecredentials.ScheduleBinding, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	_, parent := a.ProviderContext["mcp_parent"]
+	return cfg.Protocol == agentcontract.Version && cfg.Validate() == nil && a.ReportJob == nil && !parent &&
+		s.Schedule.Verify(a, binding, path, key, digest, signature)
+}
+
 func scheduleSessionConfigDigest(record SessionRecord) (string, error) {
-	raw, err := json.Marshal(record.Configuration)
+	// The resolved configuration and its separately encrypted environment are
+	// immutable for a session; neither may be replaced for a continuation.
+	raw, err := json.Marshal(struct {
+		Configuration     any
+		EnvCiphertext     *string
+		AllowMultipleRuns bool
+	}{record.Configuration, record.EnvCiphertext, record.AllowMultipleRuns})
 	if err != nil {
 		return "", err
 	}
@@ -35,11 +46,11 @@ func scheduleSessionConfigDigest(record SessionRecord) (string, error) {
 
 func (s *Store) validScheduleProof(state servicecredentials.State, record SessionRecord, sid, rid uuid.UUID) bool {
 	p := state.ScheduleProof
-	if p == nil || p.Version != 1 || !state.RetainedAssignment || p.SessionID != sid || p.RunID != rid || p.Key == uuid.Nil || state.Context.Assignment == nil || p.Binding.InvocationID != state.Context.InvocationID.String() {
+	if p == nil || p.Version != 2 || p.SessionID != sid || p.RunID != rid || p.Key == uuid.Nil || state.Context.Assignment == nil || p.Binding.InvocationID != state.Context.InvocationID.String() {
 		return false
 	}
 	a, err := agentcontract.Decode(*state.Context.Assignment)
-	if err != nil || a.InvocationID != state.Context.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source || a.Agent != p.Agent {
+	if err != nil || a.InvocationID != state.Context.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source || a.Agent != p.Agent || s.Schedule.Profile(a.Agent) != record.Configuration.Public.Agent.Profile || (a.PrivateGroup != nil && !state.RetainedAssignment) {
 		return false
 	}
 	entry, ok := state.Entries["kord"]
@@ -65,7 +76,42 @@ func (s *Store) validScheduleProof(state servicecredentials.State, record Sessio
 	if p.Path != "/api/v1/sessions" && p.Path != "/api/v1/sessions/"+sid.String()+"/runs" {
 		return false
 	}
-	return servicecredentials.ScheduleAnchorMatches(p.Connector, p.Source, p.Agent, p.Binding) && s.CredentialClient.VerifyAssignmentEnvelope(entry.Config, a, p.Path, p.Key, digest, p.Signature)
+	return s.VerifyScheduleEnvelope(entry.Config, a, p.Binding, p.Path, p.Key, digest, p.Signature)
+}
+
+func scheduleAdmissionDenied() error {
+	return session.Problem(403, "schedule_admission_unconfirmed", "The schedule binding could not be confirmed.")
+}
+
+// A continuation may only inherit the original signed CreateSession
+// configuration. The first run's expired/revoked grant is not authority for
+// the new run; only its independently verified, encrypted config receipt is.
+func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, proof *servicecredentials.ScheduleAdmissionProof) error {
+	if proof.Path == "/api/v1/sessions" {
+		return nil
+	}
+	if proof.Path != "/api/v1/sessions/"+record.ID.String()+"/runs" {
+		return scheduleAdmissionDenied()
+	}
+	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return scheduleAdmissionDenied()
+	}
+	if err != nil {
+		return err
+	}
+	origin, err := s.credentials(ctx, q, record.ID, first.ID)
+	if err != nil {
+		return err
+	}
+	p := origin.ScheduleProof
+	if p == nil || p.Path != "/api/v1/sessions" || !s.validScheduleProof(origin, record, record.ID, first.ID) ||
+		p.Connector != proof.Connector || p.Source != proof.Source || p.Agent != proof.Agent || p.Binding.KeyID != proof.Binding.KeyID ||
+		p.Binding.WorkspaceID != proof.Binding.WorkspaceID || p.Binding.InstanceID != proof.Binding.InstanceID || p.Binding.GenerationID != proof.Binding.GenerationID ||
+		p.Binding.PolicyAgent != proof.Binding.PolicyAgent || p.Binding.DeploymentID != proof.Binding.DeploymentID || p.Binding.OperatorBindingID != proof.Binding.OperatorBindingID {
+		return scheduleAdmissionDenied()
+	}
+	return nil
 }
 
 // MarshalJSON is a best-effort top-level guard, not a security boundary.
@@ -142,7 +188,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 	var out LocalScheduleAssignmentSnapshot
 	unavailable := session.Problem(503, "schedule_attestation_unavailable", "Schedule attestation is unavailable.")
 	denied := session.Problem(403, "schedule_attestation_unconfirmed", "Schedule assignment could not be confirmed.")
-	if s.RunAuthority == nil || len(s.RunAuthority.AgentProfiles) == 0 || s.Pool == nil {
+	if s.Pool == nil || !s.Schedule.Ready() {
 		return out, unavailable
 	}
 	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || !scheduleString(req.Credential, 8192) || !scheduleDigest.MatchString(req.AssignmentDigest) {
@@ -177,6 +223,9 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		if state.Context.InvocationID != req.InvocationID || state.Context.Assignment == nil || state.Expired(now) || !s.validScheduleProof(state, *record, current.SessionID, current.ID) {
 			return denied
 		}
+		if err := s.checkScheduleSessionOrigin(ctx, tx, *record, state.ScheduleProof); err != nil {
+			return denied
+		}
 		entry, ok := state.Entries["kord"]
 		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || subtle.ConstantTimeCompare([]byte(req.Credential), []byte(entry.Grant.AccessToken)) != 1 || entry.Grant.ScopeKey == "" {
 			return denied
@@ -192,7 +241,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		profile := record.Configuration.Public.Agent.Profile
-		if !scheduleAgent.MatchString(a.Agent) || !scheduleString(profile, 128) || s.RunAuthority.AgentProfiles[a.Agent] != profile {
+		if !scheduleAgent.MatchString(a.Agent) || !scheduleString(profile, 128) || s.Schedule.Profile(a.Agent) != profile {
 			return denied
 		}
 		delivery, ok := scheduleProjection(a.Author, a.Readers, a.Audience)

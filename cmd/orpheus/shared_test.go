@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,5 +59,28 @@ func TestSharedRouteUsesOnlyOneAuthenticatedBearer(t *testing.T) {
 		if w.Header().Get("Selected") != tc.selected || (tc.selected == "" && w.Code != http.StatusUnauthorized) {
 			t.Errorf("invalid route selection with %d authorization headers", len(tc.values))
 		}
+	}
+}
+
+func TestTenantScheduleSecretFingerprints(t *testing.T) {
+	a := tenantSettings{APIKeys: []string{strings.Repeat("a", 32)}, IssuerKeys: map[string]string{"ISSUER": strings.Repeat("i", 32)}, Schedule: &tenantScheduleSettings{AnchorFile: "/root/a.json", AnchorGID: "42", Profiles: map[string]string{"agent": "default"}, Secrets: map[string]string{"a": "/root/key-a"}}}
+	b := tenantSettings{APIKeys: []string{strings.Repeat("b", 32)}, ReadOnlyAPIKeys: []string{strings.Repeat("r", 32)}, IssuerKeys: map[string]string{"ISSUER": strings.Repeat("j", 32)}, Encryption: strings.Repeat("e", 32), Schedule: &tenantScheduleSettings{AnchorFile: "/root/b.json", AnchorGID: "42", Profiles: map[string]string{"agent": "default"}, Secrets: map[string]string{"b": "/root/key-b"}}}
+	files := map[string]string{"/root/key-a": strings.Repeat("s", 32), "/root/key-b": strings.Repeat("t", 32)}
+	read := func(path, gid string) (string, bool) { value, ok := files[path]; return value, ok }
+	if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENV_ENCRYPTION_KEY", base64.URLEncoding.EncodeToString([]byte(strings.Repeat("q", 32))))
+	for _, bad := range []string{files["/root/key-a"], a.APIKeys[0], b.ReadOnlyAPIKeys[0], a.IssuerKeys["ISSUER"], b.Encryption, string([]byte(strings.Repeat("q", 32))), strings.Repeat("a", 32) + "\x00", "short"} {
+		old := files["/root/key-b"]
+		files["/root/key-b"] = bad
+		if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err == nil {
+			t.Fatal("shared or invalid schedule key accepted")
+		}
+		files["/root/key-b"] = old
+	}
+	b.Schedule = nil
+	if _, err := validateTenantScheduleSecretsWithReader([]tenantSettings{a, b}, read); err != nil {
+		t.Fatal("unconfigured tenant must remain available")
 	}
 }

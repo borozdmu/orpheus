@@ -29,6 +29,7 @@ const CapacityLock int64 = 4857668146151
 const WorkerLock int64 = 4857668146152
 
 type Store struct {
+	Schedule         *servicecredentials.ScheduleVerifier
 	CredentialClient servicecredentials.Client
 	RunAuthority     *RunAuthorityConfig
 	Pool             *pgxpool.Pool
@@ -864,7 +865,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 					return err
 				}
 			}
-			if err := s.insertCredentials(ctx, tx, record.ID, run.ID, credentials); err != nil {
+			if err := s.insertCredentials(ctx, tx, record, run.ID, a.ModelProfile, credentials); err != nil {
 				return err
 			}
 			record.NextRunNumber++

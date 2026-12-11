@@ -96,7 +96,7 @@ func (s *Server) CreateSession(ctx context.Context, r api.CreateSessionRequestOb
 	if err != nil {
 		return nil, err
 	}
-	proof, err := s.scheduleAdmissionProof(ctx, in.AccessContext, id, "/api/v1/sessions", r.Params.XOrpheusAssignmentRequest, retained)
+	proof, err := s.scheduleAdmissionProof(ctx, in.AccessContext, id, "/api/v1/sessions")
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (s *Server) CreateRun(ctx context.Context, r api.CreateRunRequestObject) (a
 	if err != nil {
 		return nil, err
 	}
-	proof, err := s.scheduleAdmissionProof(ctx, access, id, "/api/v1/sessions/"+r.Sid.String()+"/runs", r.Params.XOrpheusAssignmentRequest, retained)
+	proof, err := s.scheduleAdmissionProof(ctx, access, id, "/api/v1/sessions/"+r.Sid.String()+"/runs")
 	if err != nil {
 		return nil, err
 	}

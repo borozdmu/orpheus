@@ -5,22 +5,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 )
 
 // ScheduleBinding is signed by the connector as part of the raw request. It is
 // an assertion only; it is not authority until compared with the operator file.
 type ScheduleBinding struct {
 	Schema            string `json:"schema"`
+	KeyID             string `json:"key_id"`
 	WorkspaceID       string `json:"workspace_id"`
 	InstanceID        string `json:"instance_id"`
 	GenerationID      string `json:"generation_id"`
@@ -35,6 +33,10 @@ type scheduleAnchorEntry struct {
 	Connector         string `json:"connector"`
 	Source            string `json:"source"`
 	Agent             string `json:"agent"`
+	PolicyInstance    string `json:"policy_instance"`
+	PolicyChannelType string `json:"policy_channel_type"`
+	PolicyChannelID   string `json:"policy_channel_id"`
+	ScheduleKeyID     string `json:"schedule_key_id"`
 	WorkspaceID       string `json:"workspace_id"`
 	InstanceID        string `json:"instance_id"`
 	GenerationID      string `json:"generation_id"`
@@ -64,6 +66,10 @@ type ScheduleAdmissionProof struct {
 	RunID               uuid.UUID       `json:"run_id"`
 }
 
+var scheduleKeyID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+func ValidScheduleKeyID(id string) bool { return scheduleKeyID.MatchString(id) }
+
 var schedulePolicyAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var scheduleHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -75,7 +81,7 @@ func validSelector(s string) bool {
 	return s != "" && len(s) <= 256 && utf8.ValidString(s) && !strings.ContainsRune(s, '\ufffd') && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\r\n")
 }
 func (b ScheduleBinding) Valid() bool {
-	return b.Schema == "schedule-agent-binding.v2" && validID(b.WorkspaceID, false) && validID(b.InstanceID, true) && validID(b.GenerationID, true) && b.InstanceID != b.GenerationID && schedulePolicyAgent.MatchString(b.PolicyAgent) && validID(b.DeploymentID, true) && validID(b.OperatorBindingID, true) && validID(b.InvocationID, false) && scheduleHash.MatchString(b.AssignmentDigest)
+	return b.Schema == "schedule-agent-binding.v2" && ValidScheduleKeyID(b.KeyID) && validID(b.WorkspaceID, false) && validID(b.InstanceID, true) && validID(b.GenerationID, true) && b.InstanceID != b.GenerationID && schedulePolicyAgent.MatchString(b.PolicyAgent) && validID(b.DeploymentID, true) && validID(b.OperatorBindingID, true) && validID(b.InvocationID, false) && scheduleHash.MatchString(b.AssignmentDigest)
 }
 func ParseScheduleBinding(raw []byte) (ScheduleBinding, bool) {
 	var b ScheduleBinding
@@ -91,83 +97,64 @@ func ScheduleConfigDigest(c Config) (string, error) {
 	return hex.EncodeToString(h[:]), nil
 }
 
-// ScheduleAnchorMatches reloads the administrator-provisioned anchor on every
-// use. Missing, unsafe, ambiguous, or malformed files always deny authority.
-func ScheduleAnchorMatches(connector, source, agent string, binding ScheduleBinding) bool {
-	path := os.Getenv("ORPHEUS_SCHEDULE_BINDINGS_FILE")
-	gid := os.Getenv("ORPHEUS_SCHEDULE_BINDINGS_GID")
-	if !binding.Valid() || !validSelector(connector) || !validSelector(source) || !validSelector(agent) || path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path || os.Geteuid() == 0 {
-		return false
+// SchedulePolicyAudience selects the signed policy side, not the delivery chat.
+func SchedulePolicyAudience(a agentcontract.Assignment) agentcontract.Audience {
+	if a.PrivateGroup != nil {
+		return a.PrivateGroup.Audience
 	}
-	group, e := strconvParseGID(gid)
-	if e != nil {
-		return false
-	}
-	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		st, e := os.Lstat(dir)
-		if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Mode().Perm()&0022 != 0 {
-			return false
-		}
-		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || sys.Uid != 0 {
-			return false
-		}
-		if dir == filepath.Dir(dir) {
-			break
-		}
-	}
-	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if e != nil {
-		return false
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	st, e := f.Stat()
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0640 || st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Size() > 65536 {
-		return false
-	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || sys.Uid != 0 || sys.Gid != group || sys.Nlink != 1 {
-		return false
-	}
-	raw, e := io.ReadAll(io.LimitReader(f, 65537))
-	if e != nil || len(raw) > 65536 {
-		return false
-	}
-	after, e := f.Stat()
-	if e != nil || !os.SameFile(st, after) || st.Size() != after.Size() || !st.ModTime().Equal(after.ModTime()) {
-		return false
-	}
-	named, e := os.Lstat(path)
-	if e != nil || !os.SameFile(st, named) {
-		return false
-	}
-	return matchScheduleAnchor(raw, connector, source, agent, binding)
+	return a.Audience
 }
 
-func matchScheduleAnchor(raw []byte, connector, source, agent string, binding ScheduleBinding) bool {
-	var anchor scheduleAnchor
-	if !strictObject(raw, &anchor) || anchor.Version != 1 || anchor.Bindings == nil {
+func (e scheduleAnchorEntry) binding(invocation, digest string) ScheduleBinding {
+	return ScheduleBinding{Schema: "schedule-agent-binding.v2", KeyID: e.ScheduleKeyID, WorkspaceID: e.WorkspaceID, InstanceID: e.InstanceID, GenerationID: e.GenerationID, PolicyAgent: e.PolicyAgent, DeploymentID: e.DeploymentID, OperatorBindingID: e.OperatorBindingID, InvocationID: invocation, AssignmentDigest: digest}
+}
+
+func (a scheduleAnchor) matches(connector, source, agent string, policy agentcontract.Audience, binding ScheduleBinding) bool {
+	if !binding.Valid() || policy.Kind != "exact" || policy.Validate() != nil {
 		return false
 	}
-	seen := map[string]bool{}
-	generations := map[string]bool{}
-	operators := map[string]bool{}
-	matched := false
-	for _, entry := range anchor.Bindings {
-		probe := ScheduleBinding{Schema: "schedule-agent-binding.v2", WorkspaceID: entry.WorkspaceID, InstanceID: entry.InstanceID, GenerationID: entry.GenerationID, PolicyAgent: entry.PolicyAgent, DeploymentID: entry.DeploymentID, OperatorBindingID: entry.OperatorBindingID, InvocationID: binding.InvocationID, AssignmentDigest: binding.AssignmentDigest}
-		key := entry.Connector + "\x00" + entry.Source + "\x00" + entry.Agent + "\x00" + entry.WorkspaceID
-		if !validSelector(entry.Connector) || !validSelector(entry.Source) || !validSelector(entry.Agent) || !probe.Valid() || seen[key] || generations[entry.GenerationID] || operators[entry.OperatorBindingID] {
-			return false
-		}
-		seen[key] = true
-		generations[entry.GenerationID] = true
-		operators[entry.OperatorBindingID] = true
-		if entry.Connector == connector && entry.Source == source && entry.Agent == agent && entry.WorkspaceID == binding.WorkspaceID {
-			matched = probe == binding
+	for _, e := range a.Bindings {
+		if e.Connector == connector && e.Source == source && e.Agent == agent && e.PolicyInstance == policy.Instance && e.PolicyChannelType == policy.ChannelType && e.PolicyChannelID == policy.ChannelID {
+			return e.binding(binding.InvocationID, binding.AssignmentDigest) == binding
 		}
 	}
-	return matched
+	return false
+}
+
+func matchScheduleAnchor(raw []byte, connector, source, agent string, policy agentcontract.Audience, binding ScheduleBinding) bool {
+	anchor, ok := parseScheduleAnchor(raw)
+	return ok && anchor.matches(connector, source, agent, policy, binding)
+}
+
+func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
+	var anchor scheduleAnchor
+	if !strictObject(raw, &anchor) || anchor.Version != 1 || len(anchor.Bindings) == 0 {
+		return scheduleAnchor{}, false
+	}
+	type selector struct{ connector, source, agent, instance, channelType, channelID string }
+	seen := map[selector]bool{}
+	keyIDs := map[string]bool{}
+	generations := map[string]ScheduleBinding{}
+	operators := map[string]ScheduleBinding{}
+	for _, e := range anchor.Bindings {
+		probe := e.binding("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", strings.Repeat("a", 64))
+		key := selector{e.Connector, e.Source, e.Agent, e.PolicyInstance, e.PolicyChannelType, e.PolicyChannelID}
+		// Check each selector and full operator identity independently of any request.
+		if !validSelector(e.Connector) || !validSelector(e.Source) || !validSelector(e.Agent) || !validSelector(e.PolicyInstance) || !validSelector(e.PolicyChannelType) || !validSelector(e.PolicyChannelID) || !probe.Valid() || keyIDs[e.ScheduleKeyID] || seen[key] {
+			return scheduleAnchor{}, false
+		}
+		identity := probe
+		identity.KeyID = ""
+		if previous, exists := generations[e.GenerationID]; exists && previous != identity {
+			return scheduleAnchor{}, false
+		}
+		if previous, exists := operators[e.OperatorBindingID]; exists && previous != identity {
+			return scheduleAnchor{}, false
+		}
+		seen[key], keyIDs[e.ScheduleKeyID] = true, true
+		generations[e.GenerationID], operators[e.OperatorBindingID] = identity, identity
+	}
+	return anchor, true
 }
 
 func strictObject(raw []byte, target any) bool {
@@ -266,20 +253,4 @@ func strictObject(raw []byte, target any) bool {
 		}
 	}
 	return sameKeys(input, expected)
-}
-func strconvParseGID(s string) (uint32, error) {
-	if s == "" || (len(s) > 1 && s[0] == '0') {
-		return 0, errors.New("invalid gid")
-	}
-	var n uint64
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errors.New("invalid gid")
-		}
-		n = n*10 + uint64(c-'0')
-		if n > 1<<32-1 {
-			return 0, errors.New("invalid gid")
-		}
-	}
-	return uint32(n), nil
 }
