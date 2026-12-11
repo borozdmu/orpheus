@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 )
 
 type privateServer struct {
+	tenant   string
 	server   *http.Server
 	listener net.Listener
 }
@@ -39,11 +41,6 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 		defer func() { _ = listener.Close() }()
 		s.listener = listener
 	}
-	for _, internal := range private {
-		const name = "run authority"
-		internal.server.ErrorLog = httpErrorLogger(name)
-		servers = append(servers, endpoint{name, internal.server, internal.listener})
-	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -52,6 +49,20 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 	stopped := make(chan error, len(servers))
 	for _, s := range servers {
 		go func() { stopped <- fmt.Errorf("%s HTTP server stopped: %w", s.name, s.server.Serve(s.listener)) }()
+	}
+	// A private listener belongs to one tenant. Its failure must never enter
+	// the critical API/system error channel or change shared readiness.
+	var optional sync.WaitGroup
+	for _, internal := range private {
+		internal.server.ErrorLog = httpErrorLogger("run authority")
+		optional.Go(func() {
+			_ = internal.server.Serve(internal.listener)
+			// Serve only closes the listener. End its existing connections too.
+			_ = internal.server.Close()
+			if ready.Load() && ctx.Err() == nil {
+				slog.WarnContext(ctx, "Tenant run authority unavailable", "tenant", internal.tenant, "reason", "listener_stopped")
+			}
+		})
 	}
 	var result error
 	remaining := len(servers)
@@ -67,9 +78,7 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, internal := range private {
-		if err := internal.server.Close(); err != nil {
-			result = errors.Join(result, fmt.Errorf("stop run authority HTTP server: %w", err))
-		}
+		_ = internal.server.Close()
 	}
 	if err := api.Shutdown(shutdown); err != nil {
 		_ = api.Close()
@@ -81,5 +90,6 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 	for range remaining {
 		<-stopped
 	}
+	optional.Wait()
 	return result
 }

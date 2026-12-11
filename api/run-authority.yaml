@@ -142,7 +142,7 @@ components:
         connector: {type: string, minLength: 1, maxLength: 256}
         source: {type: string, minLength: 1, maxLength: 256}
         chat: {type: string, minLength: 1, maxLength: 256}
-        thread: {type: string, minLength: 1, maxLength: 256}
+        thread: {type: string, maxLength: 256, description: 'May be empty. Neither an empty value nor a conversation ID proves a transport topic.'}
     OperatorBinding:
       type: object
       additionalProperties: false

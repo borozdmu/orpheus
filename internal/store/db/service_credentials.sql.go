@@ -140,6 +140,33 @@ func (q *Queries) IsAcceptedReportRun(ctx context.Context, runID uuid.UUID) (boo
 	return exists, err
 }
 
+const lockScheduleInvocationRun = `-- name: LockScheduleInvocationRun :one
+SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
+WHERE c.invocation_id=$1 AND c.revoked_at IS NULL
+FOR SHARE OF c
+`
+
+type LockScheduleInvocationRunRow struct {
+	SessionID         uuid.UUID      `json:"session_id"`
+	ID                uuid.UUID      `json:"id"`
+	Status            session.Status `json:"status"`
+	CancelRequestedAt *time.Time     `json:"cancel_requested_at"`
+}
+
+// Called after locking the session; hold the credential row against local revocation.
+func (q *Queries) LockScheduleInvocationRun(ctx context.Context, invocationID uuid.UUID) (LockScheduleInvocationRunRow, error) {
+	row := q.db.QueryRow(ctx, lockScheduleInvocationRun, invocationID)
+	var i LockScheduleInvocationRunRow
+	err := row.Scan(
+		&i.SessionID,
+		&i.ID,
+		&i.Status,
+		&i.CancelRequestedAt,
+	)
+	return i, err
+}
+
 const markCredentialsRevoked = `-- name: MarkCredentialsRevoked :exec
 UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1
 `

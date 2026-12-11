@@ -6,14 +6,19 @@ import (
 	"testing"
 )
 
-func TestSnapshotV2ExplicitOperatorTuple(t *testing.T) {
+func sampleSnapshotV2(t *testing.T) SnapshotV2 {
+	t.Helper()
 	decoded, err := Decode([]byte(golden(t)[0].Raw))
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := decoded.Snapshot()
 	base.Schema = "schedule_assignment.v2"
-	s := SnapshotV2{Snapshot: base, DeliveryRoute: DeliveryRoute{"telegram", "bot", "10", "conversation-id"}, OperatorBinding: OperatorBinding{WorkspaceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", InstanceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", GenerationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", PolicyAgent: "mark", DeploymentID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", OperatorBindingID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}}
+	return SnapshotV2{Snapshot: base, DeliveryRoute: DeliveryRoute{"telegram", "bot", "10", "2bd97b82-9ec8-4865-b1fc-42a121129756"}, OperatorBinding: OperatorBinding{WorkspaceID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", InstanceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", GenerationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", PolicyAgent: "mark", DeploymentID: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", OperatorBindingID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}}
+}
+
+func TestSnapshotV2ExplicitOperatorTuple(t *testing.T) {
+	s := sampleSnapshotV2(t)
 	raw, err := EncodeV2(s)
 	if err != nil {
 		t.Fatal(err)
@@ -45,5 +50,46 @@ func TestSnapshotV2ExplicitOperatorTuple(t *testing.T) {
 	duplicate := strings.Replace(string(raw), `"operator_binding":{`, `"operator_binding":{"workspace_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",`, 1)
 	if _, err := DecodeV2([]byte(duplicate)); err == nil {
 		t.Fatal("duplicate accepted")
+	}
+}
+
+func TestSnapshotV2DeliveryThreadPreservesOnlySignedCoordinates(t *testing.T) {
+	s := sampleSnapshotV2(t)
+	for _, tc := range []struct {
+		name  string
+		route DeliveryRoute
+	}{
+		{"Telegram conversation UUID", s.DeliveryRoute},
+		{"Telegram empty coordinate", DeliveryRoute{"telegram", "bot", "10", ""}},
+		{"Mattermost root", DeliveryRoute{"mattermost", "bot", "channel-id", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.DeliveryRoute = tc.route
+			raw, err := EncodeV2(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := DecodeV2(raw)
+			if err != nil || got.DeliveryRoute != tc.route {
+				t.Fatal("signed coordinate not preserved")
+			}
+		})
+	}
+	s.DeliveryRoute.Thread = ""
+	raw, err := EncodeV2(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []string{
+		`"thread":null`, `"thread":0`, `"thread":" "`, `"thread":"\u0000"`,
+		`"thread":"` + strings.Repeat("a", 257) + `"`,
+		`"thread":"","canonical_topic":"invented"`,
+	} {
+		if _, err := DecodeV2([]byte(strings.Replace(string(raw), `"thread":""`, replacement, 1))); err == nil {
+			t.Fatalf("accepted invalid thread or unrecognized transport proof: %q", replacement)
+		}
+	}
+	if _, err := DecodeV2([]byte(strings.Replace(string(raw), `,"thread":""`, "", 1))); err == nil {
+		t.Fatal("missing signed thread coordinate accepted")
 	}
 }

@@ -25,6 +25,7 @@ type OperatorBinding struct {
 }
 
 // DeliveryRoute contains signed assignment coordinates, not transport-native topic proof.
+// A blank Thread is a signed coordinate, not evidence that the route has no topic.
 type DeliveryRoute struct {
 	Connector string `json:"connector"`
 	Source    string `json:"source"`
@@ -33,8 +34,11 @@ type DeliveryRoute struct {
 }
 
 func (r DeliveryRoute) valid() bool {
+	if r.Connector == "" || r.Source == "" || r.Chat == "" {
+		return false
+	}
 	for _, value := range []string{r.Connector, r.Source, r.Chat, r.Thread} {
-		if len(value) == 0 || len(value) > 256 || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.ContainsRune(value, utf8.RuneError) || strings.ContainsFunc(value, unicode.IsControl) {
+		if len(value) > 256 || !utf8.ValidString(value) || strings.TrimSpace(value) != value || strings.ContainsRune(value, utf8.RuneError) || strings.ContainsFunc(value, unicode.IsControl) {
 			return false
 		}
 	}
@@ -87,7 +91,12 @@ func DecodeV2(raw []byte) (SnapshotV2, error) {
 	if _, ok = keys(m["operator_binding"], "workspace_id", "instance_id", "generation_id", "policy_agent", "deployment_id", "operator_binding_id"); !ok {
 		return SnapshotV2{}, errInvalid
 	}
-	if _, ok = keys(m["delivery_route"], "connector", "source", "chat", "thread"); !ok {
+	route, ok := keys(m["delivery_route"], "connector", "source", "chat", "thread")
+	if !ok {
+		return SnapshotV2{}, errInvalid
+	}
+	// encoding/json would turn null into the valid empty coordinate.
+	if _, ok = route["thread"].(string); !ok {
 		return SnapshotV2{}, errInvalid
 	}
 	delete(m, "delivery_route")

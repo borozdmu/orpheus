@@ -208,10 +208,10 @@ private-group assignment the private chat is on the delivery side and the
 retained group is on the policy side. `operator_binding` comes from the exact
 Core signed admission receipt and root-owned enrollment anchor, never caller
 selection. `delivery_route` is only the signed assignment's connector/source/chat/
-thread coordinates, excluding message ID. **The Telegram thread here can be a
-conversation UUID, not a forum topic.** Write/delivery code must obtain an
-independent, current transport-native route from the owning connector; never
-infer a topic here. Core does not contact Provider or the connector from this
+thread coordinates, excluding message ID. The thread is a required string and
+can be empty. **Neither an empty value nor a Telegram conversation UUID proves
+a forum topic or its absence.** Write/delivery code must obtain an independent,
+current transport-native route from the owning connector. Core does not contact Provider or the connector from this
 snapshot handler. Provider rechecks identity, active grant, audience and policy
 independently. No bearer, scope, prompt, message or attachments are returned.
 Treat the snapshot's actor/reader IDs as private server data.
@@ -238,7 +238,10 @@ Inventory validation rejects duplicate sockets, descriptor names, socket GIDs
 and keys, as well as collisions with known keys and service-private groups.
 Use isolated UIDs/GIDs and mount only the selected tenant's socket to Provider.
 Check capability and group assignments outside the app. A wrong or absent
-configuration does not stop public or system HTTP or permit a fallback.
+configuration does not stop public or system HTTP or permit a fallback. If an
+active private listener stops unexpectedly, Core closes that tenant's authority
+connections and logs a redacted tenant-scoped warning. Public readiness and
+other tenants' listeners are unchanged.
 
 Use a trusted Linux supervisor to pass the already-listening root-owned socket
 as a systemd-compatible activation descriptor, with `LISTEN_PID`, `LISTEN_FDS`

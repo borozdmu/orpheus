@@ -156,11 +156,11 @@ func configureRunAuthority(s *store.Store, tenant string, a *runAuthorityApprova
 		slog.Warn("Tenant run authority unavailable: invalid or missing activated private socket", "tenant", tenant)
 		return nil
 	}
-	return newRunAuthorityServer(listener, s, a.request, a.response)
+	return newRunAuthorityServer(tenant, listener, s, a.request, a.response)
 }
 
-func newRunAuthorityServer(listener net.Listener, s *store.Store, request, response [32]byte) *privateServer {
-	return &privateServer{listener: listener, server: &http.Server{
+func newRunAuthorityServer(tenant string, listener net.Listener, s *store.Store, request, response [32]byte) *privateServer {
+	return &privateServer{tenant: tenant, listener: listener, server: &http.Server{
 		Handler:           httpserver.RunAuthorityHandler(s, request, response),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
