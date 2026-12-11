@@ -83,7 +83,7 @@ func DecodeV2(raw []byte) (SnapshotV2, error) {
 	}
 	b := out.OperatorBinding
 	check := servicecredentials.ScheduleBinding{Schema: "schedule-agent-binding.v2", WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID, InvocationID: out.InvocationID, AssignmentDigest: out.AssignmentDigest}
-	if !check.Valid() || base.Snapshot().InvocationID != out.InvocationID {
+	if !check.ValidOperatorTuple() || base.Snapshot().InvocationID != out.InvocationID {
 		return SnapshotV2{}, invalid
 	}
 	return out, nil

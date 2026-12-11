@@ -302,7 +302,9 @@ func value(d *json.Decoder, depth int) (any, error) {
 			_, e = d.Token()
 			return m, e
 		case '[':
-			var a []any
+			// Preserve an empty JSON array when v2 is re-encoded for v1
+			// structural validation; a nil slice would become JSON null.
+			a := make([]any, 0)
 			for d.More() {
 				v, e := value(d, depth+1)
 				if e != nil {

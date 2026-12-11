@@ -22,6 +22,13 @@ func TestSnapshotV2ExplicitOperatorTuple(t *testing.T) {
 	if err != nil || got.OperatorBinding != s.OperatorBinding {
 		t.Fatal("v2 binding lost")
 	}
+	withNullGroups := strings.Replace(string(raw), `"groups":[]`, `"groups":null`, 1)
+	if withNullGroups == string(raw) {
+		t.Fatal("fixture must include an empty groups array")
+	}
+	if _, err := DecodeV2([]byte(withNullGroups)); err == nil {
+		t.Fatal("null groups accepted in place of an empty array")
+	}
 	var object map[string]any
 	if err := json.Unmarshal(raw, &object); err != nil {
 		t.Fatal(err)

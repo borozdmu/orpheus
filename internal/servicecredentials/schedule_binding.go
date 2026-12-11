@@ -81,8 +81,15 @@ func validID(s string, v4 bool) bool {
 func validSelector(s string) bool {
 	return s != "" && len(s) <= 256 && utf8.ValidString(s) && !strings.ContainsRune(s, '\ufffd') && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\r\n")
 }
+
+// ValidOperatorTuple validates only the six non-secret correlation fields. It
+// does not authenticate a connector, key, invocation, or permission.
+func (b ScheduleBinding) ValidOperatorTuple() bool {
+	return validID(b.WorkspaceID, false) && validID(b.InstanceID, true) && validID(b.GenerationID, true) && b.InstanceID != b.GenerationID && schedulePolicyAgent.MatchString(b.PolicyAgent) && validID(b.DeploymentID, true) && validID(b.OperatorBindingID, true)
+}
+
 func (b ScheduleBinding) Valid() bool {
-	return b.Schema == "schedule-agent-binding.v2" && ValidScheduleKeyID(b.KeyID) && validID(b.WorkspaceID, false) && validID(b.InstanceID, true) && validID(b.GenerationID, true) && b.InstanceID != b.GenerationID && schedulePolicyAgent.MatchString(b.PolicyAgent) && validID(b.DeploymentID, true) && validID(b.OperatorBindingID, true) && validID(b.InvocationID, false) && scheduleHash.MatchString(b.AssignmentDigest)
+	return b.Schema == "schedule-agent-binding.v2" && ValidScheduleKeyID(b.KeyID) && b.ValidOperatorTuple() && validID(b.InvocationID, false) && scheduleHash.MatchString(b.AssignmentDigest)
 }
 func ParseScheduleBinding(raw []byte) (ScheduleBinding, bool) {
 	var b ScheduleBinding

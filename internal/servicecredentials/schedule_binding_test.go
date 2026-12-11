@@ -51,6 +51,23 @@ func TestScheduleBindingStrict(t *testing.T) {
 		})
 	}
 }
+func TestOperatorTupleValidationDoesNotAuthenticateBinding(t *testing.T) {
+	binding := bindingFixture()
+	binding.KeyID = ""
+	binding.InvocationID = ""
+	binding.AssignmentDigest = ""
+	if !binding.ValidOperatorTuple() {
+		t.Fatal("valid correlation tuple rejected")
+	}
+	if binding.Valid() {
+		t.Fatal("correlation tuple without a key and invocation accepted as a full binding")
+	}
+	binding.GenerationID = binding.InstanceID
+	if binding.ValidOperatorTuple() {
+		t.Fatal("identical instance and generation accepted")
+	}
+}
+
 func TestScheduleAnchorMissingDenies(t *testing.T) {
 	if v, err := NewScheduleVerifier(nil, nil, nil, nil); err == nil || v.Ready() {
 		t.Fatal("missing trust anchor accepted")
