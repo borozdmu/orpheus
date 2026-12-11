@@ -30,6 +30,7 @@ const WorkerLock int64 = 4857668146152
 
 type Store struct {
 	CredentialClient servicecredentials.Client
+	RunAuthority     *RunAuthorityConfig
 	Pool             *pgxpool.Pool
 	Settings         config.Settings
 	Profiles         config.Profiles
