@@ -148,23 +148,20 @@ connector UIDs in different workspaces of one tenant can read their own key and
 cannot read each other's. A second check uses the same synthetic UID with
 separate supplementary signer groups and tests denial of reads of another
 tenant's key, anchor and config. Neither check grants any foreign access group.
-With the fixture environment and test PostgreSQL set,
-run the Go suite as the non-root Core test user with the reported supplementary
-groups, for example:
-
-```sh
-sudo -E setpriv --reuid="$(id -u)" --regid="$(id -g)" \
-  --groups="$ORPHEUS_TEST_SCHEDULE_GROUPS" --inh-caps=-all \
-  --ambient-caps=-all --bounding-set=-all --no-new-privs \
-  "$(command -v go)" test -tags=integration,schedulefixture ./cmd/orpheus ./internal/operatorfile ./internal/httpserver
-```
-
-Skipping the fixture is not a pass.
+With that fixture environment, `RUNNER_TEMP` and the disposable loopback
+`TEST_DATABASE_URL` set, run `bash scripts/test-run-authority-fixture.sh`.
+The script compiles as the runner, provisions as root, then runs the actual
+inherited-descriptor suite and the signed PostgreSQL case under separate
+unprivileged Core and Provider identities. Skipping it is not a pass.
 
 ## Provider transport
 
-Make one `POST /internal/v1/run-authority/resolve` directly over the tenant's
-Unix socket. Exact path only; no query, proxy, redirect, Authorization header,
+First complete TLS 1.3 over the tenant's configured Unix socket. Send exactly
+the enrolled `server_name` as SNI, require ALPN `http/1.1`, verify the tenant CA
+and exact server leaf, and present the tenant's enrolled client leaf/key. Use no
+proxy, HTTP/plaintext fallback, system trust store, or insecure verification.
+Only then make one `POST /internal/v1/run-authority/resolve` via HTTPS. Exact
+path only; no query, redirect, Authorization header,
 content encoding, or media parameters. Send `Content-Type: application/json`
 and one `X-Orpheus-Run-Authority-Request-MAC` header. The MAC is lowercase hex
 HMAC-SHA256 with the independent 32-byte request key over ASCII
@@ -175,8 +172,15 @@ never a model input, agent slug, request workspace, or unverified token claim.
 Generate a new RFC 4122 UUIDv4 `request_id` and nonzero private random 32-byte
 `challenge` (lowercase hex) within the call. Purpose is `schedule_assignment`.
 Take `invocation_id`, `credential_id` and `assignment_digest` from the exact
-current Provider issuance; send the presented run bearer in `credential`.
-The request must not be logged, traced, forwarded or exposed to the model.
+current Provider issuance after verifying the active presented token locally.
+Send `credential_proof`: lowercase hex HMAC-SHA256 keyed by the exact run token
+bytes. The input is `orpheus.run-authority.credential.v1` + LF followed by
+`request_id`, `challenge`, `invocation_id`, `credential_id`, and
+`assignment_digest` in canonical lower-case wire form, separated by LF with no
+trailing LF. Core recomputes it using the current stored token and compares in
+constant time. The Provider uses only its own high-entropy issued token; it
+never sends a run token, token hash, or reusable credential to any tenant.
+The proof/request must not be logged, traced, forwarded or exposed to the model.
 
 On 200, authenticate the exact bounded body (at most 1 MiB) against the single
 `X-Orpheus-Run-Authority-Response-MAC` header before parsing `schedule_assignment.v2`.
@@ -228,20 +232,39 @@ file), add `run_authority` with these keys:
 | `socket_fd_name` | Activation name, e.g. `run-authority-mark` |
 | `request_key_hex` | Independent random 32 bytes encoded as lowercase hex |
 | `response_key_hex` | Another independent random 32 bytes encoded as lowercase hex |
+| `tls.ca_path` | One self-signed tenant CA certificate, PEM |
+| `tls.cert_path` | Exact Core server certificate for that tenant, PEM |
+| `tls.key_path` | Matching Core server private key, PEM |
+| `tls.client_cert_file` | Exact authorized Provider client leaf to pin, PEM (no client private key on Core) |
+| `tls.server_name` | Core leaf's single DNS SAN and exact SNI |
+| `tls.client_name` | Provider leaf's single DNS SAN |
 
 Only trusted Core supervisor and the intended Provider may receive the keys;
 Provider receives only its tenant's pair in its own protected config, not the
 Core tenant tree. Decode the hex first for this MAC protocol (unlike the
 connector purpose-key file). Do not export keys in process environment, mount
 into sandboxes or reuse public, issuer, admission or another tenant's key.
-Inventory validation rejects duplicate sockets, descriptor names, socket GIDs
-and keys, as well as collisions with known keys and service-private groups.
+Keep the tenant CA signing key offline. Issue separate direct leaves with
+Digital Signature key usage and only Server Authentication or Client
+Authentication EKU, as appropriate. The names must be distinct exact
+lower-case DNS names; no CN fallback, wildcards, extra names, chain bundles or
+session tickets. TLS credentials must be single-link root-owned regular files
+without extended ACLs or symlinks in protected absolute directories. CA and
+public certificates may be `0444`; group-readable certificates and the private
+key must be `0440` and assigned to Core's protected configuration group.
+Provider receives only its own tenant's CA, server leaf pin and client
+certificate/key. Core does not read the Provider private key.
+
+Inventory validation rejects duplicate socket or credential paths, descriptor
+names, socket GIDs, TLS names and reused TLS public key material, as well as
+HMAC collisions with known keys and service-private groups.
 Use isolated UIDs/GIDs and mount only the selected tenant's socket to Provider.
 Check capability and group assignments outside the app. A wrong or absent
 configuration does not stop public or system HTTP or permit a fallback. If an
 active private listener stops unexpectedly, Core closes that tenant's authority
 connections and logs a redacted tenant-scoped warning. Public readiness and
-other tenants' listeners are unchanged.
+other tenants' listeners are unchanged. Core's tenant/status diagnostics are
+not a durable decision audit; retain Provider's independent operation audit.
 
 Use a trusted Linux supervisor to pass the already-listening root-owned socket
 as a systemd-compatible activation descriptor, with `LISTEN_PID`, `LISTEN_FDS`
@@ -262,15 +285,21 @@ Service=orpheus-core.service
 Each shared tenant requires a distinct socket and name in the service's
 activation set. The process verifies the exact path, listening Unix stream
 FD, root owner, group, file mode and absence of an extended ACL. The path's
-ancestors must be non-symlink root-owned non-writable directories. No TCP
-fallback, socket creation by an agent, or dynamic tenant discovery exists.
+ancestors must be non-symlink root-owned non-writable directories. The listener
+FD's bound name is not proof of the current path's socket inode after an
+unlink/rebind. Linux `SO_PEERCRED` can identify the supervisor that created the
+listener, not the service using it. Pinned TLS proves the Core server private
+key before the Provider can send a request. No TCP fallback, socket creation
+by an agent, or dynamic tenant discovery exists.
 For container launch, explicitly preserve the activation descriptors and
 protected path inside Core; mapping a file path alone does not pass a listening
 FD. Rotate both keys and restart the authorized Provider and Core under an
 operator-coordinated drain. Missing/invalid settings leave the resolver closed.
 
-The `schedule-authority` CI job uses isolated synthetic PostgreSQL schemas,
-Linux operator-owned files and a Unix socket. It fails on missing fixtures;
+The `schedule-authority` CI job requires isolated synthetic PostgreSQL schemas,
+Linux operator-owned files and inherited Unix sockets. It tests denial before
+HTTP on wrong peer certificates, pathname substitution and incompatible TLS;
 ordinary and private-group HTTP 200 cases verify both MAC and persisted data.
-It also tests wrong tenant keys/routes, borrowed/revoked/cancelled grants,
-forged/legacy receipts and rejection on public HTTP.
+It also tests changed challenge proofs, wrong tenant keys/routes,
+borrowed/revoked/cancelled grants, forged/legacy receipts and rejection on
+public HTTP. A real Provider-to-Core compatibility run remains a release gate.

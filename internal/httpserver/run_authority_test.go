@@ -15,7 +15,7 @@ import (
 var testAuthorityRequestKey = [32]byte{1, 2, 3}
 var testAuthorityResponseKey = [32]byte{4, 5, 6}
 
-const testAuthorityBody = `{"request_id":"7cc8e44e-f4b8-4a17-863d-3d75fe743b11","challenge":"0100000000000000000000000000000000000000000000000000000000000000","purpose":"schedule_assignment","invocation_id":"2bd97b82-9ec8-4865-b1fc-42a121129756","credential_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","credential":"synthetic-private-grant","assignment_digest":"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}`
+const testAuthorityBody = `{"request_id":"7cc8e44e-f4b8-4a17-863d-3d75fe743b11","challenge":"0100000000000000000000000000000000000000000000000000000000000000","purpose":"schedule_assignment","invocation_id":"2bd97b82-9ec8-4865-b1fc-42a121129756","credential_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","credential_proof":"5555555555555555555555555555555555555555555555555555555555555555","assignment_digest":"1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"}`
 
 func signAuthorityRequest(r *http.Request, key [32]byte, raw []byte) {
 	r.Header.Set("Content-Type", "application/json")
@@ -38,11 +38,12 @@ func TestRunAuthorityBoundaryFailsClosed(t *testing.T) {
 		{"query", 404, func(r *http.Request) { r.RequestURI += "?" }, testAuthorityBody},
 		{"encoded path", 404, func(r *http.Request) { r.RequestURI = strings.Replace(r.RequestURI, "resolve", "%72esolve", 1) }, testAuthorityBody},
 		{"content type", 415, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, testAuthorityBody},
-		{"duplicate field", 400, nil, strings.Replace(testAuthorityBody, `"credential":`, `"credential":"other","credential":`, 1)},
-		{"ambiguous casing", 400, nil, strings.Replace(testAuthorityBody, `"credential"`, `"Credential"`, 1)},
-		{"caller workspace", 400, nil, strings.Replace(testAuthorityBody, `"credential":`, `"workspace_id":"fake","credential":`, 1)},
-		{"control token", 400, nil, strings.Replace(testAuthorityBody, `synthetic-private-grant`, `bad\u0000token`, 1)},
-		{"surrogate", 400, nil, strings.Replace(testAuthorityBody, `synthetic-private-grant`, `bad\ud800token`, 1)},
+		{"duplicate field", 400, nil, strings.Replace(testAuthorityBody, `"credential_proof":`, `"credential_proof":"other","credential_proof":`, 1)},
+		{"ambiguous casing", 400, nil, strings.Replace(testAuthorityBody, `"credential_proof"`, `"Credential_Proof"`, 1)},
+		{"old bearer field", 400, nil, strings.Replace(testAuthorityBody, `"credential_proof"`, `"credential"`, 1)},
+		{"caller workspace", 400, nil, strings.Replace(testAuthorityBody, `"credential_proof":`, `"workspace_id":"fake","credential_proof":`, 1)},
+		{"control proof", 400, nil, strings.Replace(testAuthorityBody, `5555555555555555555555555555555555555555555555555555555555555555`, `bad\u0000token`, 1)},
+		{"surrogate", 400, nil, strings.Replace(testAuthorityBody, `5555555555555555555555555555555555555555555555555555555555555555`, `bad\ud800token`, 1)},
 		{"large body", 400, nil, strings.Repeat("x", 16385)},
 		{"changed body", 401, func(r *http.Request) { signAuthorityRequest(r, testAuthorityRequestKey, []byte(testAuthorityBody)) }, testAuthorityBody + "\n"},
 	} {
@@ -70,7 +71,7 @@ func TestRunAuthorityBoundaryFailsClosed(t *testing.T) {
 
 func TestRunAuthorityMACGolden(t *testing.T) {
 	request := runAuthorityMAC(testAuthorityRequestKey, "orpheus.run-authority.request.v1\n", []byte(testAuthorityBody))
-	if hex.EncodeToString(request) != "94ebefbe069f4db885ce80d84781b59be87051529714757a97dcf68d3151f6b9" {
+	if hex.EncodeToString(request) != "17cb6280f0417031395359fae403118958131d4db8fe32f1366d2fdd1fa4bf95" {
 		t.Fatal("request MAC framing changed")
 	}
 	response := runAuthorityMAC(testAuthorityResponseKey, "orpheus.run-authority.response.v1\n", []byte(`{"schema":"schedule_assignment.v2"}`))
