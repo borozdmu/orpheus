@@ -138,6 +138,8 @@ func serveShared(ctx context.Context, root string) error {
 	}
 	// Read all tenant configurations before checking cross-tenant key reuse.
 	tenants := make(map[string]tenantSettings)
+	occurrences := make(map[string]*occurrenceSettings)
+	occurrenceRoot, occurrenceGID := os.Getenv("ORPHEUS_SHARED_OCCURRENCE_ROOT"), os.Getenv("ORPHEUS_SHARED_OCCURRENCE_CONFIG_GID")
 	scheduleRoot, scheduleGID := os.Getenv("ORPHEUS_SHARED_SCHEDULE_ROOT"), os.Getenv("ORPHEUS_SHARED_SCHEDULE_CONFIG_GID")
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -153,9 +155,15 @@ func serveShared(ctx context.Context, root string) error {
 		}
 		t.Schedule, t.DraftSchedule = sc, nil
 		tenants[entry.Name()] = t
+		occurrence, err := sharedOccurrenceSettings(occurrenceRoot, occurrenceGID, entry.Name())
+		if err != nil {
+			slog.Warn("Scheduled occurrence configuration unavailable", "tenant", entry.Name())
+		}
+		occurrences[entry.Name()] = occurrence
 	}
 	approved := inspectTenantSchedules(tenants, scheduleGID)
 	authorities := inspectRunAuthority(tenants, approved, scheduleGID)
+	approvedOccurrences := inspectOccurrences(tenants, occurrences, occurrenceGID)
 	var private []*privateServer
 	routes := tenantRoutes{}
 	used := map[string]bool{}
@@ -209,6 +217,10 @@ func serveShared(ctx context.Context, root string) error {
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
 		configureSchedule(storage, entry.Name(), t.Schedule, approved[entry.Name()])
 		if endpoint := configureRunAuthority(storage, entry.Name(), authorities[entry.Name()]); endpoint != nil {
+			defer func() { _ = endpoint.listener.Close() }()
+			private = append(private, endpoint)
+		}
+		for _, endpoint := range configureOccurrences(storage, entry.Name(), occurrences[entry.Name()], approvedOccurrences[entry.Name()]) {
 			defer func() { _ = endpoint.listener.Close() }()
 			private = append(private, endpoint)
 		}

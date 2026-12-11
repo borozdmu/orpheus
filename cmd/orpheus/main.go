@@ -200,6 +200,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		defer func() { _ = endpoint.listener.Close() }()
 		private = append(private, endpoint)
 	}
+	for _, endpoint := range configureSingleTenantOccurrences(storage) {
+		defer func() { _ = endpoint.listener.Close() }()
+		private = append(private, endpoint)
+	}
 	streams, stopStreams := context.WithCancel(context.Background())
 	defer stopStreams()
 	handler, err := httpserver.Handler(storage, streams)

@@ -168,6 +168,22 @@ type RunServiceCredential struct {
 	RevokedAt     *time.Time      `json:"revoked_at"`
 }
 
+type ScheduledOccurrenceAdmission struct {
+	OccurrenceID       uuid.UUID `json:"occurrence_id"`
+	ScheduleID         uuid.UUID `json:"schedule_id"`
+	SpaceDeploymentID  uuid.UUID `json:"space_deployment_id"`
+	DispatchEpoch      uuid.UUID `json:"dispatch_epoch"`
+	OwnerID            string    `json:"owner_id"`
+	OwnerGeneration    int64     `json:"owner_generation"`
+	RegistrationDigest string    `json:"registration_digest"`
+	TargetDigest       string    `json:"target_digest"`
+	IntentSha256       string    `json:"intent_sha256"`
+	RequestKey         uuid.UUID `json:"request_key"`
+	SessionID          uuid.UUID `json:"session_id"`
+	RunID              uuid.UUID `json:"run_id"`
+	AcceptedAt         time.Time `json:"accepted_at"`
+}
+
 type Session struct {
 	ID                         uuid.UUID                     `json:"id"`
 	CreatedAt                  time.Time                     `json:"created_at"`

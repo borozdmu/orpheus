@@ -24,6 +24,9 @@ func (a *Admission) normalize() {
 }
 
 func (a Admission) operation() (string, string) {
+	if a.occurrence != nil {
+		return "scheduled-occurrence", a.occurrence.OccurrenceID.String()
+	}
 	if a.RunID != uuid.Nil {
 		return "steer", a.RunID.String()
 	}

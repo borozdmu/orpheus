@@ -551,6 +551,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	occurrence        *OccurrenceAdmission
 	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
 	RetainAssignment  bool
 	reportInputDigest string
@@ -707,13 +708,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	if err := a.validate(); err != nil {
 		return result, err
 	}
-	op, resource := "create", "sessions"
-	if a.SessionID != uuid.Nil {
-		op, resource = "run", a.SessionID.String()
-	}
-	if a.RunID != uuid.Nil {
-		op, resource = "steer", a.RunID.String()
-	}
+	op, resource := a.operation()
 	digest, err := fingerprint(a)
 	if err != nil {
 		return result, err
@@ -742,6 +737,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		if found {
 			result = prior
 			return nil
+		}
+		if a.occurrence != nil && !a.occurrence.dispatchable(time.Now().UTC()) {
+			return occurrenceDenied()
 		}
 		var runServices []session.Service
 		var runEnvFrom []string
@@ -782,6 +780,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		} else {
 			record, err = GetSession(ctx, tx, a.SessionID, true)
 			if err != nil {
+				return err
+			}
+		}
+		if a.Create == nil {
+			if err := validateOccurrenceContinuation(ctx, tx, record, a.occurrence); err != nil {
 				return err
 			}
 		}
@@ -908,6 +911,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		}
 		if err := SaveSession(ctx, tx, &record); err != nil {
 			return err
+		}
+		if a.occurrence != nil {
+			if err := persistOccurrence(ctx, tx, *a.occurrence, record.ID, run.ID); err != nil {
+				return err
+			}
 		}
 		result.SessionID, result.RunID = record.ID, run.ID
 		err = db.New(tx).InsertIdempotency(ctx, db.InsertIdempotencyParams{
