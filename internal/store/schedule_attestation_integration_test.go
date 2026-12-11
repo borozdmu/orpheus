@@ -94,15 +94,16 @@ func TestScheduleAttestationRejectsAssertionsAndRevocation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc == "lost-grant" {
+				switch tc {
+				case "lost-grant":
 					entry := state.Entries["kord"]
 					delete(state.Entries, "kord")
 					state.Entries["other"] = entry
-				} else if tc == "expired-grant" {
+				case "expired-grant":
 					entry := state.Entries["kord"]
 					entry.Grant.ExpiresAt = time.Now().Add(-time.Second)
 					state.Entries["kord"] = entry
-				} else {
+				default:
 					var a agentcontract.Assignment
 					if err := json.Unmarshal(*state.Context.Assignment, &a); err != nil {
 						t.Fatal(err)

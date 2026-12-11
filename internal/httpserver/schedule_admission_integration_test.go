@@ -120,8 +120,11 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		defer resp.Body.Close()
-		out, _ := io.ReadAll(resp.Body)
+		defer func() { _ = resp.Body.Close() }()
+		out, e := io.ReadAll(resp.Body)
+		if e != nil {
+			t.Fatal(e)
+		}
 		if resp.StatusCode != want {
 			t.Fatalf("status %d: %s", resp.StatusCode, out)
 		}

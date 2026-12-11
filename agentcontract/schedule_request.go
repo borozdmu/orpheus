@@ -50,7 +50,7 @@ func SignScheduleRequest(req *http.Request, secret string) error {
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	hash := sha256.New()
 	if _, err = io.Copy(hash, body); err != nil {
 		return err

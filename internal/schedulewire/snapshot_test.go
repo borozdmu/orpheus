@@ -80,8 +80,10 @@ func TestCorrelateIsNotAuthentication(t *testing.T) {
 	if v.Correlate(expired) == nil {
 		t.Fatal("expired")
 	}
-	if v.Correlate(expectation()) != nil || v.Correlate(expectation()) != nil {
-		t.Fatal("this codec deliberately does not enforce nonce replay")
+	for range 2 {
+		if v.Correlate(expectation()) != nil {
+			t.Fatal("this codec deliberately does not enforce nonce replay")
+		}
 	}
 }
 func TestInvalidUnicodeAndBound(t *testing.T) {

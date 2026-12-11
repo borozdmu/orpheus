@@ -3,6 +3,7 @@ package schedulewire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"unicode/utf8"
 
@@ -34,7 +35,7 @@ func (SnapshotV2) GoString() string { return "[redacted schedule snapshot v2]" }
 func FromLocalSnapshotV2(v store.LocalScheduleAssignmentSnapshot) (SnapshotV2, error) {
 	b := v.OperatorBinding
 	if !b.Valid() || b.InvocationID != v.InvocationID.String() || b.AssignmentDigest != v.AssignmentDigest {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	base, err := FromLocalSnapshot(v)
 	if err != nil {
@@ -48,28 +49,28 @@ func FromLocalSnapshotV2(v store.LocalScheduleAssignmentSnapshot) (SnapshotV2, e
 // DecodeV2 rejects ambiguity and returns an unauthenticated assertion.
 func DecodeV2(raw []byte) (SnapshotV2, error) {
 	if len(raw) == 0 || len(raw) > MaxBytes || !utf8.Valid(raw) || !validUnicodeEscapes(raw) {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	v, err := value(d, 0)
 	if err != nil {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
-	if _, err = d.Token(); err != io.EOF {
-		return SnapshotV2{}, invalid
+	if _, err = d.Token(); !errors.Is(err, io.EOF) {
+		return SnapshotV2{}, errInvalid
 	}
 	m, ok := keys(v, "schema", "request_id", "challenge", "purpose", "invocation_id", "credential_id", "assignment_digest", "agent", "session_profile", "local_retained", "kind", "delivery", "policy", "observed_at", "expires_at", "operator_binding")
 	if !ok || m["schema"] != "schedule_assignment.v2" {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	if _, ok = keys(m["operator_binding"], "workspace_id", "instance_id", "generation_id", "policy_agent", "deployment_id", "operator_binding_id"); !ok {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	delete(m, "operator_binding")
 	m["schema"] = "schedule_assignment.v1"
 	baseRaw, err := json.Marshal(m)
 	if err != nil {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	base, err := Decode(baseRaw)
 	if err != nil {
@@ -79,22 +80,22 @@ func DecodeV2(raw []byte) (SnapshotV2, error) {
 	d = json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&out) != nil {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	b := out.OperatorBinding
 	check := servicecredentials.ScheduleBinding{Schema: "schedule-agent-binding.v2", WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID, InvocationID: out.InvocationID, AssignmentDigest: out.AssignmentDigest}
 	if !check.ValidOperatorTuple() || base.Snapshot().InvocationID != out.InvocationID {
-		return SnapshotV2{}, invalid
+		return SnapshotV2{}, errInvalid
 	}
 	return out, nil
 }
 func EncodeV2(s SnapshotV2) ([]byte, error) {
 	raw, err := json.Marshal(s)
 	if err != nil || len(raw) > MaxBytes {
-		return nil, invalid
+		return nil, errInvalid
 	}
 	if _, err = DecodeV2(raw); err != nil {
-		return nil, invalid
+		return nil, errInvalid
 	}
 	return raw, nil
 }

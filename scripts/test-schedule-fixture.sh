@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Provision synthetic files on a disposable Linux CI runner only.
 # Usage: bash scripts/test-schedule-fixture.sh /absolute/path/to/orpheus "$GITHUB_ENV"
-set -euo pipefail
+set -Eeuo pipefail
+# Do not print commands, fixture values, key bytes, or captured CLI output.
+stage=arguments
+trap 'rc=$?; printf "schedule fixture failed: stage=%s line=%s status=%s\n" "$stage" "$LINENO" "$rc" >&2' ERR
 binary=${1:?compiled test binary required}
 env_output=${2:?CI environment output file required}
 [[ $binary = /* && -x $binary && $(id -u) != 0 ]]
@@ -15,22 +18,32 @@ b_anchor_gid=58617
 c_gid=58604
 d_gid=58605
 e_gid=58606
+stage=create-protected-directory
 dir=$(sudo mktemp -d /opt/orpheus-schedule-ci.XXXXXXXX)
 sudo chown "root:$group" "$dir"
 sudo chmod 0755 "$dir"
 
 # Exercise actual root-only, exclusive, non-disclosing generation. The keys
 # for this test are never passed to any environment or printed.
-if "$binary" generate-schedule-key "$dir/no-root" "$group" ci-test 1; then
+stage=deny-unprivileged-generator
+if "$binary" generate-schedule-key "$dir/no-root" "$group" ci-test 1 >/dev/null; then
   echo 'non-root generator unexpectedly succeeded' >&2; exit 1
 fi
+stage=generate-key
 meta=$(sudo "$binary" generate-schedule-key "$dir/generated" "$group" ci-test 1)
+stage=check-key-public-metadata
 [[ $meta = '{"key_id":"ci-test","epoch":1}' ]]
-[[ $(stat -c '%u:%g:%a:%s:%h' "$dir/generated") = "0:$group:640:64:1" ]]
+stage=check-key-ownership-mode-and-size
+key_stat=$(stat -c '%u:%g:%a:%s:%h' "$dir/generated")
+[[ $key_stat = "0:$group:640:64:1" ]]
+stage=generate-independent-key
 sudo "$binary" generate-schedule-key "$dir/generated-second" "$group" ci-next 2 >/dev/null
-if cmp -s "$dir/generated" "$dir/generated-second"; then
-  echo 'generated keys unexpectedly equal' >&2; exit 1
-fi
+stage=compare-generated-keys
+cmp_status=0
+cmp -s "$dir/generated" "$dir/generated-second" || cmp_status=$?
+# GNU cmp: 1 = different, 0 = identical, >1 = failed to compare.
+[[ $cmp_status == 1 ]]
+stage=deny-writes-to-existing-or-unsafe-paths
 if sudo "$binary" generate-schedule-key "$dir/generated" "$group" ci-test 1; then
   echo 'generator overwrote an existing key' >&2; exit 1
 fi
@@ -44,7 +57,13 @@ if sudo "$binary" generate-schedule-key "$dir/writable/key" "$group" ci-test 1; 
 fi
 
 # Fixed bytes are synthetic fixtures only. Protected key files use raw bytes.
-put() { sudo install -o root -g "${2:-$group}" -m 0640 /dev/stdin "$dir/$1"; }
+stage=write-purpose-key-fixtures
+put() {
+  # Install an empty protected file, then stream the fixture without putting
+  # its bytes in arguments or relying on install to copy a pipe on /dev/stdin.
+  sudo install -o root -g "${2:-$group}" -m 0640 /dev/null "$dir/$1"
+  sudo tee "$dir/$1" >/dev/null
+}
 printf '%040d' 0 | tr 0 s | put ordinary.key "$ordinary_gid"
 printf '%040d' 0 | tr 0 p | put private.key "$private_gid"
 printf '%040d' 0 | tr 0 w | put bearer.key "$ordinary_gid"
@@ -57,8 +76,10 @@ check_connector() {
     --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
     sh -c 'dd if="$1" of=/dev/null bs=1 count=1 status=none && ! dd if="$2" of=/dev/null bs=1 count=1 status=none 2>/dev/null' sh "$own" "$foreign"
 }
+stage=check-within-tenant-key-isolation
 check_connector 58611 "$ordinary_gid" "$dir/ordinary.key" "$dir/private.key"
 check_connector 58612 "$private_gid" "$dir/private.key" "$dir/ordinary.key"
+stage=write-protected-tenant-config-and-anchors
 put anchor.json <<'EOF'
 {"version":1,"bindings":[
   {"connector":"telegram","source":"bot","agent":"mark","policy_instance":"telegram","policy_channel_type":"telegram-private","policy_channel_id":"10","schedule_key_id":"schedule-test-ordinary","workspace_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","instance_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","generation_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","policy_agent":"mark","deployment_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","operator_binding_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"},
@@ -127,8 +148,10 @@ check_foreign_tenant() {
         if dd if="$foreign" of=/dev/null bs=1 count=1 status=none 2>/dev/null; then exit 1; fi
       done' sh "$own" "$@"
 }
+stage=check-cross-tenant-file-isolation
 check_foreign_tenant "$ordinary_gid" "$dir/ordinary.key" "$dir/shared-b.key" "$dir/shared-b-anchor.json" "$dir/b/schedule.json"
 check_foreign_tenant "$b_gid" "$dir/shared-b.key" "$dir/ordinary.key" "$dir/anchor.json" "$dir/a/schedule.json"
+stage=write-unsafe-file-fixtures
 sudo install -o root -g "$group" -m 0640 "$dir/a/schedule.json" "$dir/wrong-tenant/schedule.json"
 sed 's/"tenant_id":"a"/"tenant_id":"wrong-uid"/' "$dir/a/schedule.json" | put wrong-uid/schedule.json
 sudo chown "65534:$group" "$dir/wrong-uid/schedule.json"
@@ -136,6 +159,7 @@ sed 's/"tenant_id":"a"/"tenant_id":"symlink"/' "$dir/a/schedule.json" | put syml
 sudo ln -s "$dir/symlink-source.json" "$dir/symlink/schedule.json"
 sudo ln -s "$dir/ordinary.key" "$dir/key-link"
 sudo install -m 0644 "$dir/ordinary.key" "$dir/key-public"
+stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE=%s/anchor.json\n' "$dir"

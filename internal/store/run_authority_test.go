@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -70,7 +71,7 @@ func TestRunAuthorityRequiresConfiguredVerifier(t *testing.T) {
 	if err == nil || err.Error() != "run_authority_unavailable" {
 		t.Fatalf("missing configuration: %v", err)
 	}
-	problem, ok := err.(*session.APIError)
+	problem, ok := errors.AsType[*session.APIError](err)
 	if !ok || problem.Status != 503 {
 		t.Fatalf("missing configuration status: %v", err)
 	}
