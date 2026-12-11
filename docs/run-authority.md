@@ -11,6 +11,29 @@ A store resolver can be exercised with synthetic grant and route verifiers; it m
 not be wired to the handler until both real verifiers and tenant-bound service
 configuration have been reviewed.
 
+## Local classification snapshot (research only)
+
+`SnapshotLocalScheduleAssignment` is a trusted-Go-only local classification of
+persisted Core state. `LocalRetained` is only Core's retained flag; `Kind` only
+classifies the saved signed assignment. Neither asserts Provider grant status,
+current identity, a delivery route or a schedule permission. Challenge echo is
+not bearer validation, caller authentication or replay prevention. The result
+contains personal identifiers, separate delivery/policy audiences, actors and
+reader identities. Do not log, expose or serialize it. The top-level JSON
+marshal rejection is a best-effort guard, not a security boundary: nested values,
+alternate types and formatted logging can still disclose personal data. Any
+future Provider-only projection needs a separate reviewed bounded codec,
+authentication, tenant isolation, challenge ownership and replay control.
+Reader bot identifiers are preserved; actor bots are rejected in this research
+slice, and Provider must reject reader bots until ownership is freshly verified.
+These temporary restrictions do not define final product support.
+
+The snapshot rechecks run state and saved credentials under the session mutation
+lock, but the existing credential-revocation update does not take that lock. Thus
+local revocation can race after the read; do not treat this snapshot as atomic
+revocation proof. It makes no external connector or Provider calls. Private-group
+classification is not permission, and future occurrences require new admission.
+
 The request contains untrusted run and invocation identifiers and a sensitive
 run capability. Identifiers are lookup hints only, never proof. Credentials must
 not appear in URLs, logs, traces, errors, or responses. A successful response
