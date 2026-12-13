@@ -1,0 +1,97 @@
+openapi: 3.1.0
+info:
+  title: Orpheus internal run authority
+  version: 0.1.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: >-
+    Proposed disabled-by-default server-to-server interface. A successful response
+    requires the separately specified Provider verifier and current connector witness.
+    It is not a schedule permission decision or a write authorization.
+paths:
+  /internal/v1/run-authority/resolve:
+    post:
+      summary: Resolve a verified active run authority
+      operationId: resolveRunAuthority
+      security:
+        - RunAuthorityServiceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [run_id, invocation_id, credential]
+              properties:
+                run_id: {type: string, format: uuid}
+                invocation_id: {type: string, format: uuid}
+                credential: {type: string, minLength: 1, maxLength: 8192, format: password}
+      responses:
+        '200':
+          description: Minimal current projection; never grants schedule permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [schema, run_id, invocation_id, assignment_digest, agent, actor, policy_audience, delivery, expires_at]
+                properties:
+                  schema: {type: string, enum: [run-authority.v1]}
+                  run_id: {type: string, format: uuid}
+                  invocation_id: {type: string, format: uuid}
+                  assignment_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  agent: {type: string, minLength: 1, maxLength: 256}
+                  actor:
+                    type: object
+                    additionalProperties: false
+                    required: [namespace, id, principal_id]
+                    properties:
+                      namespace: {type: string}
+                      id: {type: string}
+                      principal_id: {type: string}
+                  policy_audience: {$ref: '#/components/schemas/Audience'}
+                  delivery:
+                    type: object
+                    additionalProperties: false
+                    required: [connector, source, chat, thread]
+                    properties:
+                      connector: {type: string}
+                      source: {type: string}
+                      chat: {type: string}
+                      thread: {type: string}
+                  expires_at: {type: string, format: date-time}
+        '400': {description: Invalid request body}
+        '401': {description: Service authentication failed}
+        '404': {description: Unknown path, method, or query}
+        '415': {description: Unsupported request content type}
+        '403': {description: Run authority was not confirmed}
+        '503': {description: Verification is not configured or unavailable}
+components:
+  securitySchemes:
+    RunAuthorityServiceBearer:
+      type: http
+      scheme: bearer
+      description: Dedicated tenant-bound service credential, never a public Core API key.
+  schemas:
+    Audience:
+      type: object
+      additionalProperties: false
+      required: [kind, instance, channel_id, channel_type, complete, groups]
+      properties:
+        kind: {type: string}
+        instance: {type: string}
+        channel_id: {type: string}
+        channel_type: {type: string}
+        complete: {type: boolean}
+        groups:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [instance, team_id, revision]
+            properties:
+              instance: {type: string}
+              team_id: {type: string}
+              revision: {type: string}

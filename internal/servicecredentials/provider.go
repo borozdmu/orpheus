@@ -407,3 +407,17 @@ func (c Client) Confirm(ctx context.Context, cfg Config, service string, access 
 	_, _, err := c.confirm(ctx, cfg, service, access, false)
 	return err
 }
+
+// VerifyAssignment verifies the signed immutable assignment against its owning connector.
+func (c Client) VerifyAssignment(cfg Config, a agentcontract.Assignment) error {
+	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+		return session.Problem(403, "audience_unconfirmed", "Connector did not confirm the run audience.")
+	}
+	return nil
+}
+
+// ConfirmRunAuthority returns the fresh witness for a previously admitted assignment.
+func (c Client) ConfirmRunAuthority(ctx context.Context, cfg Config, service string, access session.AccessContext) (agentcontract.Witness, error) {
+	_, witness, err := c.confirm(ctx, cfg, service, access, false)
+	return witness, err
+}

@@ -23,7 +23,7 @@ func TestGenerationChecksContentWithoutMutatingFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{"go.mod", "go.sum", "api/openapi.yaml", "api/oapi-codegen.yaml", "api/oapi-client.yaml", "sqlc.yaml"} {
+	for _, path := range []string{"go.mod", "go.sum", "api/openapi.yaml", "api/oapi-codegen.yaml", "api/oapi-client.yaml", "api/run-authority.yaml", "api/run-authority-codegen.yaml", "sqlc.yaml"} {
 		raw, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
 			t.Fatal(err)
@@ -60,7 +60,7 @@ func TestGenerationChecksContentWithoutMutatingFiles(t *testing.T) {
 	if err := os.WriteFile("internal/api/generated.go", original, 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"client/client.gen.go", "internal/store/db/models.go", "internal/store/db/store.sql.go"} {
+	for _, path := range []string{"client/client.gen.go", "internal/store/db/models.go", "internal/store/db/store.sql.go", "internal/runauthorityapi/generated.go"} {
 		originalSQL := read(path)
 		staleSQL := append(bytes.Clone(originalSQL), []byte("\n// stale output\n")...)
 		if err := os.WriteFile(path, staleSQL, 0644); err != nil {
@@ -80,7 +80,7 @@ func TestGenerationChecksContentWithoutMutatingFiles(t *testing.T) {
 	if err := os.WriteFile(handwritten, []byte("// Package client calls Orpheus.\npackage client\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, obsolete := range []string{"internal/store/db/obsolete.sql.go", "internal/api/obsolete.go", "client/obsolete.gen.go"} {
+	for _, obsolete := range []string{"internal/store/db/obsolete.sql.go", "internal/api/obsolete.go", "internal/runauthorityapi/obsolete.go", "client/obsolete.gen.go"} {
 		if err := os.WriteFile(obsolete, []byte("package db\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
