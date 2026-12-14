@@ -252,52 +252,119 @@ func (s *Store) SaveServiceCredentials(ctx context.Context, sid, rid uuid.UUID, 
 	})
 }
 
-// RevokeTerminalCredentials is a durable cleanup pass, independent of sandbox
-// deletion/pause or the next run. Lost replies retry the same revoke request.
+// RevokeTerminalCredentials revokes execution credentials and then attempts
+// delivery classification separately. A failed classification cannot keep a
+// token active or change an unknown cause into an explicit/adverse one.
 func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
 	rows, err := db.New(s.Pool).PendingCredentialRevocations(ctx)
 	if err != nil {
 		return err
 	}
-	var failures []error
+	var failures error
 	for _, row := range rows {
-		state, err := s.ServiceCredentials(ctx, row.SessionID, row.RunID)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		// Only affirmative evidence permits marking routine completed cleanup.
-		// An unavailable lookup still revokes through the old adverse path;
-		// never leave an active credential alive to obtain a delivery proof.
-		var completion servicecredentials.ScheduleCompletion
-		if kord, ok := state.Entries["kord"]; ok && kord.Config.ScheduleCompletionIssuer != "" && state.ScheduleProof != nil && state.ScheduleProof.FullText {
-			if err := s.Snapshot(ctx, func(tx pgx.Tx) error {
-				var err error
-				completion, err = s.completedSchedule(ctx, tx, row.SessionID, row.RunID)
-				return err
-			}); err != nil {
-				completion = servicecredentials.ScheduleCompletion{}
-			}
-		}
-		var revokeErr error
-		for code, entry := range state.Entries {
-			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			var err error
-			if code == "kord" && completion.Schema == "schedule-completion.v1" && completion.InvocationID == state.Context.InvocationID.String() && completion.CredentialID == entry.Grant.CredentialID {
-				err = s.CredentialClient.RevokeCompletedSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, completion)
-			} else {
-				err = s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
-			}
-			cancel()
-			revokeErr = errors.Join(revokeErr, err)
-		}
-		if revokeErr != nil {
-			failures = append(failures, revokeErr)
-			continue
-		}
-		failures = append(failures, db.New(s.Pool).MarkCredentialsRevoked(ctx, row.RunID))
+		failures = errors.Join(failures, s.revokeStoppedRun(ctx, row.SessionID, row.RunID, row.NaturalCompletion))
 	}
-	return errors.Join(failures...)
+	return errors.Join(failures, s.ReconcileScheduleCleanup(ctx))
+}
+
+// RevokeTerminalRunCredentials is also used by sandbox pause. Sharing this
+// path prevents the worker's local cleanup from writing a different remote
+// disposition to a grant before or after background cleanup.
+func (s *Store) RevokeTerminalRunCredentials(ctx context.Context, sid, rid uuid.UUID) error {
+	run, err := GetRun(ctx, s.Pool, sid, rid)
+	if err != nil {
+		return err
+	}
+	if !run.Status.Terminal() {
+		return session.Problem(409, "run_not_terminal", "Run cleanup is not due.")
+	}
+	natural := run.Status == session.Completed && run.StopReason == nil && run.StopMethod == nil && run.CancelRequestedAt == nil
+	return s.revokeStoppedRun(ctx, sid, rid, natural)
+}
+
+func (s *Store) revokeStoppedRun(ctx context.Context, sid, rid uuid.UUID, natural bool) error {
+	q := db.New(s.Pool)
+	row, err := q.GetServiceCredentials(ctx, rid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.RevokedAt != nil {
+		return nil
+	}
+	state, err := s.ServiceCredentials(ctx, sid, rid)
+	if err != nil {
+		return err
+	}
+	var metadata servicecredentials.ScheduleCleanupPending
+	var pending bool
+	if natural {
+		metadata, pending = scheduleCleanupMetadata(state, sid, rid)
+	}
+	var revokeErr error
+	for code, entry := range state.Entries {
+		call, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var err error
+		if code == "kord" && pending {
+			err = s.CredentialClient.RevokePendingSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, metadata)
+		} else {
+			err = s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
+		}
+		cancel()
+		revokeErr = errors.Join(revokeErr, err)
+	}
+	if revokeErr != nil {
+		return revokeErr
+	}
+	if pending {
+		return q.MarkScheduleCleanupPending(ctx, rid)
+	}
+	return q.MarkCredentialsRevoked(ctx, rid)
+}
+
+// ReconcileScheduleCleanup only reads rows whose native token was already
+// revoked. Unavailable proof never triggers a synthetically adverse revoke;
+// it leaves the occurrence non-deliverable pending a later exact proof.
+func (s *Store) ReconcileScheduleCleanup(ctx context.Context) error {
+	q := db.New(s.Pool)
+	rows, err := q.PendingScheduleCleanup(ctx)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, row := range rows {
+		if err := s.reconcileScheduleCleanup(ctx, row.SessionID, row.RunID); err != nil {
+			failures = errors.Join(failures, err, q.DeferScheduleCleanup(ctx, row.RunID))
+			continue
+		}
+		failures = errors.Join(failures, q.ClearScheduleCleanup(ctx, row.RunID))
+	}
+	return failures
+}
+
+func (s *Store) reconcileScheduleCleanup(ctx context.Context, sid, rid uuid.UUID) error {
+	var completion servicecredentials.ScheduleCompletion
+	var state servicecredentials.State
+	if err := s.Snapshot(ctx, func(tx pgx.Tx) error {
+		var err error
+		completion, err = s.completedSchedule(ctx, tx, sid, rid)
+		if err != nil {
+			return err
+		}
+		state, err = s.credentials(ctx, tx, sid, rid)
+		return err
+	}); err != nil {
+		return err
+	}
+	kord, ok := state.Entries["kord"]
+	if !ok || completion.CredentialID != kord.Grant.CredentialID || completion.InvocationID != state.Context.InvocationID.String() {
+		return scheduleAdmissionDenied()
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return s.CredentialClient.RevokeCompletedSchedule(call, kord.Config, state.Context.InvocationID, kord.Grant, completion)
 }
 
 // ConfirmInvocation is server-to-server only. It uses persisted authority and

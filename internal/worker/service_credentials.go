@@ -240,9 +240,5 @@ func (e *Executor) cleanLastCredentials(ctx context.Context) error {
 	if len(state.Entries) == 0 {
 		return nil
 	}
-	var revokeErrors []error
-	for code, entry := range state.Entries {
-		revokeErrors = append(revokeErrors, e.Store.CredentialClient.Revoke(ctx, entry.Config, code, state.Context.InvocationID, entry.Grant))
-	}
-	return errors.Join(e.removeCredentialFiles(ctx, state), errors.Join(revokeErrors...))
+	return errors.Join(e.removeCredentialFiles(ctx, state), e.Store.RevokeTerminalRunCredentials(ctx, e.ID, last.ID))
 }

@@ -471,24 +471,33 @@ func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, 
 	return c.Renew(ctx, cfg, service, access.InvocationID, previous)
 }
 func (c Client) Revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant) error {
-	return c.revoke(ctx, cfg, service, invocation, previous, nil)
+	return c.revoke(ctx, cfg, service, invocation, previous, nil, nil)
 }
 
 func (c Client) RevokeCompletedSchedule(ctx context.Context, cfg Config, invocation uuid.UUID, previous Grant, completion ScheduleCompletion) error {
-	return c.revoke(ctx, cfg, "kord", invocation, previous, &completion)
+	return c.revoke(ctx, cfg, "kord", invocation, previous, &completion, nil)
 }
 
-func (c Client) revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant, completion *ScheduleCompletion) error {
+// RevokePendingSchedule revokes immediately, without classifying the run as
+// deliverable. RevokeCompletedSchedule uses the same durable lifecycle UUID.
+func (c Client) RevokePendingSchedule(ctx context.Context, cfg Config, invocation uuid.UUID, previous Grant, pending ScheduleCleanupPending) error {
+	return c.revoke(ctx, cfg, "kord", invocation, previous, nil, &pending)
+}
+
+func (c Client) revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant, completion *ScheduleCompletion, pending *ScheduleCleanupPending) error {
 	if cfg.Protocol != agentcontract.Version {
 		return nil
 	}
 	requestID := uuid.NewSHA1(invocation, []byte("revoke:"+service+":"+previous.CredentialID))
-	if completion != nil {
+	if completion != nil || pending != nil {
 		requestID = uuid.NewSHA1(invocation, []byte("schedule-completion-cleanup:"+previous.CredentialID))
 	}
 	body := map[string]any{"operation": "revoke", "request_id": requestID, "service": service, "invocation_id": invocation, "credential_id": previous.CredentialID}
 	if completion != nil {
 		body["completion"] = completion
+	}
+	if pending != nil {
+		body["cleanup_pending"] = pending
 	}
 	raw, err := c.request(ctx, cfg, body)
 	if err != nil {

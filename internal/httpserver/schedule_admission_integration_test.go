@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,6 +80,9 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	const genericToken = "independently-issued-generic-fixture-token"
 	const genericCredentialID = "abababab-abab-4aba-8aba-abababababab"
 	completedRevokes := make(chan servicecredentials.ScheduleCompletion, 3)
+	pendingRevokes := make(chan servicecredentials.ScheduleCleanupPending, 3)
+	var lifecycleIDs sync.Map
+
 	var scheduledCleanup atomic.Bool
 	var adverseScheduledRevokes atomic.Int32
 	issuedGeneric := make(chan map[string]any, 1)
@@ -90,10 +94,30 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			return
 		}
 		if issue["operation"] == "revoke" {
-			if metadata, ok := issue["completion"]; ok {
+			if metadata, ok := issue["cleanup_pending"]; ok {
+				var pending servicecredentials.ScheduleCleanupPending
+				b, err := json.Marshal(metadata)
+				if err != nil || json.Unmarshal(b, &pending) != nil || pending.Schema != "schedule-cleanup-pending.v1" || pending.CredentialID != issue["credential_id"] || pending.InvocationID != issue["invocation_id"] || pending.Source != "bot" || pending.IntentSHA256 == "" {
+					w.WriteHeader(403)
+					return
+				}
+				if _, present := issue["completion"]; present {
+					w.WriteHeader(403)
+					return
+				}
+				if existing, found := lifecycleIDs.LoadOrStore(pending.InvocationID, issue["request_id"]); found && existing != issue["request_id"] {
+					w.WriteHeader(403)
+					return
+				}
+				pendingRevokes <- pending
+			} else if metadata, ok := issue["completion"]; ok {
 				var comp servicecredentials.ScheduleCompletion
 				b, err := json.Marshal(metadata)
 				if err != nil || json.Unmarshal(b, &comp) != nil || comp.CredentialID != issue["credential_id"] || comp.InvocationID != issue["invocation_id"] {
+					w.WriteHeader(403)
+					return
+				}
+				if pendingID, ok := lifecycleIDs.Load(comp.InvocationID); !ok || pendingID != issue["request_id"] || comp.Source != "bot" || comp.IntentSHA256 == "" {
 					w.WriteHeader(403)
 					return
 				}
@@ -1168,9 +1192,6 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			completedResolve(accepted, a, resultDigest, 403)
 			continue
 		}
-		if unit != "<" {
-			continue
-		}
 		if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, rec *store.SessionRecord) error {
 			run, err := store.GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)
 			if err != nil {
@@ -1180,7 +1201,12 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			if err := store.PublishMessage(t.Context(), tx, rec, &m); err != nil {
 				return err
 			}
-			return store.AgentFinished(t.Context(), tx, rec, &run, session.Completed, nil, nil)
+			if err := store.AgentFinished(t.Context(), tx, rec, &run, session.Completed, nil, nil); err != nil {
+				return err
+			}
+			// Simulate a worker clock one second ahead of the cleanup process.
+			run.FinishedAt = new(time.Now().UTC().Add(time.Second))
+			return store.SaveRun(t.Context(), tx, &run)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1190,17 +1216,55 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}
 		completedResolve(accepted, a, strings.Repeat("e", 64), 403)
 		scheduledCleanup.Store(true)
+		if unit == "<" {
+			// Pause wins the race, but the terminal anchor is temporarily
+			// unavailable. Execution credentials are revoked before any retry.
+			originalAnchor := s.Schedule
+			s.Schedule = nil
+			if err := s.RevokeTerminalRunCredentials(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ReconcileScheduleCleanup(t.Context()); err == nil {
+				t.Fatal("transient terminal proof failure was not observed")
+			}
+			if _, err := db.New(s.Pool).InvocationRun(t.Context(), a.InvocationID); err == nil {
+				t.Fatal("transient proof failure left native authority active in Core")
+			}
+			if len(completedRevokes) != 0 {
+				t.Fatal("pending cleanup classified delivery without proof")
+			}
+			s.Schedule = originalAnchor
+			// Advance only the test retry clock, not the native grant deadline.
+			if _, err := s.Pool.Exec(t.Context(), "UPDATE run_service_credentials SET schedule_cleanup_retry_at=now() WHERE run_id=$1", accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := s.RevokeTerminalCredentials(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		// Background sweep wins on the other natural completion. The
+		// later local pause must not issue an untyped adverse revoke.
+		if err := s.RevokeTerminalRunCredentials(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case pending := <-pendingRevokes:
+			pending.Schema = "schedule-completion.v1"
+			if pending != out.ScheduleCleanupPending {
+				t.Fatal("pending attachment did not match natural completion")
+			}
+		default:
+			t.Fatal("natural terminal run did not revoke immediately in pending phase")
 		}
 		select {
 		case cleanup := <-completedRevokes:
 			if cleanup != out {
-				t.Fatal("cleanup and metadata attestations differ")
+				t.Fatal("reconciled cleanup and metadata attestations differ")
 			}
 		default:
-			t.Fatal("natural terminal cleanup not typed")
+			t.Fatal("natural terminal cleanup did not recover")
 		}
+
 		if after := completedResolve(accepted, a, resultDigest, 200); after != out {
 			t.Fatal("ordinary token cleanup erased completed attachment")
 		}

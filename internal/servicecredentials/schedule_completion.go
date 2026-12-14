@@ -1,9 +1,8 @@
 package servicecredentials
 
-// ScheduleCompletion is no-token metadata. It describes the original durable
-// grant attachment and its natural completed result; it is not permission to
-// deliver. Its transport and the Provider independently authenticate issuer.
-type ScheduleCompletion struct {
+// ScheduleCleanupPending identifies the immutable grant to revoke immediately.
+// This no-token attachment alone never authorizes delivery.
+type ScheduleCleanupPending struct {
 	Schema            string `json:"schema"`
 	Issuer            string `json:"issuer"`
 	WorkspaceID       string `json:"workspace_id"`
@@ -12,6 +11,8 @@ type ScheduleCompletion struct {
 	DeploymentID      string `json:"deployment_id"`
 	OperatorBindingID string `json:"operator_binding_id"`
 	PolicyAgent       string `json:"policy_agent"`
+	Source            string `json:"source"`
+	IntentSHA256      string `json:"intent_sha256"`
 	ScheduleID        string `json:"schedule_id"`
 	OccurrenceID      string `json:"occurrence_id"`
 	SessionID         string `json:"session_id"`
@@ -20,7 +21,12 @@ type ScheduleCompletion struct {
 	CredentialID      string `json:"credential_id"`
 	AssignmentDigest  string `json:"assignment_digest"`
 	ScopeDigest       string `json:"scope_digest"`
-	ResultSHA256      string `json:"result_sha256"`
-	Status            string `json:"status"`
-	FinishedAt        string `json:"finished_at"`
+}
+
+// ScheduleCompletion adds natural terminal result evidence to the same attachment.
+type ScheduleCompletion struct {
+	ScheduleCleanupPending
+	ResultSHA256 string `json:"result_sha256"`
+	Status       string `json:"status"`
+	FinishedAt   string `json:"finished_at"`
 }
