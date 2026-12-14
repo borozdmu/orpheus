@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/orpheus-agents/orpheus/agentcontract"
 )
 
 func bindingFixture() ScheduleBinding {
@@ -84,5 +86,33 @@ func TestScheduleConfigDigestTracksConfiguration(t *testing.T) {
 	y, e := ScheduleConfigDigest(b)
 	if e != nil || x == y {
 		t.Fatal("config change not reflected")
+	}
+}
+
+func TestScheduleAnchorAllowsSameRouteDifferentSignedPlacement(t *testing.T) {
+	first := bindingFixture()
+	second := first
+	second.KeyID, second.WorkspaceID, second.InstanceID, second.GenerationID, second.OperatorBindingID = "other-key", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"
+	policy := agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelID: "-10", ChannelType: "telegram-managed", Complete: true}
+	entry := func(b ScheduleBinding) scheduleAnchorEntry {
+		return scheduleAnchorEntry{Connector: "telegram", Source: "shared-source", Agent: "mark", PolicyInstance: policy.Instance, PolicyChannelType: policy.ChannelType, PolicyChannelID: policy.ChannelID, ScheduleKeyID: b.KeyID, WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID}
+	}
+	raw, err := json.Marshal(scheduleAnchor{Version: 1, Bindings: []scheduleAnchorEntry{entry(first), entry(second)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := func(b ScheduleBinding) bool {
+		return matchScheduleAnchor(raw, "telegram", "shared-source", "mark", policy, b)
+	}
+	if !match(first) || !match(second) {
+		t.Fatal("distinct protected placements sharing the same exact route were rejected")
+	}
+	second.KeyID = first.KeyID
+	if match(second) {
+		t.Fatal("wrong workspace signing key was adopted")
+	}
+	first.WorkspaceID = second.WorkspaceID
+	if match(first) {
+		t.Fatal("mixed placement fields accepted")
 	}
 }

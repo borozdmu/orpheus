@@ -151,12 +151,22 @@ func (e scheduleAnchorEntry) binding(invocation, digest string) ScheduleBinding 
 	return ScheduleBinding{Schema: "schedule-agent-binding.v2", KeyID: e.ScheduleKeyID, WorkspaceID: e.WorkspaceID, InstanceID: e.InstanceID, GenerationID: e.GenerationID, PolicyAgent: e.PolicyAgent, DeploymentID: e.DeploymentID, OperatorBindingID: e.OperatorBindingID, InvocationID: invocation, AssignmentDigest: digest}
 }
 
+type scheduleAnchorSelector struct {
+	connector, source, agent, instance, channelType, channelID string
+	workspace, agentInstance, generation                       string
+}
+
+func (e scheduleAnchorEntry) selector() scheduleAnchorSelector {
+	return scheduleAnchorSelector{e.Connector, e.Source, e.Agent, e.PolicyInstance, e.PolicyChannelType, e.PolicyChannelID, e.WorkspaceID, e.InstanceID, e.GenerationID}
+}
+
 func (a scheduleAnchor) matches(connector, source, agent string, policy agentcontract.Audience, binding ScheduleBinding) bool {
 	if !binding.Valid() || policy.Kind != "exact" || policy.Validate() != nil {
 		return false
 	}
+	selector := scheduleAnchorSelector{connector, source, agent, policy.Instance, policy.ChannelType, policy.ChannelID, binding.WorkspaceID, binding.InstanceID, binding.GenerationID}
 	for _, e := range a.Bindings {
-		if e.Connector == connector && e.Source == source && e.Agent == agent && e.PolicyInstance == policy.Instance && e.PolicyChannelType == policy.ChannelType && e.PolicyChannelID == policy.ChannelID {
+		if e.selector() == selector {
 			return e.binding(binding.InvocationID, binding.AssignmentDigest) == binding
 		}
 	}
@@ -173,15 +183,14 @@ func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
 	if !strictObject(raw, &anchor) || anchor.Version != 1 || len(anchor.Bindings) == 0 {
 		return scheduleAnchor{}, false
 	}
-	type selector struct{ connector, source, agent, instance, channelType, channelID string }
-	seen := map[selector]bool{}
+	seen := map[scheduleAnchorSelector]bool{}
 	keyIDs := map[string]bool{}
 	generations := map[string]ScheduleBinding{}
 	operators := map[string]ScheduleBinding{}
 	instances := map[[2]string]ScheduleBinding{}
 	for _, e := range anchor.Bindings {
 		probe := e.binding("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", strings.Repeat("a", 64))
-		key := selector{e.Connector, e.Source, e.Agent, e.PolicyInstance, e.PolicyChannelType, e.PolicyChannelID}
+		key := e.selector()
 		// Check each selector and full operator identity independently of any request.
 		if !validSelector(e.Connector) || !validSelector(e.Source) || !agentcontract.ValidPolicyAgent(e.Agent) || !validSelector(e.PolicyInstance) || !validSelector(e.PolicyChannelType) || !validSelector(e.PolicyChannelID) || !probe.Valid() || keyIDs[e.ScheduleKeyID] || seen[key] {
 			return scheduleAnchor{}, false

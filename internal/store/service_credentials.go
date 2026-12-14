@@ -61,17 +61,18 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		if err := a.AccessContext.Validate(); err != nil {
 			return state, err
 		}
+		state.Context = *a.AccessContext
+		retained := state.RetainedForService(code)
 		var grant servicecredentials.Grant
 		var err error
-		if code == "kord" && a.RetainAssignment && a.ScheduleProof != nil {
+		if code == "kord" && retained && a.ScheduleProof != nil {
 			grant, err = s.CredentialClient.IssueForScheduleRequest(ctx, *cfg, code, *a.AccessContext, true, a.ScheduleProof, s.Schedule.Profile(a.ScheduleProof.Agent), slices.Concat(codes, a.Services)...)
 		} else {
-			grant, err = s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, a.RetainAssignment, slices.Concat(codes, a.Services)...)
+			grant, err = s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, retained, slices.Concat(codes, a.Services)...)
 		}
 		if err != nil {
 			return state, err
 		}
-		state.Context = *a.AccessContext
 		state.Entries[code] = servicecredentials.Entry{Config: *cfg, Grant: grant}
 	}
 	return state, nil
@@ -184,7 +185,7 @@ func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record Session
 		if !s.validScheduleProof(state, record, sid, rid) {
 			return scheduleAdmissionDenied()
 		}
-		if err := s.checkScheduleSessionOrigin(ctx, tx, record, &proof); err != nil {
+		if err := s.checkScheduleSessionOrigin(ctx, tx, record, state); err != nil {
 			return err
 		}
 	}
@@ -306,7 +307,7 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 		}
 		if !a.RetainsPermissions() {
 			record, err := GetSession(ctx, s.Pool, row.SessionID, false)
-			if err != nil || !s.validScheduleProof(state, record, row.SessionID, row.ID) || s.checkScheduleSessionOrigin(ctx, s.Pool, record, state.ScheduleProof) != nil {
+			if err != nil || !s.validScheduleProof(state, record, row.SessionID, row.ID) || s.checkScheduleSessionOrigin(ctx, s.Pool, record, state) != nil {
 				return denied
 			}
 		}
@@ -320,7 +321,12 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 			if !state.RetainedAssignment {
 				return denied
 			}
-			if err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest, state.ScheduleProof); err != nil {
+			if state.RetainedForService(code) {
+				err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest, state.ScheduleProof)
+			} else {
+				err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context)
+			}
+			if err != nil {
 				return err
 			}
 		} else if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {

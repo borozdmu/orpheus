@@ -50,6 +50,25 @@ handle this recovery explicitly before enabling it for existing conversations.
 Never import history into the new session without an independent authorization
 for the same audience.
 
+### Protected session ownership
+
+The first accepted signed request fixes the session's immutable human owner.
+Later `CreateRun` must supply a new current signed assignment and purpose proof
+for the same outer human identity, group policy identity when present, connector,
+source, signed conversation and audience coordinates, retention class, operator
+placement and trusted session configuration. Current reader membership is checked
+fresh; it is not the owner. Same-owner continuations may resume that sandbox.
+Unsigned continuations and steering of an enrolled session are rejected; an
+ordinary, never-enrolled session keeps its existing behavior.
+
+A fully verified different actor on the same protected route returns
+`409 schedule_actor_changed` before grant issuance, masking, replay, or session
+changes. Create a fresh signed session for that actor; never copy mutable HOME or
+prior history. Unknown or losing responses are not proof that admission failed.
+Stop and drain older API writers before enabling protected enrollment: this
+policy lives in Core admission, not a database role fence. An old binary does not
+know to enforce it.
+
 ### Enrolled native policy agents
 
 Native assignment `agent` and `operator_binding.policy_agent` are exact values,
@@ -76,6 +95,20 @@ the exact issuer/placement and enforce the stored grant, current policy and live
 connector witness. Unsupported issuance cannot fall back to ordinary/legacy
 retention. Deploy compatible Core API and workers plus Provider before enabling
 these enrollments; unsigned historical sessions do not acquire a receipt.
+For a generic retained ordinary assignment, other independently scoped services
+keep their existing live audience admission and renewal. They do not receive the
+Kord-specific assertion. The preexisting single-run, Kord-only private-group
+constraint remains: do not infer another issuer's right to see the policy group.
+
+Generic retained workers must independently verify current enrollment before
+confirm and renew. Provision only the matching worker's protected schedule
+configuration with `ORPHEUS_WORKER_SCHEDULE_CONFIG_FILE`,
+`ORPHEUS_WORKER_SCHEDULE_CONFIG_GID`, and the protected file's exact tenant ID
+via `ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT` (empty for single). Reuse the current
+operator key/anchor group inventory rules; never mount those files into an
+AgentBox or export their bytes. Workers do not open the Provider-facing Unix
+listener or load any TLS private key for it. If enrollment is missing or
+changes, an opted-in lease fails closed, independent of Provider renewal.
 
 ### Operator provisioning
 

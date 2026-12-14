@@ -65,16 +65,19 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 		}
 		enabled = record.Configuration.InputMasked
 		a.policySession = &record
+		// A protected session's first accepted signed owner is immutable. Check
+		// before issue, masking, or idempotency so a definite actor mismatch
+		// carries no provider grant or session mutation.
+		if err := s.checkScheduleSessionAdmission(ctx, s.Pool, record, a); err != nil {
+			return session.Acceptance{}, err
+		}
 	}
 	if a.ScheduleProof != nil {
-		profile := ""
+		var profile string
 		if a.Create != nil {
 			profile = a.Create.Configuration.Agent.Profile
-		} else if a.policySession != nil {
+		} else {
 			profile = a.policySession.Configuration.Public.Agent.Profile
-			if err := s.checkScheduleSessionOrigin(ctx, s.Pool, *a.policySession, a.ScheduleProof); err != nil {
-				return session.Acceptance{}, err
-			}
 		}
 		if profile == "" || s.Schedule.Profile(a.ScheduleProof.Agent) != profile {
 			return session.Acceptance{}, scheduleAdmissionDenied()

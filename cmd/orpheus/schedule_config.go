@@ -278,6 +278,24 @@ func readSharedScheduleSettings(root, gid, tenant string) (*tenantScheduleSettin
 	return settings, err
 }
 
+// A worker can independently recheck its one enrolled tenant. It does not
+// open the Provider authority listener or load any of that client's TLS keys.
+func configureWorkerSchedule(s *store.Store) {
+	path, gid := os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_FILE"), os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_GID")
+	if path == "" && gid == "" {
+		return
+	}
+	tenant := os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT")
+	settings, err := readTenantScheduleSettings(path, gid, tenant)
+	if err != nil {
+		slog.Warn("Worker schedule verification unavailable: invalid protected enrollment")
+		return
+	}
+	settings.RunAuthority = nil
+	tenants := map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}
+	configureSchedule(s, tenant, settings, inspectTenantSchedules(tenants, gid)[tenant])
+}
+
 // Workers do not call this function. Only config metadata (never a key value)
 // may come from the process environment.
 func configureSingleTenantSchedule(s *store.Store) *privateServer {

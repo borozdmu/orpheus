@@ -60,7 +60,7 @@ func (s *Store) replay(ctx context.Context, q db.DBTX, a Admission, op, resource
 			if modelHash != state.ScheduleProof.RunModelSHA256 {
 				return session.Acceptance{}, false, scheduleAdmissionDenied()
 			}
-			if err := s.checkScheduleSessionOrigin(ctx, q, record, state.ScheduleProof); err != nil {
+			if err := s.checkScheduleSessionOrigin(ctx, q, record, state); err != nil {
 				return session.Acceptance{}, false, err
 			}
 		}

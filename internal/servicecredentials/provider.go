@@ -364,6 +364,25 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 
 // ConfirmLease uses only the signed assignment already admitted to the running
 // invocation. New admissions and explicit audience/disclosure checks use Confirm.
+// GenericScheduleRetention is separate from legacy retained assignment. A
+// malformed opted-in assignment stays on the strict verification path.
+func (s State) GenericScheduleRetention() bool {
+	if !s.RetainedAssignment || s.ScheduleProof == nil {
+		return false
+	}
+	if s.Context.Assignment == nil {
+		return true
+	}
+	a, err := agentcontract.Decode(*s.Context.Assignment)
+	return err != nil || !a.RetainsPermissions()
+}
+
+// Kord owns the new retained grant. Other services continue through their own
+// existing live audience policy; they never receive a Kord-specific proof.
+func (s State) RetainedForService(code string) bool {
+	return s.RetainedAssignment && (code == "kord" || !s.GenericScheduleRetention())
+}
+
 func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof ...*ScheduleAdmissionProof) error {
 	if retained {
 		if access.Assignment == nil {
