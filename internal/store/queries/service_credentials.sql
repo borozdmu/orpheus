@@ -15,14 +15,35 @@ INSERT INTO run_input_subjects (message_id, subject) VALUES ($1, $2);
 SELECT EXISTS(SELECT 1 FROM run_service_credentials WHERE invocation_id = $1);
 
 -- name: PendingCredentialRevocations :many
-SELECT r.session_id, c.run_id FROM run_service_credentials c
-JOIN runs r ON r.id=c.run_id
+SELECT r.session_id, c.run_id,
+       (r.status = 'completed' AND r.cancel_requested_at IS NULL
+        AND r.stop_reason IS NULL AND r.stop_method IS NULL) AS natural_completion
+FROM run_service_credentials c JOIN runs r ON r.id=c.run_id
 WHERE c.revoked_at IS NULL
 AND (r.status IN ('completed','failed','cancelled') OR r.cancel_requested_at IS NOT NULL)
 ORDER BY r.created_at, c.run_id LIMIT 100;
 
 -- name: MarkCredentialsRevoked :exec
 UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1;
+
+-- name: MarkScheduleCleanupPending :exec
+UPDATE run_service_credentials
+SET revoked_at = now(), schedule_cleanup_retry_at = now()
+WHERE run_id = $1 AND revoked_at IS NULL;
+
+-- name: PendingScheduleCleanup :many
+SELECT r.session_id, c.run_id
+FROM run_service_credentials c JOIN runs r ON r.id = c.run_id
+WHERE c.schedule_cleanup_retry_at <= now()
+ORDER BY c.schedule_cleanup_retry_at, c.run_id LIMIT 100;
+
+-- name: DeferScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = now() + interval '15 seconds'
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL;
+
+-- name: ClearScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = NULL
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL;
 
 -- name: InvocationRun :one
 SELECT r.session_id, r.id, r.status, r.cancel_requested_at
