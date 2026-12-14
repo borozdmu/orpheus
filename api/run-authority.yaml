@@ -89,7 +89,7 @@ components:
         credential_id: {type: string, format: uuid}
         assignment_digest: {$ref: '#/components/schemas/Hex256'}
         agent: {type: string, minLength: 1, maxLength: 128, description: Exact native policy identifier bounded to 256 UTF-8 bytes. Never normalize or infer from a display label.}
-        session_profile: {type: string, minLength: 1, maxLength: 128}
+        session_profile: {type: string, minLength: 1, maxLength: 256, description: Exact operator profile selector bounded to 256 UTF-8 bytes.}
         local_retained: {type: boolean}
         kind: {type: string, enum: [ordinary, private_group]}
         delivery: {$ref: '#/components/schemas/Side'}
@@ -125,8 +125,8 @@ components:
       required: [kind, instance, channel_id, channel_type, complete, groups]
       properties:
         kind: {type: string, enum: [exact, team-current]}
-        instance: {type: string, minLength: 1, maxLength: 128}
-        channel_id: {type: string, minLength: 1, maxLength: 128}
+        instance: {type: string, minLength: 1, maxLength: 128, description: Exact native audience instance bounded to 256 UTF-8 bytes.}
+        channel_id: {type: string, minLength: 1, maxLength: 128, description: Exact native audience channel ID bounded to 256 UTF-8 bytes.}
         channel_type: {type: string, enum: [P, D, O, telegram-managed, telegram-private, skillum-private]}
         complete: {type: boolean, enum: [true]}
         groups:
