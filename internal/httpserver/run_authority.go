@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	runAuthorityPath        = "/internal/v1/run-authority/resolve"
-	runAuthorityRequestMAC  = "X-Orpheus-Run-Authority-Request-MAC"
-	runAuthorityResponseMAC = "X-Orpheus-Run-Authority-Response-MAC"
+	runAuthorityPath          = "/internal/v1/run-authority/resolve"
+	runAuthorityCompletedPath = "/internal/v1/run-authority/completed"
+	runAuthorityRequestMAC    = "X-Orpheus-Run-Authority-Request-MAC"
+	runAuthorityResponseMAC   = "X-Orpheus-Run-Authority-Response-MAC"
 )
 
 func runAuthorityMAC(key [32]byte, domain string, raw []byte) []byte {
@@ -81,7 +82,8 @@ func RunAuthorityHandler(s *store.Store, requestKey, responseKey [32]byte) http.
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if r.Method != http.MethodPost || r.RequestURI != runAuthorityPath || r.URL.Path != runAuthorityPath {
+		path := r.URL.Path
+		if r.Method != http.MethodPost || r.RequestURI != path || (path != runAuthorityPath && path != runAuthorityCompletedPath) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -105,8 +107,16 @@ func RunAuthorityHandler(s *store.Store, requestKey, responseKey [32]byte) http.
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if !hmac.Equal(mac[:], runAuthorityMAC(requestKey, "orpheus.run-authority.request.v1\n", raw)) {
+		domain := "orpheus.run-authority.request.v1\n"
+		if path == runAuthorityCompletedPath {
+			domain = "orpheus.run-authority.completed.request.v1\n"
+		}
+		if !hmac.Equal(mac[:], runAuthorityMAC(requestKey, domain, raw)) {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if path == runAuthorityCompletedPath {
+			serveCompletedAuthority(w, r, s, responseKey, raw)
 			return
 		}
 		req, ok := authoritySnapshotRequest(raw)

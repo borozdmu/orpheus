@@ -137,7 +137,7 @@ func (s *Store) checkScheduleSessionAdmission(ctx context.Context, q db.DBTX, re
 	if a.ScheduleProof == nil || a.RunID != uuid.Nil || a.AccessContext == nil {
 		return scheduleAdmissionDenied()
 	}
-	return s.compareScheduleOwner(original, first.ID, record, *a.AccessContext, a.RetainAssignment, a.ScheduleProof)
+	return s.compareScheduleOwner(original, first.ID, record, *a.AccessContext, a.RetainAssignment, a.ScheduleProof, false)
 }
 
 func sameScheduleRoster[T comparable](a, b []T) bool {
@@ -160,7 +160,7 @@ func sameScheduleRoster[T comparable](a, b []T) bool {
 	return len(seen) == 0
 }
 
-func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid.UUID, record SessionRecord, access session.AccessContext, retained bool, proof *servicecredentials.ScheduleAdmissionProof) error {
+func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid.UUID, record SessionRecord, access session.AccessContext, retained bool, proof *servicecredentials.ScheduleAdmissionProof, historical bool) error {
 	p := origin.ScheduleProof
 	if p == nil || p.Path != "/api/v1/sessions" || proof.Path != "/api/v1/sessions/"+record.ID.String()+"/runs" || !s.validScheduleProof(origin, record, record.ID, first) ||
 		p.Connector != proof.Connector || p.Source != proof.Source || p.Agent != proof.Agent || p.Binding.KeyID != proof.Binding.KeyID ||
@@ -184,7 +184,11 @@ func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid
 	var digest [sha256.Size]byte
 	copy(digest[:], raw)
 	configHash, configErr := servicecredentials.ScheduleConfigDigest(*cfg)
-	if configErr != nil || configHash != proof.ConfigSHA256 || s.CredentialClient.VerifyAssignment(*cfg, current) != nil || !s.VerifyScheduleEnvelope(*cfg, current, proof.Binding, proof.Path, proof.Key, digest, proof.Signature) {
+	verify := s.CredentialClient.VerifyAssignment
+	if historical {
+		verify = s.CredentialClient.VerifyHistoricalAssignment
+	}
+	if configErr != nil || configHash != proof.ConfigSHA256 || verify(*cfg, current) != nil || !s.VerifyScheduleEnvelope(*cfg, current, proof.Binding, proof.Path, proof.Key, digest, proof.Signature) {
 		return scheduleAdmissionDenied()
 	}
 	sameAudience := func(a, b agentcontract.Audience) bool {
@@ -220,6 +224,10 @@ func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid
 // The first immutable receipt binds all subsequent protected runs in the
 // sandbox. Saved credential refresh may change the lease, not the owner.
 func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, state servicecredentials.State) error {
+	return s.verifyScheduleSessionOrigin(ctx, q, record, state, false)
+}
+
+func (s *Store) verifyScheduleSessionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, state servicecredentials.State, historical bool) error {
 	p := state.ScheduleProof
 	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
 	if errors.Is(err, pgx.ErrNoRows) || p == nil {
@@ -238,7 +246,7 @@ func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, recor
 	if err != nil {
 		return err
 	}
-	return s.compareScheduleOwner(origin, first.ID, record, state.Context, state.RetainedAssignment, p)
+	return s.compareScheduleOwner(origin, first.ID, record, state.Context, state.RetainedAssignment, p, historical)
 }
 
 // VerifyWorkerRetainedSchedule checks the active stored grant and current

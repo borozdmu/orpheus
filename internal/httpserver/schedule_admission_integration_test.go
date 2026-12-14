@@ -78,6 +78,9 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	genericAudienceInstance := strings.Repeat("α", 128)
 	const genericToken = "independently-issued-generic-fixture-token"
 	const genericCredentialID = "abababab-abab-4aba-8aba-abababababab"
+	completedRevokes := make(chan servicecredentials.ScheduleCompletion, 3)
+	var scheduledCleanup atomic.Bool
+	var adverseScheduledRevokes atomic.Int32
 	issuedGeneric := make(chan map[string]any, 1)
 	var issueCalls atomic.Int32
 	mux.HandleFunc("/issue", func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +90,18 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			return
 		}
 		if issue["operation"] == "revoke" {
+			if metadata, ok := issue["completion"]; ok {
+				var comp servicecredentials.ScheduleCompletion
+				b, err := json.Marshal(metadata)
+				if err != nil || json.Unmarshal(b, &comp) != nil || comp.CredentialID != issue["credential_id"] || comp.InvocationID != issue["invocation_id"] {
+					w.WriteHeader(403)
+					return
+				}
+				completedRevokes <- comp
+			} else if scheduledCleanup.Load() {
+				adverseScheduledRevokes.Add(1)
+			}
+
 			_ = json.NewEncoder(w).Encode(map[string]bool{"revoked": true})
 			return
 		}
@@ -997,6 +1012,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	// Full protected scheduled request uses real independent TLS witness,
 	// #39 pre-I/O proof, exact final-byte association and PostgreSQL storage.
 	fullCfg := cfg
+	fullCfg.ScheduleCompletionIssuer = "fixture-core-issuer"
 	fullCfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"telegram/bot": {Endpoint: issuer.URL + "/internal/audience/confirm", SecretEnv: "SCHEDULE_TEST_OWNER"}}
 	fullCfg.ScheduleWitnesses = map[string]servicecredentials.ScheduleWitnessPeer{fullScope.WorkspaceID: {KeyID: fullScope.KeyID, Source: fullScope.Source, KeyFile: os.Getenv("ORPHEUS_TEST_SCHEDULE_FULLTEXT_WITNESS_FILE"), KeyGID: os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID")}}
 	s.Profiles.Services["kord"] = config.Service{Name: "Kord", Description: "Synthetic full text", Provider: &fullCfg}
@@ -1047,6 +1063,50 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if res.StatusCode != 403 {
 			t.Fatalf("protected pre-body status=%d", res.StatusCode)
 		}
+	}
+	completedAPI := httptest.NewTLSServer(RunAuthorityHandler(s, testAuthorityRequestKey, testAuthorityResponseKey))
+	defer completedAPI.Close()
+	const finalText = "Полный результат <&>"
+	resultDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(finalText)))
+	completedResolve := func(accepted session.Acceptance, a agentcontract.Assignment, digest string, want int) servicecredentials.ScheduleCompletion {
+		t.Helper()
+		requestID, challenge := uuid.NewString(), strings.Repeat("d", 64)
+		raw, err := json.Marshal(map[string]string{"schema": "schedule_completion_request.v1", "request_id": requestID, "challenge": challenge, "workspace_id": a.ScheduledText.WorkspaceID, "schedule_id": a.ScheduledText.ScheduleID, "occurrence_id": a.ScheduledText.OccurrenceID, "session_id": accepted.SessionID.String(), "run_id": accepted.RunID.String(), "result_sha256": digest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, completedAPI.URL+runAuthorityCompletedPath, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(runAuthorityRequestMAC, hex.EncodeToString(runAuthorityMAC(testAuthorityRequestKey, "orpheus.run-authority.completed.request.v1\n", raw)))
+		resp, err := completedAPI.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("completion status %d want %d", resp.StatusCode, want)
+		}
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			RequestID  string                                `json:"request_id"`
+			Challenge  string                                `json:"challenge"`
+			Completion servicecredentials.ScheduleCompletion `json:"completion"`
+		}
+		if want == 200 {
+			gotMAC, err := hex.DecodeString(resp.Header.Get(runAuthorityResponseMAC))
+			if err != nil || !hmac.Equal(gotMAC, runAuthorityMAC(testAuthorityResponseKey, "orpheus.run-authority.completed.response.v1\n", data)) || json.Unmarshal(data, &out) != nil || out.RequestID != requestID || out.Challenge != challenge || bytes.Contains(data, []byte("synthetic-token")) || bytes.Contains(data, []byte(finalText)) {
+				t.Fatal("bad completion proof or secret disclosure")
+			}
+		} else if len(data) != 0 || resp.Header.Get(runAuthorityResponseMAC) != "" {
+			t.Fatal("denial yielded terminal proof")
+		}
+		return out.Completion
 	}
 	const prefix = "---\nsource: orpheus_space\nзадание: Полный отчёт\ntimezone: Europe/Moscow\n---\n\n"
 	for _, unit := range []string{"<", "α", "\u2028"} {
@@ -1099,6 +1159,57 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if err != nil || message.Text != prefix+brief {
 			t.Fatal("valid scheduled brief was truncated or normalized", err)
 		}
+
+		completedResolve(accepted, a, resultDigest, 403)
+		if unit == "α" {
+			if _, err := s.Cancel(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+			completedResolve(accepted, a, resultDigest, 403)
+			continue
+		}
+		if unit != "<" {
+			continue
+		}
+		if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, rec *store.SessionRecord) error {
+			run, err := store.GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)
+			if err != nil {
+				return err
+			}
+			m := store.MessageRecord{Message: session.Message{ID: uuid.New(), SessionID: accepted.SessionID, RunID: accepted.RunID, Role: "assistant", Kind: new("answer"), Text: finalText}}
+			if err := store.PublishMessage(t.Context(), tx, rec, &m); err != nil {
+				return err
+			}
+			return store.AgentFinished(t.Context(), tx, rec, &run, session.Completed, nil, nil)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		out := completedResolve(accepted, a, resultDigest, 200)
+		if out.Issuer != "fixture-core-issuer" || out.InvocationID != a.InvocationID.String() || out.AssignmentDigest != a.Confirmation.Digest || out.ScopeDigest != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed"))) {
+			t.Fatal("wrong attached grant provenance")
+		}
+		completedResolve(accepted, a, strings.Repeat("e", 64), 403)
+		scheduledCleanup.Store(true)
+		if err := s.RevokeTerminalCredentials(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case cleanup := <-completedRevokes:
+			if cleanup != out {
+				t.Fatal("cleanup and metadata attestations differ")
+			}
+		default:
+			t.Fatal("natural terminal cleanup not typed")
+		}
+		if after := completedResolve(accepted, a, resultDigest, 200); after != out {
+			t.Fatal("ordinary token cleanup erased completed attachment")
+		}
+	}
+	if err := s.RevokeTerminalCredentials(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if adverseScheduledRevokes.Load() == 0 || len(completedRevokes) != 0 {
+		t.Fatal("cancelled run received routine completion classification")
 	}
 }
 

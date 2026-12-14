@@ -266,10 +266,28 @@ func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
+		// Only affirmative evidence permits marking routine completed cleanup.
+		// An unavailable lookup still revokes through the old adverse path;
+		// never leave an active credential alive to obtain a delivery proof.
+		var completion servicecredentials.ScheduleCompletion
+		if kord, ok := state.Entries["kord"]; ok && kord.Config.ScheduleCompletionIssuer != "" && state.ScheduleProof != nil && state.ScheduleProof.FullText {
+			if err := s.Snapshot(ctx, func(tx pgx.Tx) error {
+				var err error
+				completion, err = s.completedSchedule(ctx, tx, row.SessionID, row.RunID)
+				return err
+			}); err != nil {
+				completion = servicecredentials.ScheduleCompletion{}
+			}
+		}
 		var revokeErr error
 		for code, entry := range state.Entries {
 			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
+			var err error
+			if code == "kord" && completion.Schema == "schedule-completion.v1" && completion.InvocationID == state.Context.InvocationID.String() && completion.CredentialID == entry.Grant.CredentialID {
+				err = s.CredentialClient.RevokeCompletedSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, completion)
+			} else {
+				err = s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
+			}
 			cancel()
 			revokeErr = errors.Join(revokeErr, err)
 		}

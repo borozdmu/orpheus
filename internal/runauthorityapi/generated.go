@@ -85,6 +85,36 @@ func (e AudienceKind) Valid() bool {
 	}
 }
 
+// Defines values for CompletedScheduleRequestSchema.
+const (
+	ScheduleCompletionRequestV1 CompletedScheduleRequestSchema = "schedule_completion_request.v1"
+)
+
+// Valid indicates whether the value is a known member of the CompletedScheduleRequestSchema enum.
+func (e CompletedScheduleRequestSchema) Valid() bool {
+	switch e {
+	case ScheduleCompletionRequestV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CompletedScheduleResponseSchema.
+const (
+	ScheduleCompletionResponseV1 CompletedScheduleResponseSchema = "schedule_completion_response.v1"
+)
+
+// Valid indicates whether the value is a known member of the CompletedScheduleResponseSchema enum.
+func (e CompletedScheduleResponseSchema) Valid() bool {
+	switch e {
+	case ScheduleCompletionResponseV1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ResolveRequestPurpose.
 const (
 	ResolveRequestPurposeScheduleAssignment ResolveRequestPurpose = "schedule_assignment"
@@ -94,6 +124,36 @@ const (
 func (e ResolveRequestPurpose) Valid() bool {
 	switch e {
 	case ResolveRequestPurposeScheduleAssignment:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleCompletionSchema.
+const (
+	ScheduleCompletionV1 ScheduleCompletionSchema = "schedule-completion.v1"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleCompletionSchema enum.
+func (e ScheduleCompletionSchema) Valid() bool {
+	switch e {
+	case ScheduleCompletionV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleCompletionStatus.
+const (
+	Completed ScheduleCompletionStatus = "completed"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleCompletionStatus enum.
+func (e ScheduleCompletionStatus) Valid() bool {
+	switch e {
+	case Completed:
 		return true
 	default:
 		return false
@@ -174,6 +234,35 @@ type AudienceComplete bool
 // AudienceKind defines model for Audience.Kind.
 type AudienceKind string
 
+// CompletedScheduleRequest defines model for CompletedScheduleRequest.
+type CompletedScheduleRequest struct {
+	Challenge    Hex256                         `json:"challenge"`
+	OccurrenceID openapi_types.UUID             `json:"occurrence_id"`
+	RequestID    openapi_types.UUID             `json:"request_id"`
+	ResultSha256 Hex256                         `json:"result_sha256"`
+	RunID        openapi_types.UUID             `json:"run_id"`
+	ScheduleID   openapi_types.UUID             `json:"schedule_id"`
+	Schema       CompletedScheduleRequestSchema `json:"schema"`
+	SessionID    openapi_types.UUID             `json:"session_id"`
+	WorkspaceID  openapi_types.UUID             `json:"workspace_id"`
+}
+
+// CompletedScheduleRequestSchema defines model for CompletedScheduleRequest.Schema.
+type CompletedScheduleRequestSchema string
+
+// CompletedScheduleResponse defines model for CompletedScheduleResponse.
+type CompletedScheduleResponse struct {
+	Challenge  Hex256                          `json:"challenge"`
+	Completion ScheduleCompletion              `json:"completion"`
+	ExpiresAt  time.Time                       `json:"expires_at"`
+	ObservedAt time.Time                       `json:"observed_at"`
+	RequestID  openapi_types.UUID              `json:"request_id"`
+	Schema     CompletedScheduleResponseSchema `json:"schema"`
+}
+
+// CompletedScheduleResponseSchema defines model for CompletedScheduleResponse.Schema.
+type CompletedScheduleResponseSchema string
+
 // DeliveryRoute Signed assignment coordinates, not a separately verified transport-native destination. Never interpret thread as a Telegram topic ID.
 type DeliveryRoute struct {
 	Chat      string `json:"chat"`
@@ -218,6 +307,35 @@ type ResolveRequest struct {
 
 // ResolveRequestPurpose defines model for ResolveRequest.Purpose.
 type ResolveRequestPurpose string
+
+// ScheduleCompletion defines model for ScheduleCompletion.
+type ScheduleCompletion struct {
+	AssignmentDigest  Hex256                   `json:"assignment_digest"`
+	CredentialID      openapi_types.UUID       `json:"credential_id"`
+	DeploymentID      openapi_types.UUID       `json:"deployment_id"`
+	FinishedAt        time.Time                `json:"finished_at"`
+	GenerationID      openapi_types.UUID       `json:"generation_id"`
+	InstanceID        openapi_types.UUID       `json:"instance_id"`
+	InvocationID      openapi_types.UUID       `json:"invocation_id"`
+	Issuer            string                   `json:"issuer"`
+	OccurrenceID      openapi_types.UUID       `json:"occurrence_id"`
+	OperatorBindingID openapi_types.UUID       `json:"operator_binding_id"`
+	PolicyAgent       string                   `json:"policy_agent"`
+	ResultSha256      Hex256                   `json:"result_sha256"`
+	RunID             openapi_types.UUID       `json:"run_id"`
+	ScheduleID        openapi_types.UUID       `json:"schedule_id"`
+	Schema            ScheduleCompletionSchema `json:"schema"`
+	ScopeDigest       Hex256                   `json:"scope_digest"`
+	SessionID         openapi_types.UUID       `json:"session_id"`
+	Status            ScheduleCompletionStatus `json:"status"`
+	WorkspaceID       openapi_types.UUID       `json:"workspace_id"`
+}
+
+// ScheduleCompletionSchema defines model for ScheduleCompletion.Schema.
+type ScheduleCompletionSchema string
+
+// ScheduleCompletionStatus defines model for ScheduleCompletion.Status.
+type ScheduleCompletionStatus string
 
 // Side defines model for Side.
 type Side struct {
@@ -269,11 +387,17 @@ type Subject struct {
 	PrincipalID string  `json:"principal_id"`
 }
 
+// ResolveCompletedScheduleAuthorityJSONRequestBody defines body for ResolveCompletedScheduleAuthority for application/json ContentType.
+type ResolveCompletedScheduleAuthorityJSONRequestBody = CompletedScheduleRequest
+
 // ResolveRunAuthorityJSONRequestBody defines body for ResolveRunAuthority for application/json ContentType.
 type ResolveRunAuthorityJSONRequestBody = ResolveRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ResolveCompletedScheduleAuthority Confirm the exact attached grant of a natural scheduled completion
+	// (POST /internal/v1/run-authority/completed)
+	ResolveCompletedScheduleAuthority(w http.ResponseWriter, r *http.Request)
 	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(w http.ResponseWriter, r *http.Request)
@@ -287,6 +411,20 @@ type ServerInterfaceWrapper struct {
 }
 
 type MiddlewareFunc func(http.Handler) http.Handler
+
+// ResolveCompletedScheduleAuthority operation middleware
+func (siw *ServerInterfaceWrapper) ResolveCompletedScheduleAuthority(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResolveCompletedScheduleAuthority(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
 
 // ResolveRunAuthority operation middleware
 func (siw *ServerInterfaceWrapper) ResolveRunAuthority(w http.ResponseWriter, r *http.Request) {
@@ -423,8 +561,79 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/run-authority/resolve", wrapper.ResolveRunAuthority)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/run-authority/completed", wrapper.ResolveCompletedScheduleAuthority)
 
 	return m
+}
+
+type ResolveCompletedScheduleAuthorityRequestObject struct {
+	Body *ResolveCompletedScheduleAuthorityJSONRequestBody
+}
+
+type ResolveCompletedScheduleAuthorityResponseObject interface {
+	VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error
+}
+
+type ResolveCompletedScheduleAuthority200ResponseHeaders struct {
+	XOrpheusRunAuthorityResponseMAC Hex256
+}
+
+type ResolveCompletedScheduleAuthority200JSONResponse struct {
+	Body    CompletedScheduleResponse
+	Headers ResolveCompletedScheduleAuthority200ResponseHeaders
+}
+
+func (response ResolveCompletedScheduleAuthority200JSONResponse) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Run-Authority-Response-MAC", fmt.Sprint(response.Headers.XOrpheusRunAuthorityResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveCompletedScheduleAuthority400Response struct {
+}
+
+func (response ResolveCompletedScheduleAuthority400Response) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type ResolveCompletedScheduleAuthority401Response struct {
+}
+
+func (response ResolveCompletedScheduleAuthority401Response) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type ResolveCompletedScheduleAuthority403Response struct {
+}
+
+func (response ResolveCompletedScheduleAuthority403Response) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type ResolveCompletedScheduleAuthority415Response struct {
+}
+
+func (response ResolveCompletedScheduleAuthority415Response) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type ResolveCompletedScheduleAuthority503Response struct {
+}
+
+func (response ResolveCompletedScheduleAuthority503Response) VisitResolveCompletedScheduleAuthorityResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
 }
 
 type ResolveRunAuthorityRequestObject struct {
@@ -507,6 +716,9 @@ func (response ResolveRunAuthority503Response) VisitResolveRunAuthorityResponse(
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
+	// ResolveCompletedScheduleAuthority Confirm the exact attached grant of a natural scheduled completion
+	// (POST /internal/v1/run-authority/completed)
+	ResolveCompletedScheduleAuthority(ctx context.Context, request ResolveCompletedScheduleAuthorityRequestObject) (ResolveCompletedScheduleAuthorityResponseObject, error)
 	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(ctx context.Context, request ResolveRunAuthorityRequestObject) (ResolveRunAuthorityResponseObject, error)
@@ -551,6 +763,37 @@ type strictHandler struct {
 	options     StrictHTTPServerOptions
 }
 
+// ResolveCompletedScheduleAuthority operation middleware
+func (sh *strictHandler) ResolveCompletedScheduleAuthority(w http.ResponseWriter, r *http.Request) {
+	var request ResolveCompletedScheduleAuthorityRequestObject
+
+	var body ResolveCompletedScheduleAuthorityJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ResolveCompletedScheduleAuthority(ctx, request.(ResolveCompletedScheduleAuthorityRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResolveCompletedScheduleAuthority")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResolveCompletedScheduleAuthorityResponseObject); ok {
+		if err := validResponse.VisitResolveCompletedScheduleAuthorityResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ResolveRunAuthority operation middleware
 func (sh *strictHandler) ResolveRunAuthority(w http.ResponseWriter, r *http.Request) {
 	var request ResolveRunAuthorityRequestObject
@@ -587,39 +830,45 @@ func (sh *strictHandler) ResolveRunAuthority(w http.ResponseWriter, r *http.Requ
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
-	"bbmSgj1eP/57AA==",
+	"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",
+	"LCcPVw//HQA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

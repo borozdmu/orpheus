@@ -40,16 +40,17 @@ type ScheduleWitnessPeer struct {
 }
 
 type Config struct {
-	ScheduleWitnesses  map[string]ScheduleWitnessPeer `toml:"schedule_witnesses" json:"schedule_witnesses,omitzero"`
-	ProjectServices    []string                       `toml:"project_services" json:"project_services,omitzero"`
-	AudienceConnectors map[string]AudienceConnector   `toml:"audience_connectors" json:"audience_connectors,omitzero"`
-	Protocol           string                         `toml:"protocol" json:"protocol,omitzero"`
-	AudienceEndpoint   string                         `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
-	AudienceSecretEnv  string                         `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
-	Endpoint           string                         `toml:"endpoint" json:"endpoint"`
-	SecretEnv          string                         `toml:"secret_env" json:"secret_env"`
-	ContextFields      []string                       `toml:"context_fields" json:"context_fields"`
-	TokenFile          string                         `toml:"token_file" json:"token_file"`
+	ScheduleCompletionIssuer string                         `toml:"schedule_completion_issuer" json:"schedule_completion_issuer,omitzero"`
+	ScheduleWitnesses        map[string]ScheduleWitnessPeer `toml:"schedule_witnesses" json:"schedule_witnesses,omitzero"`
+	ProjectServices          []string                       `toml:"project_services" json:"project_services,omitzero"`
+	AudienceConnectors       map[string]AudienceConnector   `toml:"audience_connectors" json:"audience_connectors,omitzero"`
+	Protocol                 string                         `toml:"protocol" json:"protocol,omitzero"`
+	AudienceEndpoint         string                         `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
+	AudienceSecretEnv        string                         `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
+	Endpoint                 string                         `toml:"endpoint" json:"endpoint"`
+	SecretEnv                string                         `toml:"secret_env" json:"secret_env"`
+	ContextFields            []string                       `toml:"context_fields" json:"context_fields"`
+	TokenFile                string                         `toml:"token_file" json:"token_file"`
 }
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -58,6 +59,9 @@ var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var projection = []string{"subject", "scope_context", "context_observed_at"}
 
 func (c Config) Validate() error {
+	if c.ScheduleCompletionIssuer != "" && (c.Protocol != agentcontract.Version || len(c.ScheduleCompletionIssuer) > 128 || !validSelector(c.ScheduleCompletionIssuer)) {
+		return errors.New("invalid schedule completion issuer")
+	}
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !envName.MatchString(c.SecretEnv) || !tokenPath.MatchString(c.TokenFile) {
 		return errors.New("invalid credentials provider configuration")
@@ -467,10 +471,26 @@ func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, 
 	return c.Renew(ctx, cfg, service, access.InvocationID, previous)
 }
 func (c Client) Revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant) error {
+	return c.revoke(ctx, cfg, service, invocation, previous, nil)
+}
+
+func (c Client) RevokeCompletedSchedule(ctx context.Context, cfg Config, invocation uuid.UUID, previous Grant, completion ScheduleCompletion) error {
+	return c.revoke(ctx, cfg, "kord", invocation, previous, &completion)
+}
+
+func (c Client) revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant, completion *ScheduleCompletion) error {
 	if cfg.Protocol != agentcontract.Version {
 		return nil
 	}
-	raw, err := c.request(ctx, cfg, map[string]any{"operation": "revoke", "request_id": uuid.NewSHA1(invocation, []byte("revoke:"+service+":"+previous.CredentialID)), "service": service, "invocation_id": invocation, "credential_id": previous.CredentialID})
+	requestID := uuid.NewSHA1(invocation, []byte("revoke:"+service+":"+previous.CredentialID))
+	if completion != nil {
+		requestID = uuid.NewSHA1(invocation, []byte("schedule-completion-cleanup:"+previous.CredentialID))
+	}
+	body := map[string]any{"operation": "revoke", "request_id": requestID, "service": service, "invocation_id": invocation, "credential_id": previous.CredentialID}
+	if completion != nil {
+		body["completion"] = completion
+	}
+	raw, err := c.request(ctx, cfg, body)
 	if err != nil {
 		return err
 	}
@@ -490,7 +510,18 @@ func (c Client) Confirm(ctx context.Context, cfg Config, service string, access 
 
 // VerifyAssignment verifies the signed immutable assignment against its owning connector.
 func (c Client) VerifyAssignment(cfg Config, a agentcontract.Assignment) error {
-	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+	return c.verifyAssignmentAt(cfg, a, time.Now())
+}
+
+// VerifyHistoricalAssignment checks the signature at its signed observation
+// time. Only an independently verified accepted/terminal read may use it;
+// it does not confirm a live audience or extend an active grant.
+func (c Client) VerifyHistoricalAssignment(cfg Config, a agentcontract.Assignment) error {
+	return c.verifyAssignmentAt(cfg, a, a.Confirmation.ObservedAt)
+}
+
+func (c Client) verifyAssignmentAt(cfg Config, a agentcontract.Assignment, now time.Time) error {
+	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || a.Verify(c.connectorKey(cfg, a.Delivery), now) != nil {
 		return session.Problem(403, "audience_unconfirmed", "Connector did not confirm the run audience.")
 	}
 	return nil
