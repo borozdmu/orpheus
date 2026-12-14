@@ -551,6 +551,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	occurrence        *OccurrenceAdmission
 	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
 	RetainAssignment  bool
 	reportInputDigest string
@@ -707,13 +708,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	if err := a.validate(); err != nil {
 		return result, err
 	}
-	op, resource := "create", "sessions"
-	if a.SessionID != uuid.Nil {
-		op, resource = "run", a.SessionID.String()
-	}
-	if a.RunID != uuid.Nil {
-		op, resource = "steer", a.RunID.String()
-	}
+	op, resource := a.operation()
 	digest, err := fingerprint(a)
 	if err != nil {
 		return result, err
@@ -742,6 +737,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		if found {
 			result = prior
 			return nil
+		}
+		if a.occurrence != nil && !a.occurrence.dispatchable(time.Now().UTC()) {
+			return occurrenceDenied()
 		}
 		var runServices []session.Service
 		var runEnvFrom []string
@@ -782,6 +780,16 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		} else {
 			record, err = GetSession(ctx, tx, a.SessionID, true)
 			if err != nil {
+				return err
+			}
+		}
+		if a.Create == nil {
+			if err := validateOccurrenceContinuation(ctx, tx, record, a.occurrence); err != nil {
+				return err
+			}
+		}
+		if a.occurrence != nil {
+			if err := db.New(tx).EnableScheduledOccurrenceAdmission(ctx, record.ID.String()); err != nil {
 				return err
 			}
 		}
@@ -909,6 +917,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		if err := SaveSession(ctx, tx, &record); err != nil {
 			return err
 		}
+		if a.occurrence != nil {
+			if err := persistOccurrence(ctx, tx, *a.occurrence, record.ID, run.ID); err != nil {
+				return err
+			}
+		}
 		result.SessionID, result.RunID = record.ID, run.ID
 		err = db.New(tx).InsertIdempotency(ctx, db.InsertIdempotencyParams{
 			Operation:   op,
@@ -924,8 +937,28 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	return result, err
 }
 func (s *Store) Cancel(ctx context.Context, sid, rid uuid.UUID) (session.Cancellation, error) {
+	return s.cancel(ctx, sid, rid, nil)
+}
+
+func (s *Store) cancel(ctx context.Context, sid, rid uuid.UUID, occurrence *OccurrenceAdmission) (session.Cancellation, error) {
 	var out session.Cancellation
 	err := s.Mutate(ctx, sid, true, func(tx pgx.Tx, record *SessionRecord) error {
+		if occurrence == nil {
+			if err := validateOccurrenceContinuation(ctx, tx, *record, nil); err != nil {
+				return err
+			}
+		} else {
+			p, err := reconcileOccurrence(ctx, tx, *occurrence)
+			if err != nil {
+				return err
+			}
+			if p.SessionID != sid || p.RunID != rid || p.AcceptedAt.Before(occurrence.ScheduledAt) || p.AcceptedAt.After(occurrence.DispatchNotAfter) {
+				return occurrenceDenied()
+			}
+			if err := db.New(tx).EnableScheduledOccurrenceAdmission(ctx, sid.String()); err != nil {
+				return err
+			}
+		}
 		run, err := GetRun(ctx, tx, sid, rid)
 		if err != nil {
 			return err

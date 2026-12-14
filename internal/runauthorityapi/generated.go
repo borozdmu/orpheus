@@ -85,6 +85,132 @@ func (e AudienceKind) Valid() bool {
 	}
 }
 
+// Defines values for OccurrenceAcceptanceSchema.
+const (
+	ScheduledOccurrenceAcceptedV1 OccurrenceAcceptanceSchema = "scheduled_occurrence_accepted.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceAcceptanceSchema enum.
+func (e OccurrenceAcceptanceSchema) Valid() bool {
+	switch e {
+	case ScheduledOccurrenceAcceptedV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceDispatchSchema.
+const (
+	OccurrenceDispatchSchemaScheduledOccurrenceRequestV1 OccurrenceDispatchSchema = "scheduled_occurrence_request.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceDispatchSchema enum.
+func (e OccurrenceDispatchSchema) Valid() bool {
+	switch e {
+	case OccurrenceDispatchSchemaScheduledOccurrenceRequestV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceReconcileSchema.
+const (
+	OccurrenceReconcileSchemaScheduledOccurrenceRequestV1 OccurrenceReconcileSchema = "scheduled_occurrence_request.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceReconcileSchema enum.
+func (e OccurrenceReconcileSchema) Valid() bool {
+	switch e {
+	case OccurrenceReconcileSchemaScheduledOccurrenceRequestV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceRunStatusRunStatus.
+const (
+	Accepted   OccurrenceRunStatusRunStatus = "accepted"
+	Cancelled  OccurrenceRunStatusRunStatus = "cancelled"
+	Cancelling OccurrenceRunStatusRunStatus = "cancelling"
+	Completed  OccurrenceRunStatusRunStatus = "completed"
+	Failed     OccurrenceRunStatusRunStatus = "failed"
+	Finalizing OccurrenceRunStatusRunStatus = "finalizing"
+	Running    OccurrenceRunStatusRunStatus = "running"
+	Starting   OccurrenceRunStatusRunStatus = "starting"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceRunStatusRunStatus enum.
+func (e OccurrenceRunStatusRunStatus) Valid() bool {
+	switch e {
+	case Accepted:
+		return true
+	case Cancelled:
+		return true
+	case Cancelling:
+		return true
+	case Completed:
+		return true
+	case Failed:
+		return true
+	case Finalizing:
+		return true
+	case Running:
+		return true
+	case Starting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceRunStatusSchema.
+const (
+	ScheduledOccurrenceStatusV1 OccurrenceRunStatusSchema = "scheduled_occurrence_status.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceRunStatusSchema enum.
+func (e OccurrenceRunStatusSchema) Valid() bool {
+	switch e {
+	case ScheduledOccurrenceStatusV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceTerminalSchema.
+const (
+	ScheduledOccurrenceTerminalV1 OccurrenceTerminalSchema = "scheduled_occurrence_terminal.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceTerminalSchema enum.
+func (e OccurrenceTerminalSchema) Valid() bool {
+	switch e {
+	case ScheduledOccurrenceTerminalV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OccurrenceTerminalRequestSchema.
+const (
+	ScheduledOccurrenceTerminalRequestV1 OccurrenceTerminalRequestSchema = "scheduled_occurrence_terminal_request.v1"
+)
+
+// Valid indicates whether the value is a known member of the OccurrenceTerminalRequestSchema enum.
+func (e OccurrenceTerminalRequestSchema) Valid() bool {
+	switch e {
+	case ScheduledOccurrenceTerminalRequestV1:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ResolveRequestPurpose.
 const (
 	ResolveRequestPurposeScheduleAssignment ResolveRequestPurpose = "schedule_assignment"
@@ -184,6 +310,107 @@ type DeliveryRoute struct {
 // Hex256 defines model for Hex256.
 type Hex256 = string
 
+// OccurrenceAcceptance defines model for OccurrenceAcceptance.
+type OccurrenceAcceptance struct {
+	AcceptedAt   time.Time                  `json:"accepted_at"`
+	Challenge    Hex256                     `json:"challenge"`
+	IntentSha256 Hex256                     `json:"intent_sha256"`
+	OccurrenceID openapi_types.UUID         `json:"occurrence_id"`
+	RequestID    openapi_types.UUID         `json:"request_id"`
+	RunID        openapi_types.UUID         `json:"run_id"`
+	Schema       OccurrenceAcceptanceSchema `json:"schema"`
+	SessionID    openapi_types.UUID         `json:"session_id"`
+}
+
+// OccurrenceAcceptanceSchema defines model for OccurrenceAcceptance.Schema.
+type OccurrenceAcceptanceSchema string
+
+// OccurrenceDispatch defines model for OccurrenceDispatch.
+type OccurrenceDispatch struct {
+	Challenge Hex256 `json:"challenge"`
+
+	// Intent Unpadded base64url of exact immutable intent JSON.
+	Intent          string `json:"intent"`
+	IntentSignature Hex256 `json:"intent_signature"`
+
+	// RequestBody Unpadded base64url of exact frozen Core payload.
+	RequestBody string                   `json:"request_body"`
+	RequestID   openapi_types.UUID       `json:"request_id"`
+	Schema      OccurrenceDispatchSchema `json:"schema"`
+}
+
+// OccurrenceDispatchSchema defines model for OccurrenceDispatch.Schema.
+type OccurrenceDispatchSchema string
+
+// OccurrenceReconcile defines model for OccurrenceReconcile.
+type OccurrenceReconcile struct {
+	Challenge Hex256 `json:"challenge"`
+
+	// Intent Unpadded base64url of exact immutable intent JSON.
+	Intent          string                    `json:"intent"`
+	IntentSignature Hex256                    `json:"intent_signature"`
+	RequestID       openapi_types.UUID        `json:"request_id"`
+	Schema          OccurrenceReconcileSchema `json:"schema"`
+}
+
+// OccurrenceReconcileSchema defines model for OccurrenceReconcile.Schema.
+type OccurrenceReconcileSchema string
+
+// OccurrenceRunStatus defines model for OccurrenceRunStatus.
+type OccurrenceRunStatus struct {
+	Challenge          Hex256                       `json:"challenge"`
+	ExecutionStartedAt *time.Time                   `json:"execution_started_at"`
+	FinishedAt         *time.Time                   `json:"finished_at"`
+	IntentSha256       Hex256                       `json:"intent_sha256"`
+	RequestID          openapi_types.UUID           `json:"request_id"`
+	RunID              openapi_types.UUID           `json:"run_id"`
+	RunStatus          OccurrenceRunStatusRunStatus `json:"run_status"`
+	Schema             OccurrenceRunStatusSchema    `json:"schema"`
+	SessionID          openapi_types.UUID           `json:"session_id"`
+}
+
+// OccurrenceRunStatusRunStatus defines model for OccurrenceRunStatus.RunStatus.
+type OccurrenceRunStatusRunStatus string
+
+// OccurrenceRunStatusSchema defines model for OccurrenceRunStatus.Schema.
+type OccurrenceRunStatusSchema string
+
+// OccurrenceTerminal defines model for OccurrenceTerminal.
+type OccurrenceTerminal struct {
+	Challenge          Hex256                   `json:"challenge"`
+	ExpiresAt          time.Time                `json:"expires_at"`
+	FinalMessageID     openapi_types.UUID       `json:"final_message_id"`
+	FinishedAt         time.Time                `json:"finished_at"`
+	IntentSha256       Hex256                   `json:"intent_sha256"`
+	ObservedAt         time.Time                `json:"observed_at"`
+	OccurrenceID       openapi_types.UUID       `json:"occurrence_id"`
+	RegistrationDigest Hex256                   `json:"registration_digest"`
+	RequestID          openapi_types.UUID       `json:"request_id"`
+	ResultSha256       Hex256                   `json:"result_sha256"`
+	RunID              openapi_types.UUID       `json:"run_id"`
+	Schema             OccurrenceTerminalSchema `json:"schema"`
+	SessionID          openapi_types.UUID       `json:"session_id"`
+	TargetDigest       Hex256                   `json:"target_digest"`
+}
+
+// OccurrenceTerminalSchema defines model for OccurrenceTerminal.Schema.
+type OccurrenceTerminalSchema string
+
+// OccurrenceTerminalRequest defines model for OccurrenceTerminalRequest.
+type OccurrenceTerminalRequest struct {
+	Challenge    Hex256                          `json:"challenge"`
+	IntentSha256 Hex256                          `json:"intent_sha256"`
+	OccurrenceID openapi_types.UUID              `json:"occurrence_id"`
+	RequestID    openapi_types.UUID              `json:"request_id"`
+	ResultSha256 Hex256                          `json:"result_sha256"`
+	RunID        openapi_types.UUID              `json:"run_id"`
+	Schema       OccurrenceTerminalRequestSchema `json:"schema"`
+	SessionID    openapi_types.UUID              `json:"session_id"`
+}
+
+// OccurrenceTerminalRequestSchema defines model for OccurrenceTerminalRequest.Schema.
+type OccurrenceTerminalRequestSchema string
+
 // OperatorBinding defines model for OperatorBinding.
 type OperatorBinding struct {
 	DeploymentID      openapi_types.UUID `json:"deployment_id"`
@@ -261,14 +488,47 @@ type Subject struct {
 	PrincipalID string  `json:"principal_id"`
 }
 
+// OccurrenceAccepted defines model for OccurrenceAccepted.
+type OccurrenceAccepted = OccurrenceAcceptance
+
 // ResolveRunAuthorityJSONRequestBody defines body for ResolveRunAuthority for application/json ContentType.
 type ResolveRunAuthorityJSONRequestBody = ResolveRequest
+
+// CancelScheduledOccurrenceJSONRequestBody defines body for CancelScheduledOccurrence for application/json ContentType.
+type CancelScheduledOccurrenceJSONRequestBody = OccurrenceReconcile
+
+// DispatchScheduledOccurrenceJSONRequestBody defines body for DispatchScheduledOccurrence for application/json ContentType.
+type DispatchScheduledOccurrenceJSONRequestBody = OccurrenceDispatch
+
+// ReconcileScheduledOccurrenceJSONRequestBody defines body for ReconcileScheduledOccurrence for application/json ContentType.
+type ReconcileScheduledOccurrenceJSONRequestBody = OccurrenceReconcile
+
+// GetScheduledOccurrenceStatusJSONRequestBody defines body for GetScheduledOccurrenceStatus for application/json ContentType.
+type GetScheduledOccurrenceStatusJSONRequestBody = OccurrenceReconcile
+
+// VerifyScheduledOccurrenceTerminalJSONRequestBody defines body for VerifyScheduledOccurrenceTerminal for application/json ContentType.
+type VerifyScheduledOccurrenceTerminalJSONRequestBody = OccurrenceTerminalRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(w http.ResponseWriter, r *http.Request)
+	// CancelScheduledOccurrence Request cancellation for one exact accepted Space occurrence
+	// (POST /internal/v1/schedule-occurrences/cancel)
+	CancelScheduledOccurrence(w http.ResponseWriter, r *http.Request)
+	// DispatchScheduledOccurrence Admit an exact signed Space occurrence
+	// (POST /internal/v1/schedule-occurrences/dispatch)
+	DispatchScheduledOccurrence(w http.ResponseWriter, r *http.Request)
+	// ReconcileScheduledOccurrence Read the committed acceptance of the same occurrence intent
+	// (POST /internal/v1/schedule-occurrences/reconcile)
+	ReconcileScheduledOccurrence(w http.ResponseWriter, r *http.Request)
+	// GetScheduledOccurrenceStatus Read the current run state of an exact accepted Space occurrence
+	// (POST /internal/v1/schedule-occurrences/status)
+	GetScheduledOccurrenceStatus(w http.ResponseWriter, r *http.Request)
+	// VerifyScheduledOccurrenceTerminal Confirm a completed occurrence and exact final text to Box
+	// (POST /internal/v1/schedule-occurrences/terminal)
+	VerifyScheduledOccurrenceTerminal(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -285,6 +545,76 @@ func (siw *ServerInterfaceWrapper) ResolveRunAuthority(w http.ResponseWriter, r 
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ResolveRunAuthority(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelScheduledOccurrence operation middleware
+func (siw *ServerInterfaceWrapper) CancelScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelScheduledOccurrence(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DispatchScheduledOccurrence operation middleware
+func (siw *ServerInterfaceWrapper) DispatchScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DispatchScheduledOccurrence(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReconcileScheduledOccurrence operation middleware
+func (siw *ServerInterfaceWrapper) ReconcileScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReconcileScheduledOccurrence(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetScheduledOccurrenceStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetScheduledOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetScheduledOccurrenceStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// VerifyScheduledOccurrenceTerminal operation middleware
+func (siw *ServerInterfaceWrapper) VerifyScheduledOccurrenceTerminal(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.VerifyScheduledOccurrenceTerminal(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -415,8 +745,22 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/run-authority/resolve", wrapper.ResolveRunAuthority)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/schedule-occurrences/dispatch", wrapper.DispatchScheduledOccurrence)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/schedule-occurrences/reconcile", wrapper.ReconcileScheduledOccurrence)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/schedule-occurrences/status", wrapper.GetScheduledOccurrenceStatus)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/schedule-occurrences/cancel", wrapper.CancelScheduledOccurrence)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/internal/v1/schedule-occurrences/terminal", wrapper.VerifyScheduledOccurrenceTerminal)
 
 	return m
+}
+
+type OccurrenceAcceptedResponseHeaders struct {
+	XOrpheusScheduledOccurrenceResponseMAC Hex256
+}
+type OccurrenceAcceptedJSONResponse struct {
+	Body OccurrenceAcceptance
+
+	Headers OccurrenceAcceptedResponseHeaders
 }
 
 type ResolveRunAuthorityRequestObject struct {
@@ -497,11 +841,418 @@ func (response ResolveRunAuthority503Response) VisitResolveRunAuthorityResponse(
 	return nil
 }
 
+type CancelScheduledOccurrenceRequestObject struct {
+	Body *CancelScheduledOccurrenceJSONRequestBody
+}
+
+type CancelScheduledOccurrenceResponseObject interface {
+	VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error
+}
+
+type CancelScheduledOccurrence200ResponseHeaders struct {
+	XOrpheusScheduledOccurrenceResponseMAC Hex256
+}
+
+type CancelScheduledOccurrence200JSONResponse struct {
+	Body    OccurrenceRunStatus
+	Headers CancelScheduledOccurrence200ResponseHeaders
+}
+
+func (response CancelScheduledOccurrence200JSONResponse) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Scheduled-Occurrence-Response-MAC", fmt.Sprint(response.Headers.XOrpheusScheduledOccurrenceResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelScheduledOccurrence400Response struct {
+}
+
+func (response CancelScheduledOccurrence400Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type CancelScheduledOccurrence401Response struct {
+}
+
+func (response CancelScheduledOccurrence401Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type CancelScheduledOccurrence403Response struct {
+}
+
+func (response CancelScheduledOccurrence403Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type CancelScheduledOccurrence404Response struct {
+}
+
+func (response CancelScheduledOccurrence404Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(404)
+	return nil
+}
+
+type CancelScheduledOccurrence409Response struct {
+}
+
+func (response CancelScheduledOccurrence409Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type CancelScheduledOccurrence415Response struct {
+}
+
+func (response CancelScheduledOccurrence415Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type CancelScheduledOccurrence503Response struct {
+}
+
+func (response CancelScheduledOccurrence503Response) VisitCancelScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
+}
+
+type DispatchScheduledOccurrenceRequestObject struct {
+	Body *DispatchScheduledOccurrenceJSONRequestBody
+}
+
+type DispatchScheduledOccurrenceResponseObject interface {
+	VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error
+}
+
+type DispatchScheduledOccurrence200JSONResponse struct{ OccurrenceAcceptedJSONResponse }
+
+func (response DispatchScheduledOccurrence200JSONResponse) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Scheduled-Occurrence-Response-MAC", fmt.Sprint(response.Headers.XOrpheusScheduledOccurrenceResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DispatchScheduledOccurrence400Response struct {
+}
+
+func (response DispatchScheduledOccurrence400Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type DispatchScheduledOccurrence401Response struct {
+}
+
+func (response DispatchScheduledOccurrence401Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type DispatchScheduledOccurrence403Response struct {
+}
+
+func (response DispatchScheduledOccurrence403Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type DispatchScheduledOccurrence409Response struct {
+}
+
+func (response DispatchScheduledOccurrence409Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type DispatchScheduledOccurrence415Response struct {
+}
+
+func (response DispatchScheduledOccurrence415Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type DispatchScheduledOccurrence503Response struct {
+}
+
+func (response DispatchScheduledOccurrence503Response) VisitDispatchScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
+}
+
+type ReconcileScheduledOccurrenceRequestObject struct {
+	Body *ReconcileScheduledOccurrenceJSONRequestBody
+}
+
+type ReconcileScheduledOccurrenceResponseObject interface {
+	VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error
+}
+
+type ReconcileScheduledOccurrence200JSONResponse struct{ OccurrenceAcceptedJSONResponse }
+
+func (response ReconcileScheduledOccurrence200JSONResponse) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Scheduled-Occurrence-Response-MAC", fmt.Sprint(response.Headers.XOrpheusScheduledOccurrenceResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReconcileScheduledOccurrence400Response struct {
+}
+
+func (response ReconcileScheduledOccurrence400Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type ReconcileScheduledOccurrence401Response struct {
+}
+
+func (response ReconcileScheduledOccurrence401Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type ReconcileScheduledOccurrence403Response struct {
+}
+
+func (response ReconcileScheduledOccurrence403Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type ReconcileScheduledOccurrence404Response struct {
+}
+
+func (response ReconcileScheduledOccurrence404Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(404)
+	return nil
+}
+
+type ReconcileScheduledOccurrence409Response struct {
+}
+
+func (response ReconcileScheduledOccurrence409Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type ReconcileScheduledOccurrence415Response struct {
+}
+
+func (response ReconcileScheduledOccurrence415Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type ReconcileScheduledOccurrence503Response struct {
+}
+
+func (response ReconcileScheduledOccurrence503Response) VisitReconcileScheduledOccurrenceResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
+}
+
+type GetScheduledOccurrenceStatusRequestObject struct {
+	Body *GetScheduledOccurrenceStatusJSONRequestBody
+}
+
+type GetScheduledOccurrenceStatusResponseObject interface {
+	VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error
+}
+
+type GetScheduledOccurrenceStatus200ResponseHeaders struct {
+	XOrpheusScheduledOccurrenceResponseMAC Hex256
+}
+
+type GetScheduledOccurrenceStatus200JSONResponse struct {
+	Body    OccurrenceRunStatus
+	Headers GetScheduledOccurrenceStatus200ResponseHeaders
+}
+
+func (response GetScheduledOccurrenceStatus200JSONResponse) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Scheduled-Occurrence-Response-MAC", fmt.Sprint(response.Headers.XOrpheusScheduledOccurrenceResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetScheduledOccurrenceStatus400Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus400Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus401Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus401Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus403Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus403Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus404Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus404Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(404)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus409Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus409Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(409)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus415Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus415Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type GetScheduledOccurrenceStatus503Response struct {
+}
+
+func (response GetScheduledOccurrenceStatus503Response) VisitGetScheduledOccurrenceStatusResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
+}
+
+type VerifyScheduledOccurrenceTerminalRequestObject struct {
+	Body *VerifyScheduledOccurrenceTerminalJSONRequestBody
+}
+
+type VerifyScheduledOccurrenceTerminalResponseObject interface {
+	VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error
+}
+
+type VerifyScheduledOccurrenceTerminal200ResponseHeaders struct {
+	XOrpheusOccurrenceTerminalResponseMAC Hex256
+}
+
+type VerifyScheduledOccurrenceTerminal200JSONResponse struct {
+	Body    OccurrenceTerminal
+	Headers VerifyScheduledOccurrenceTerminal200ResponseHeaders
+}
+
+func (response VerifyScheduledOccurrenceTerminal200JSONResponse) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Occurrence-Terminal-Response-MAC", fmt.Sprint(response.Headers.XOrpheusOccurrenceTerminalResponseMAC))
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type VerifyScheduledOccurrenceTerminal400Response struct {
+}
+
+func (response VerifyScheduledOccurrenceTerminal400Response) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(400)
+	return nil
+}
+
+type VerifyScheduledOccurrenceTerminal401Response struct {
+}
+
+func (response VerifyScheduledOccurrenceTerminal401Response) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(401)
+	return nil
+}
+
+type VerifyScheduledOccurrenceTerminal403Response struct {
+}
+
+func (response VerifyScheduledOccurrenceTerminal403Response) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(403)
+	return nil
+}
+
+type VerifyScheduledOccurrenceTerminal415Response struct {
+}
+
+func (response VerifyScheduledOccurrenceTerminal415Response) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(415)
+	return nil
+}
+
+type VerifyScheduledOccurrenceTerminal503Response struct {
+}
+
+func (response VerifyScheduledOccurrenceTerminal503Response) VisitVerifyScheduledOccurrenceTerminalResponse(w http.ResponseWriter) error {
+	w.WriteHeader(503)
+	return nil
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(ctx context.Context, request ResolveRunAuthorityRequestObject) (ResolveRunAuthorityResponseObject, error)
+	// CancelScheduledOccurrence Request cancellation for one exact accepted Space occurrence
+	// (POST /internal/v1/schedule-occurrences/cancel)
+	CancelScheduledOccurrence(ctx context.Context, request CancelScheduledOccurrenceRequestObject) (CancelScheduledOccurrenceResponseObject, error)
+	// DispatchScheduledOccurrence Admit an exact signed Space occurrence
+	// (POST /internal/v1/schedule-occurrences/dispatch)
+	DispatchScheduledOccurrence(ctx context.Context, request DispatchScheduledOccurrenceRequestObject) (DispatchScheduledOccurrenceResponseObject, error)
+	// ReconcileScheduledOccurrence Read the committed acceptance of the same occurrence intent
+	// (POST /internal/v1/schedule-occurrences/reconcile)
+	ReconcileScheduledOccurrence(ctx context.Context, request ReconcileScheduledOccurrenceRequestObject) (ReconcileScheduledOccurrenceResponseObject, error)
+	// GetScheduledOccurrenceStatus Read the current run state of an exact accepted Space occurrence
+	// (POST /internal/v1/schedule-occurrences/status)
+	GetScheduledOccurrenceStatus(ctx context.Context, request GetScheduledOccurrenceStatusRequestObject) (GetScheduledOccurrenceStatusResponseObject, error)
+	// VerifyScheduledOccurrenceTerminal Confirm a completed occurrence and exact final text to Box
+	// (POST /internal/v1/schedule-occurrences/terminal)
+	VerifyScheduledOccurrenceTerminal(ctx context.Context, request VerifyScheduledOccurrenceTerminalRequestObject) (VerifyScheduledOccurrenceTerminalResponseObject, error)
 }
 
 type StrictHandlerFunc func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error)
@@ -574,42 +1325,216 @@ func (sh *strictHandler) ResolveRunAuthority(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+// CancelScheduledOccurrence operation middleware
+func (sh *strictHandler) CancelScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+	var request CancelScheduledOccurrenceRequestObject
+
+	var body CancelScheduledOccurrenceJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CancelScheduledOccurrence(ctx, request.(CancelScheduledOccurrenceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelScheduledOccurrence")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelScheduledOccurrenceResponseObject); ok {
+		if err := validResponse.VisitCancelScheduledOccurrenceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DispatchScheduledOccurrence operation middleware
+func (sh *strictHandler) DispatchScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+	var request DispatchScheduledOccurrenceRequestObject
+
+	var body DispatchScheduledOccurrenceJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DispatchScheduledOccurrence(ctx, request.(DispatchScheduledOccurrenceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DispatchScheduledOccurrence")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DispatchScheduledOccurrenceResponseObject); ok {
+		if err := validResponse.VisitDispatchScheduledOccurrenceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReconcileScheduledOccurrence operation middleware
+func (sh *strictHandler) ReconcileScheduledOccurrence(w http.ResponseWriter, r *http.Request) {
+	var request ReconcileScheduledOccurrenceRequestObject
+
+	var body ReconcileScheduledOccurrenceJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ReconcileScheduledOccurrence(ctx, request.(ReconcileScheduledOccurrenceRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReconcileScheduledOccurrence")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReconcileScheduledOccurrenceResponseObject); ok {
+		if err := validResponse.VisitReconcileScheduledOccurrenceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetScheduledOccurrenceStatus operation middleware
+func (sh *strictHandler) GetScheduledOccurrenceStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetScheduledOccurrenceStatusRequestObject
+
+	var body GetScheduledOccurrenceStatusJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetScheduledOccurrenceStatus(ctx, request.(GetScheduledOccurrenceStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetScheduledOccurrenceStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetScheduledOccurrenceStatusResponseObject); ok {
+		if err := validResponse.VisitGetScheduledOccurrenceStatusResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// VerifyScheduledOccurrenceTerminal operation middleware
+func (sh *strictHandler) VerifyScheduledOccurrenceTerminal(w http.ResponseWriter, r *http.Request) {
+	var request VerifyScheduledOccurrenceTerminalRequestObject
+
+	var body VerifyScheduledOccurrenceTerminalJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.VerifyScheduledOccurrenceTerminal(ctx, request.(VerifyScheduledOccurrenceTerminalRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "VerifyScheduledOccurrenceTerminal")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(VerifyScheduledOccurrenceTerminalResponseObject); ok {
+		if err := validResponse.VisitVerifyScheduledOccurrenceTerminalResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,
