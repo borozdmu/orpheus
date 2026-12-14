@@ -278,6 +278,71 @@ func readSharedScheduleSettings(root, gid, tenant string) (*tenantScheduleSettin
 	return settings, err
 }
 
+// A worker authority file has no fields for API bearer, server/client TLS,
+// request/response MAC, issuer credentials or API listener configuration.
+type workerScheduleSettings struct {
+	TenantID   string                                            `json:"tenant_id"`
+	AnchorFile string                                            `json:"anchor_file"`
+	AnchorGID  string                                            `json:"anchor_gid"`
+	APIGroup   string                                            `json:"api_credential_gid"`
+	Keys       map[string]servicecredentials.ScheduleKeyLocation `json:"schedule_key_files"`
+	Profiles   map[string]string                                 `json:"agent_profiles"`
+}
+
+func parseWorkerScheduleSettings(raw []byte, tenant string, workerGID, primaryGID int, groups []int) (*tenantScheduleSettings, error) {
+	unavailable := errors.New("invalid protected worker schedule enrollment")
+	var cfg workerScheduleSettings
+	if jsonv2.Unmarshal(raw, &cfg, jsonv2.RejectUnknownMembers(true)) != nil || cfg.TenantID != tenant || cfg.AnchorFile == "" || len(cfg.Keys) == 0 || len(cfg.Profiles) == 0 {
+		return nil, unavailable
+	}
+	apiGID, err := operatorfile.Group(cfg.APIGroup)
+	if err != nil || apiGID == workerGID || apiGID == primaryGID || slices.Contains(groups, apiGID) {
+		return nil, unavailable
+	}
+	if cfg.AnchorGID == cfg.APIGroup {
+		return nil, unavailable
+	}
+	for _, key := range cfg.Keys {
+		if key.SignerGID == cfg.APIGroup {
+			return nil, unavailable
+		}
+	}
+	return &tenantScheduleSettings{TenantID: cfg.TenantID, AnchorFile: cfg.AnchorFile, AnchorGID: cfg.AnchorGID, Secrets: cfg.Keys, Profiles: cfg.Profiles}, nil
+}
+
+func readWorkerScheduleSettings(path, gid, tenant string) (*tenantScheduleSettings, error) {
+	group, err := operatorfile.Group(gid)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := operatorfile.Read(path, group, 1, 65536)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := os.Getgroups()
+	if err != nil {
+		return nil, err
+	}
+	return parseWorkerScheduleSettings(raw, tenant, group, os.Getegid(), groups)
+}
+
+// A worker can independently recheck its one enrolled tenant. It does not
+// open the Provider authority listener or load any of that client's TLS keys.
+func configureWorkerSchedule(s *store.Store) {
+	path, gid := os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_FILE"), os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_GID")
+	if path == "" && gid == "" {
+		return
+	}
+	tenant := os.Getenv("ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT")
+	settings, err := readWorkerScheduleSettings(path, gid, tenant)
+	if err != nil {
+		slog.Warn("Worker schedule verification unavailable: invalid protected enrollment")
+		return
+	}
+	tenants := map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}
+	configureSchedule(s, tenant, settings, inspectTenantSchedules(tenants, gid)[tenant])
+}
+
 // Workers do not call this function. Only config metadata (never a key value)
 // may come from the process environment.
 func configureSingleTenantSchedule(s *store.Store) *privateServer {

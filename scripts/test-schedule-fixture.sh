@@ -174,10 +174,60 @@ sed 's/"tenant_id":"a"/"tenant_id":"symlink"/' "$dir/a/schedule.json" | put syml
 sudo ln -s "$dir/symlink-source.json" "$dir/symlink/schedule.json"
 sudo ln -s "$dir/ordinary.key" "$dir/key-link"
 sudo install -m 0644 "$dir/ordinary.key" "$dir/key-public"
+stage=write-generic-retained-fixture
+unicode_gid=58619
+printf '%040d' 0 | tr 0 g | put unicode.key "$unicode_gid"
+python3 - "$dir" <<'PYFIX' | put mixed-agent-anchor.json
+import json, sys
+with open(sys.argv[1] + '/anchor.json', encoding='utf-8') as f:
+    original = json.load(f)
+binding = dict(original['bindings'][1])
+binding.update(agent='Проект α', policy_agent='Проект α', schedule_key_id='schedule-test-unicode', policy_instance='α' * 128,
+               workspace_id='12121212-1212-4121-8121-121212121212', instance_id='13131313-1313-4131-8131-131313131313',
+               generation_id='14141414-1414-4141-8141-141414141414', operator_binding_id='15151515-1515-4151-8151-151515151515')
+original['bindings'].append(binding)
+print(json.dumps(original, ensure_ascii=False))
+PYFIX
+stage=check-worker-api-key-isolation
+worker_gid=58621
+api_credential_gid=58622
+printf '%s' '{"fixture":"worker verification only"}' | put worker-verification.json "$worker_gid"
+printf '%040d' 0 | tr 0 y | put api-private-hmac.key "$api_credential_gid"
+printf '%040d' 0 | tr 0 z | put api-private-tls.key "$api_credential_gid"
+check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-hmac.key"
+check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-tls.key"
+check_connector 58624 "$api_credential_gid" "$dir/api-private-hmac.key" "$dir/worker-verification.json"
+stage=check-actual-api-key-bootstrap
+preflight="$dir/check-worker-api-keys.py"
+sudo install -o root -g root -m 0555 -- scripts/check-schedule-worker-key-isolation.py "$preflight"
+sudo chmod 0440 "$dir/api-private-tls.key"
+printf '{"run_authority":{"request_key_hex":"%064x","response_key_hex":"%064x","tls":{"key_path":"%s/api-private-tls.key"}}}' 1 2 "$dir" | put actual-api.json "$api_credential_gid"
+printf '{"api_credential_gid":"%s"}' "$api_credential_gid" | put actual-worker.json "$worker_gid"
+sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" -
+# A worker manifest cannot make an invented API GID authoritative.
+printf '{"api_credential_gid":"58626"}' | put wrong-worker-group.json "$worker_gid"
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/wrong-worker-group.json" 58623 "$worker_gid" -; then
+  echo 'wrong worker-declared credential group accepted' >&2; exit 1
+fi
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" "$api_credential_gid"; then
+  echo 'actual worker API-group membership accepted' >&2; exit 1
+fi
+# Extended ACL giving the worker read access without changing the POSIX mode.
+sudo python3 -I - "$dir/api-private-tls.key" <<'PYACL'
+import os, struct, sys
+entries = [(1, 4, 0xFFFFFFFF), (2, 4, 58623), (4, 4, 0xFFFFFFFF), (16, 4, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF)]
+os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *e) for e in entries))
+PYACL
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" -; then
+  echo 'extended API TLS key ACL accepted' >&2; exit 1
+fi
 stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE=%s/anchor.json\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE=%s/mixed-agent-anchor.json\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE=%s/unicode.key\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID=%s\n' "$unicode_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_GID=%s\n' "$group"
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_FILE=%s/ordinary.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_FILE=%s/private.key\n' "$dir"
@@ -187,5 +237,5 @@ stage=publish-fixture-environment
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_GID=%s\n' "$ordinary_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID=%s\n' "$private_gid"
   printf 'ORPHEUS_SCHEDULE_PRIVATE_GIDS=["58616"]\n'
-  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$b_anchor_gid,$c_gid,$d_gid,$e_gid"
+  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$b_anchor_gid,$c_gid,$d_gid,$e_gid,$unicode_gid"
 } >> "$env_output"

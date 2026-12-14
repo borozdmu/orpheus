@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
@@ -25,7 +26,6 @@ const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 var errInvalid = errors.New("invalid schedule snapshot")
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var agentPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 type Subject struct {
 	Namespace   string  `json:"namespace"`
@@ -106,8 +106,14 @@ func validUUID(s string) bool {
 	u, e := uuid.Parse(s)
 	return e == nil && u != uuid.Nil && u.String() == s
 }
-func text(s string) bool {
-	if s == "" || len(s) > 128 || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
+func text(s string) bool { return boundedText(s, 128) }
+
+func nativeAudienceSelector(s string) bool {
+	return boundedText(s, 256) && utf8.RuneCountInString(s) <= 128
+}
+
+func boundedText(s string, maxBytes int) bool {
+	if s == "" || len(s) > maxBytes || strings.TrimSpace(s) != s || !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
@@ -125,7 +131,7 @@ func (s Subject) valid(actor bool) bool {
 	return text(s.Namespace) && text(s.ID) && principal(s.PrincipalID) && (s.BotID == nil || (!actor && principal(*s.BotID)))
 }
 func (a Audience) valid() bool {
-	if !a.Complete || !text(a.Instance) || !text(a.ChannelID) || len(a.Groups) > 1000 || a.Groups == nil {
+	if !a.Complete || !nativeAudienceSelector(a.Instance) || !nativeAudienceSelector(a.ChannelID) || len(a.Groups) > 1000 || a.Groups == nil {
 		return false
 	}
 	switch a.Kind {
@@ -181,7 +187,7 @@ func parseTime(s string) (time.Time, error) {
 	return t, nil
 }
 func (s Snapshot) valid() bool {
-	if s.Schema != "schedule_assignment.v1" || s.Purpose != "schedule_assignment" || !validUUID(s.RequestID) || !validUUID(s.InvocationID) || !validUUID(s.CredentialID) || !digestPattern.MatchString(s.Challenge) || s.Challenge == strings.Repeat("0", 64) || !digestPattern.MatchString(s.AssignmentDigest) || !agentPattern.MatchString(s.Agent) || !text(s.SessionProfile) || !contains([]string{"ordinary", "private_group"}, s.Kind) || !s.Delivery.valid() || !s.Policy.valid() {
+	if s.Schema != "schedule_assignment.v1" || s.Purpose != "schedule_assignment" || !validUUID(s.RequestID) || !validUUID(s.InvocationID) || !validUUID(s.CredentialID) || !digestPattern.MatchString(s.Challenge) || s.Challenge == strings.Repeat("0", 64) || !digestPattern.MatchString(s.AssignmentDigest) || !agentcontract.ValidPolicyAgent(s.Agent) || !boundedText(s.SessionProfile, 256) || !contains([]string{"ordinary", "private_group"}, s.Kind) || !s.Delivery.valid() || !s.Policy.valid() {
 		return false
 	}
 	start, e1 := parseTime(s.ObservedAt)

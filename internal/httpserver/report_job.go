@@ -43,7 +43,7 @@ func (s *Server) scheduleAdmissionProof(ctx context.Context, access *session.Acc
 		return nil, denied
 	}
 	b, ok := servicecredentials.ParseScheduleBinding(raw)
-	a, err := agentcontract.Decode(*access.Assignment)
+	a, err := agentcontract.DecodeScheduleAssignment(*access.Assignment)
 	digest, haveDigest := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
 	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
 	if !ok || err != nil || !haveDigest || cfg == nil || access.Subject.Namespace != a.Author.Namespace || access.Subject.ID != a.Author.ID ||
@@ -76,7 +76,7 @@ func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.Acces
 	return nil
 }
 
-func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string, signature *string) (bool, error) {
+func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string, signature *string, proof *servicecredentials.ScheduleAdmissionProof) (bool, error) {
 	if signature == nil {
 		return false, nil
 	}
@@ -87,7 +87,7 @@ func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.A
 	a, err := agentcontract.Decode(*access.Assignment)
 	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
 	digest, ok := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
-	if err != nil || !ok || cfg == nil || !a.RetainsPermissions() ||
+	if err != nil || !ok || cfg == nil || (!a.RetainsPermissions() && !proof.AllowsGenericRetention(*cfg, a)) ||
 		!s.Store.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, path, key, digest, *signature) {
 		return false, denied
 	}

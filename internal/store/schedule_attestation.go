@@ -107,35 +107,170 @@ func scheduleSessionStale() error {
 	return session.Problem(409, "schedule_session_stale", "Start a new signed session with the current assignment to use schedules. The existing session remains available without schedule authority.")
 }
 
-// A continuation may only inherit the original signed CreateSession
-// configuration. The first run's expired/revoked grant is not authority for
-// the new run; only its independently verified, encrypted config receipt is.
-func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, proof *servicecredentials.ScheduleAdmissionProof) error {
-	if proof.Path == "/api/v1/sessions" {
-		return nil
-	}
-	if proof.Path != "/api/v1/sessions/"+record.ID.String()+"/runs" {
-		return scheduleAdmissionDenied()
-	}
+func scheduleActorChanged() error {
+	return session.Problem(409, "schedule_actor_changed", "Start a fresh signed session for this actor. Do not copy the existing sandbox or its history.")
+}
+
+// A plain session stays on the legacy route. A protected first admission cannot
+// be adopted or appended to through an unsigned route, even with equal scope.
+func (s *Store) checkScheduleSessionAdmission(ctx context.Context, q db.DBTX, record SessionRecord, a Admission) error {
 	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) && a.ScheduleProof != nil {
 		return scheduleSessionStale()
 	}
 	if err != nil {
 		return err
+	}
+	original, err := s.credentials(ctx, q, record.ID, first.ID)
+	if err != nil {
+		return err
+	}
+	if original.ScheduleProof == nil {
+		if a.ScheduleProof != nil {
+			return scheduleSessionStale()
+		}
+		return nil
+	}
+	if a.ScheduleProof == nil || a.RunID != uuid.Nil || a.AccessContext == nil {
+		return scheduleAdmissionDenied()
+	}
+	return s.compareScheduleOwner(original, first.ID, record, *a.AccessContext, a.RetainAssignment, a.ScheduleProof)
+}
+
+func sameScheduleRoster[T comparable](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[T]bool, len(a))
+	for _, v := range a {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	for _, v := range b {
+		if !seen[v] {
+			return false
+		}
+		delete(seen, v)
+	}
+	return len(seen) == 0
+}
+
+func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid.UUID, record SessionRecord, access session.AccessContext, retained bool, proof *servicecredentials.ScheduleAdmissionProof) error {
+	p := origin.ScheduleProof
+	if p == nil || p.Path != "/api/v1/sessions" || proof.Path != "/api/v1/sessions/"+record.ID.String()+"/runs" || !s.validScheduleProof(origin, record, record.ID, first) ||
+		p.Connector != proof.Connector || p.Source != proof.Source || p.Agent != proof.Agent || p.Binding.KeyID != proof.Binding.KeyID ||
+		p.Binding.WorkspaceID != proof.Binding.WorkspaceID || p.Binding.InstanceID != proof.Binding.InstanceID || p.Binding.GenerationID != proof.Binding.GenerationID ||
+		p.Binding.PolicyAgent != proof.Binding.PolicyAgent || p.Binding.DeploymentID != proof.Binding.DeploymentID || p.Binding.OperatorBindingID != proof.Binding.OperatorBindingID ||
+		origin.RetainedAssignment != retained || access.Assignment == nil {
+		return scheduleSessionStale()
+	}
+	original, err := agentcontract.Decode(*origin.Context.Assignment)
+	current, currentErr := agentcontract.DecodeScheduleAssignment(*access.Assignment)
+	if err != nil || currentErr != nil || current.InvocationID != access.InvocationID || current.Author.Namespace != access.Subject.Namespace || current.Author.ID != access.Subject.ID || current.Confirmation.Digest != proof.Binding.AssignmentDigest {
+		return scheduleAdmissionDenied()
+	}
+	// Verify the actual new receipt again before an actor-change response,
+	// including independent provider configuration and exact final-body MAC.
+	cfg := s.Profiles.Services["kord"].ProviderFor(&access)
+	raw, hexErr := hex.DecodeString(proof.RequestSHA256)
+	if cfg == nil || hexErr != nil || len(raw) != sha256.Size {
+		return scheduleAdmissionDenied()
+	}
+	var digest [sha256.Size]byte
+	copy(digest[:], raw)
+	configHash, configErr := servicecredentials.ScheduleConfigDigest(*cfg)
+	if configErr != nil || configHash != proof.ConfigSHA256 || s.CredentialClient.VerifyAssignment(*cfg, current) != nil || !s.VerifyScheduleEnvelope(*cfg, current, proof.Binding, proof.Path, proof.Key, digest, proof.Signature) {
+		return scheduleAdmissionDenied()
+	}
+	sameAudience := func(a, b agentcontract.Audience) bool {
+		return a.Kind == b.Kind && a.Instance == b.Instance && a.ChannelID == b.ChannelID && a.ChannelType == b.ChannelType && a.Complete == b.Complete && sameScheduleRoster(a.Groups, b.Groups)
+	}
+	if original.Delivery.Connector != current.Delivery.Connector || original.Delivery.Source != current.Delivery.Source ||
+		!sameAudience(servicecredentials.SchedulePolicyAudience(original), servicecredentials.SchedulePolicyAudience(current)) ||
+		(original.PrivateGroup == nil) != (current.PrivateGroup == nil) {
+		return scheduleSessionStale()
+	}
+	actorChanged := original.Author != current.Author || (original.PrivateGroup != nil && original.PrivateGroup.Author != current.PrivateGroup.Author)
+	if original.PrivateGroup != nil && actorChanged {
+		// Both assignments were independently verified above. Their structural
+		// private-group rule binds DM chat to the respective authenticated
+		// human, and binds both to the same enrolled group. An authentic new
+		// human necessarily has a different delivery chat/thread.
+		return scheduleActorChanged()
+	}
+	if original.Delivery.Chat != current.Delivery.Chat || original.Delivery.Thread != current.Delivery.Thread || !sameAudience(original.Audience, current.Audience) {
+		return scheduleSessionStale()
+	}
+	if actorChanged {
+		return scheduleActorChanged()
+	}
+	// Grant scope equality cannot authorize exposure of a reused sandbox or
+	// its history to a different human or bot audience. Ignore ordering only.
+	if !sameScheduleRoster(original.Readers, current.Readers) || (original.PrivateGroup != nil && !sameScheduleRoster(original.PrivateGroup.Readers, current.PrivateGroup.Readers)) {
+		return scheduleSessionStale()
+	}
+	return nil
+}
+
+// The first immutable receipt binds all subsequent protected runs in the
+// sandbox. Saved credential refresh may change the lease, not the owner.
+func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, state servicecredentials.State) error {
+	p := state.ScheduleProof
+	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
+	if errors.Is(err, pgx.ErrNoRows) || p == nil {
+		return scheduleSessionStale()
+	}
+	if err != nil {
+		return err
+	}
+	if p.Path == "/api/v1/sessions" {
+		if first.ID != p.RunID {
+			return scheduleSessionStale()
+		}
+		return nil
 	}
 	origin, err := s.credentials(ctx, q, record.ID, first.ID)
 	if err != nil {
 		return err
 	}
-	p := origin.ScheduleProof
-	if p == nil || p.Path != "/api/v1/sessions" || !s.validScheduleProof(origin, record, record.ID, first.ID) ||
-		p.Connector != proof.Connector || p.Source != proof.Source || p.Agent != proof.Agent || p.Binding.KeyID != proof.Binding.KeyID ||
-		p.Binding.WorkspaceID != proof.Binding.WorkspaceID || p.Binding.InstanceID != proof.Binding.InstanceID || p.Binding.GenerationID != proof.Binding.GenerationID ||
-		p.Binding.PolicyAgent != proof.Binding.PolicyAgent || p.Binding.DeploymentID != proof.Binding.DeploymentID || p.Binding.OperatorBindingID != proof.Binding.OperatorBindingID {
-		return scheduleSessionStale()
+	return s.compareScheduleOwner(origin, first.ID, record, state.Context, state.RetainedAssignment, p)
+}
+
+// VerifyWorkerRetainedSchedule checks the active stored grant and current
+// protected Core enrollment before an opted-in retained lease is confirmed or
+// renewed. Only local files and durable state are read in this transaction;
+// the caller performs any issuer call after it returns.
+func (s *Store) VerifyWorkerRetainedSchedule(ctx context.Context, sid, rid uuid.UUID, expected servicecredentials.State) error {
+	if !expected.GenericScheduleRetention() {
+		return nil
 	}
-	return nil
+	denied := scheduleAdmissionDenied()
+	return s.Snapshot(ctx, func(tx pgx.Tx) error {
+		row, err := db.New(tx).InvocationRun(ctx, expected.Context.InvocationID)
+		if err != nil || row.ID != rid || row.SessionID != sid || row.CancelRequestedAt != nil || row.Status.Terminal() {
+			return denied
+		}
+		current, err := s.credentials(ctx, tx, sid, rid)
+		if err != nil || !current.RetainedAssignment || current.ScheduleProof == nil || *current.ScheduleProof != *expected.ScheduleProof || current.Expired(time.Now()) {
+			return denied
+		}
+		before, ok := expected.Entries["kord"]
+		after, found := current.Entries["kord"]
+		if !ok || !found || before.Grant.CredentialID != after.Grant.CredentialID || subtle.ConstantTimeCompare([]byte(before.Grant.AccessToken), []byte(after.Grant.AccessToken)) != 1 {
+			return denied
+		}
+		record, err := GetSession(ctx, tx, sid, false)
+		if err != nil || !s.validScheduleProof(current, record, sid, rid) || s.checkScheduleSessionOrigin(ctx, tx, record, current) != nil {
+			return denied
+		}
+		model, err := scheduleRunModelDigest(ctx, tx, rid)
+		if err != nil || model != current.ScheduleProof.RunModelSHA256 {
+			return denied
+		}
+		return nil
+	})
 }
 
 // These guards reduce accidental disclosure, not deliberate access. Only the
@@ -218,7 +353,6 @@ type LocalScheduleAssignmentSnapshot struct {
 }
 
 var scheduleDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
 // Caller authentication and challenge correlation are the transport’s duty.
@@ -276,7 +410,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		if err != nil || modelHash != state.ScheduleProof.RunModelSHA256 {
 			return denied
 		}
-		if err := s.checkScheduleSessionOrigin(ctx, tx, *record, state.ScheduleProof); err != nil {
+		if err := s.checkScheduleSessionOrigin(ctx, tx, *record, state); err != nil {
 			return denied
 		}
 		entry, ok := state.Entries["kord"]
@@ -288,7 +422,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		a, err := agentcontract.Decode(*state.Context.Assignment)
-		if err != nil || a.InvocationID != req.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.ReportJob != nil || (state.RetainedAssignment && !a.RetainsPermissions()) || (a.PrivateGroup != nil && !state.RetainedAssignment) {
+		if err != nil || a.InvocationID != req.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.ReportJob != nil || (state.RetainedAssignment && !a.RetainsPermissions() && !state.ScheduleProof.AllowsGenericRetention(entry.Config, a)) || (a.PrivateGroup != nil && !state.RetainedAssignment) {
 			return denied
 		}
 		if _, parent := a.ProviderContext["mcp_parent"]; parent {
@@ -298,7 +432,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		profile := record.Configuration.Public.Agent.Profile
-		if !scheduleAgent.MatchString(a.Agent) || !scheduleString(profile, 128) || s.Schedule.Profile(a.Agent) != profile {
+		if !agentcontract.ValidPolicyAgent(a.Agent) || !scheduleString(profile, 256) || s.Schedule.Profile(a.Agent) != profile {
 			return denied
 		}
 		delivery, ok := scheduleProjection(a.Author, a.Readers, a.Audience)

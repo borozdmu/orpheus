@@ -50,6 +50,92 @@ handle this recovery explicitly before enabling it for existing conversations.
 Never import history into the new session without an independent authorization
 for the same audience.
 
+### Protected session ownership
+
+The first accepted signed request fixes the session's immutable human owner.
+Later `CreateRun` must supply a new current signed assignment and purpose proof
+for the same outer human identity, group policy identity when present, connector,
+source, signed conversation and audience coordinates, retention class, operator
+placement and trusted session configuration. Current reader membership is checked
+fresh; it is not the owner. The signed human and bot sets must match the initial
+audience to reuse its history, regardless of order or same effective grant scope.
+Same-owner, same-audience continuations may resume that sandbox. Unsigned
+continuations and steering of an enrolled session are rejected; an ordinary,
+never-enrolled session keeps its existing behavior. Native Telegram corporate
+clients already queue follow-ups into new runs. Do not opt another client into
+this feature if it relies on in-flight `SendMessage`: an authenticated same-actor
+steer protocol is not implemented here.
+
+A fully verified different actor on the same protected route returns
+`409 schedule_actor_changed` before grant issuance, masking, replay, or session
+changes. Create a fresh signed session for that actor; never copy mutable HOME or
+prior history. Unknown or losing responses are not proof that admission failed.
+Stop and drain older API writers before enabling protected enrollment: this
+policy lives in Core admission, not a database role fence. An old binary does not
+know to enforce it.
+
+### Enrolled native policy agents
+
+Native assignment `agent` and `operator_binding.policy_agent` are exact values,
+not display names, slugs or opaque Work ACL keys. Schedule authority accepts the
+Core and Provider intersection: nonempty valid UTF-8, up to 128 Unicode scalars
+and 256 bytes, no C0 controls or leading/trailing whitespace. Names are never
+case-folded, normalized or truncated. The selected tenant, immutable operator
+tuple and exact profile enrollment still govern both ordinary and retained runs.
+An exact session profile can use up to 256 UTF-8 bytes. The top-level native
+audience instance and channel ID can each use up to 128 Unicode scalars and
+256 UTF-8 bytes. Actor namespaces and group fields keep their own bounds.
+
+For an already supported legacy request, retained behavior is unchanged.
+Other eligible Telegram agents require both the owning connector's existing
+`X-Orpheus-Assignment-Request` and the separate configured
+`X-Orpheus-Schedule-Request`, covering the same finalized body and key. Without
+the authenticated exact enrollment, a normal assignment gains no retained
+schedule authority. A private-group assignment keeps its managed policy side
+separate from its personal delivery side. This does not infer a Telegram topic.
+
+When issuing a newly enrolled, non-legacy retained grant, Core attaches a
+server-generated `schedule_retention` object to the existing authenticated
+Kord issue request. The exact `schedule-retention.v1` object binds the operator
+tuple, invocation, assignment digest, connector/source and the server-pinned
+session profile. Client JSON cannot set it. Provider must independently enroll
+the exact issuer/placement and enforce the stored grant, current policy and live
+connector witness. Unsupported issuance cannot fall back to ordinary/legacy
+retention. Deploy compatible Core API and workers plus Provider before enabling
+these enrollments; unsigned historical sessions do not acquire a receipt.
+For a generic retained ordinary assignment, other independently scoped services
+keep their existing live audience admission and renewal. They do not receive the
+Kord-specific assertion. The preexisting single-run, Kord-only private-group
+constraint remains: even the same human starts a new signed one-shot session
+for another private-group task; don't expose the policy group to another issuer.
+
+Generic retained workers must independently verify current enrollment before
+confirm and renew. Provision only the matching worker's protected schedule
+configuration with `ORPHEUS_WORKER_SCHEDULE_CONFIG_FILE`,
+`ORPHEUS_WORKER_SCHEDULE_CONFIG_GID`, and the protected file's exact tenant ID
+via `ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT` (empty for single). The worker file
+uses only `tenant_id`, `anchor_file`, `anchor_gid`, `api_credential_gid`,
+`schedule_key_files` (path/GID pairs), and `agent_profiles`; it is not the API's
+`schedule.json` and rejects `run_authority` or raw secrets. Put API HMAC and TLS
+credentials in their dedicated group, named by `api_credential_gid`, and the
+worker file in a different group. Ensure the worker's primary and supplementary
+GIDs do not include any API credential group. Reuse the protected purpose-key
+and anchor rules; never mount those files into AgentBox or export their bytes.
+Workers do not open the Provider-facing Unix listener or load its TLS keys. If
+an enrollment is missing or changes, an opted-in lease fails closed.
+
+Before dropping worker privileges, run
+[`check-schedule-worker-key-isolation.py`](../scripts/check-schedule-worker-key-isolation.py)
+in the same Linux mount view as the worker. Use the actual API `schedule.json`,
+the actual verification-only worker file, the worker UID, its primary GID, and
+its supplementary GIDs (comma-separated, or `-` for none). The root supervisor
+must repeat this check after changes to mounts, groups or key provisioning. It
+checks the actual root-owned API JSON and its configured TLS private key, refuses
+ACLs and false group declarations, then checks kernel open denial as the exact
+worker identity without reading secret contents in the probe. Do not mount the
+API files into the worker: use this preflight in the trusted launch view and
+start the worker with permissions no broader than those tested.
+
 ### Operator provisioning
 
 `serve-shared` selects a tenant by its authenticated API bearer. Optional

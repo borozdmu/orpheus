@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,8 +62,63 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	mux := http.NewServeMux()
 	witness := func(context.Context, agentcontract.Assignment) error { return nil }
 	mux.Handle("/owner", agentcontract.ConnectorHandler(func() string { return secret }, witness, nil, witness))
-	mux.HandleFunc("/issue", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "55555555-5555-4555-8555-555555555555", AccessToken: "synthetic-token", ScopeKey: "fixed", ExpiresAt: time.Now().Add(280 * time.Second), RunExpiresAt: time.Now().Add(1000 * time.Second)})
+	const genericAgent = "Проект α"
+	genericProfile := strings.Repeat("α", 65)
+	genericAudienceInstance := strings.Repeat("α", 128)
+	const genericToken = "independently-issued-generic-fixture-token"
+	const genericCredentialID = "abababab-abab-4aba-8aba-abababababab"
+	issuedGeneric := make(chan map[string]any, 1)
+	var issueCalls atomic.Int32
+	mux.HandleFunc("/issue", func(w http.ResponseWriter, r *http.Request) {
+		var issue map[string]any
+		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("i", 40) || json.NewDecoder(r.Body).Decode(&issue) != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if issue["operation"] == "revoke" {
+			_ = json.NewEncoder(w).Encode(map[string]bool{"revoked": true})
+			return
+		}
+		issueCalls.Add(1)
+		credential, token := "55555555-5555-4555-8555-555555555555", "synthetic-token"
+		if _, present := issue["schedule_retention"]; present {
+			credential, token = genericCredentialID, genericToken
+			select {
+			case issuedGeneric <- issue:
+			default:
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: credential, AccessToken: token, ScopeKey: "fixed", ExpiresAt: time.Now().Add(280 * time.Second), RunExpiresAt: time.Now().Add(1000 * time.Second)})
+	})
+	t.Setenv("SCHEDULE_TEST_GOOGLE_ISSUER", strings.Repeat("q", 40))
+	var independentIssues, independentRevokes atomic.Int32
+	mux.HandleFunc("/google", func(w http.ResponseWriter, r *http.Request) {
+		var issue map[string]any
+		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("q", 40) || json.NewDecoder(r.Body).Decode(&issue) != nil || issue["service"] != "google" {
+			w.WriteHeader(403)
+			return
+		}
+		if issue["operation"] == "revoke" {
+			independentRevokes.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]bool{"revoked": true})
+			return
+		}
+		if issue["operation"] != "issue_assignment" {
+			w.WriteHeader(403)
+			return
+		}
+		if _, present := issue["retain_assignment"]; present {
+			w.WriteHeader(403)
+			return
+		}
+		if _, present := issue["schedule_retention"]; present {
+			w.WriteHeader(403)
+			return
+		}
+		independentIssues.Add(1)
+		_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: uuid.NewString(), AccessToken: "independent-ordinary-provider-token", ScopeKey: "independent scope", ExpiresAt: time.Now().Add(4 * time.Minute), RunExpiresAt: time.Now().Add(15 * time.Minute)})
 	})
 	issuer := httptest.NewTLSServer(mux)
 	defer issuer.Close()
@@ -73,6 +129,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	modelOnly.Model = new("alternate-model")
 	s.Profiles.Profiles["default--alternate"] = modelOnly
 	s.Profiles.Profiles["foreign-runtime"] = modelOnly
+	s.Profiles.Profiles[genericProfile] = s.Profiles.Profiles["default"]
 	anchorPath, gid := os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_GID")
 	ordinaryGID, privateGID := os.Getenv("ORPHEUS_TEST_SCHEDULE_KEY_GID"), os.Getenv("ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID")
 	verifier := func(path, ordinary string) *servicecredentials.ScheduleVerifier {
@@ -86,9 +143,19 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := servicecredentials.NewScheduleVerifier(anchor, files, map[string]string{"mark": "default"}, map[string][32]byte{
-			ordinary: servicecredentials.ScheduleSecretFingerprint(key), privateFile: servicecredentials.ScheduleSecretFingerprint(privateSecret),
-		})
+		profiles := map[string]string{"mark": "default"}
+		approved := map[string][32]byte{ordinary: servicecredentials.ScheduleSecretFingerprint(key), privateFile: servicecredentials.ScheduleSecretFingerprint(privateSecret)}
+		if path == os.Getenv("ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE") {
+			file, group := os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID")
+			value, ok := servicecredentials.ReadScheduleKeyFile(file, group)
+			if !ok || value != strings.Repeat("g", 40) {
+				t.Fatal("generic protected key unavailable")
+			}
+			profiles[genericAgent] = genericProfile
+			files["schedule-test-unicode"] = servicecredentials.ScheduleKeyLocation{Path: file, SignerGID: group}
+			approved[file] = servicecredentials.ScheduleSecretFingerprint(value)
+		}
+		v, err := servicecredentials.NewScheduleVerifier(anchor, files, profiles, approved)
 		if err != nil || !v.Ready() {
 			t.Fatalf("protected anchor not ready: %v", err)
 		}
@@ -579,6 +646,342 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, privateGrant.Grant.AccessToken)
+
+	// Same Core/issuer, independently enrolled workspace and exact Unicode
+	// agent. Ordinary legacy paths cannot elect generic retention themselves.
+	mixed := os.Getenv("ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE")
+	if mixed == "" {
+		t.Fatal("missing mixed-agent fixture")
+	}
+	s.Schedule = verifier(mixed, purposeFile)
+	a.Agent, a.InvocationID, a.Delivery.Thread = genericAgent, uuid.New(), uuid.NewString()
+	a.Audience.Instance, a.PrivateGroup.Audience.Instance = genericAudienceInstance, genericAudienceInstance
+	body["configuration"].(map[string]any)["agent"].(map[string]string)["profile"] = genericProfile
+	if err := a.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	genericRaw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.KeyID, b.PolicyAgent = "schedule-test-unicode", genericAgent
+	b.WorkspaceID, b.InstanceID, b.GenerationID, b.OperatorBindingID = "12121212-1212-4121-8121-121212121212", "13131313-1313-4131-8131-131313131313", "14141414-1414-4141-8141-141414141414", "15151515-1515-4151-8151-151515151515"
+	b.InvocationID, b.AssignmentDigest = a.InvocationID.String(), a.Confirmation.Digest
+	body["access_context"] = session.AccessContext{Assignment: new(json.RawMessage(genericRaw)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: actor.Namespace, ID: actor.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
+	body["external_key"] = a.Delivery.Thread
+	delete(body, "schedule_agent_binding")
+	without, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyGeneric := mk(without, uuid.NewString())
+	if err := agentcontract.SignAssignmentRequest(legacyGeneric, secret); err != nil {
+		t.Fatal(err)
+	}
+	send(legacyGeneric, 403)
+	body["schedule_agent_binding"] = b
+	with, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	purposeOnly := mk(with, uuid.NewString())
+	if err := agentcontract.SignScheduleRequest(purposeOnly, strings.Repeat("g", 40)); err != nil {
+		t.Fatal(err)
+	}
+	send(purposeOnly, 403)
+	signed := mk(with, uuid.NewString())
+	if err := agentcontract.SignScheduleRequest(signed, strings.Repeat("g", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcontract.SignAssignmentRequest(signed, secret); err != nil {
+		t.Fatal(err)
+	}
+	var generic session.Acceptance
+	if err := json.Unmarshal(send(signed, 202), &generic); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case issue := <-issuedGeneric:
+		metadata, ok := issue["schedule_retention"].(map[string]any)
+		if !ok || len(metadata) != 12 || metadata["schema"] != "schedule-retention.v1" || metadata["session_profile"] != genericProfile || metadata["policy_agent"] != genericAgent || metadata["workspace_id"] != b.WorkspaceID || metadata["invocation_id"] != b.InvocationID || metadata["assignment_digest"] != b.AssignmentDigest || issue["retain_assignment"] != true {
+			t.Fatal("issuer did not receive exact generic enrollment")
+		}
+	default:
+		t.Fatal("no issuer-backed generic retained grant")
+	}
+	if err := s.Mutate(t.Context(), generic.SessionID, false, func(tx pgx.Tx, record *store.SessionRecord) error {
+		run, err := store.GetRun(t.Context(), tx, generic.SessionID, generic.RunID)
+		if err != nil {
+			return err
+		}
+		run.Status = session.Running
+		return store.PublishRun(t.Context(), tx, record, &run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest); err != nil {
+		t.Fatal("stored generic retained reconfirmation failed", err)
+	}
+	genericState, err := s.ServiceCredentials(t.Context(), generic.SessionID, generic.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.VerifyWorkerRetainedSchedule(t.Context(), generic.SessionID, generic.RunID, genericState); err != nil {
+		t.Fatal("current enrolled worker lease denied", err)
+	}
+	approvedMixed := s.Schedule
+	s.Schedule = originalVerifier
+	if err := s.VerifyWorkerRetainedSchedule(t.Context(), generic.SessionID, generic.RunID, genericState); err == nil {
+		t.Fatal("worker refresh accepted rotated/removed enrollment")
+	}
+	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest); err == nil {
+		t.Fatal("generic retained reconfirmation accepted obsolete enrollment")
+	}
+	s.Schedule = approvedMixed
+	req.InvocationID, req.AssignmentDigest, req.CredentialID = a.InvocationID, a.Confirmation.Digest, genericCredentialID
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, privateGrant.Grant.AccessToken)
+	gotGeneric := resolve("signed", testAuthorityRequestKey, req, http.StatusOK, genericToken)
+	if gotGeneric.Agent != genericAgent || gotGeneric.SessionProfile != genericProfile || gotGeneric.Policy.Audience.Instance != genericAudienceInstance || gotGeneric.Delivery.Audience.Instance != genericAudienceInstance || gotGeneric.OperatorBinding.PolicyAgent != genericAgent || gotGeneric.OperatorBinding.WorkspaceID != b.WorkspaceID || !gotGeneric.LocalRetained || gotGeneric.Kind != "private_group" || gotGeneric.Policy.Actor.Namespace != groupActor.Namespace || gotGeneric.Delivery.Actor.Namespace != actor.Namespace {
+		t.Fatal("generic Unicode retained projection lost exact enrolled identity")
+	}
+	// A different legitimate private recipient has a different DM and thread,
+	// but the same enrolled group. An authentic sender change must be distinct
+	// from a forged DM route, and must not reach credential issuance.
+	privateChange := a
+	changeGroup := *a.PrivateGroup
+	privateChange.PrivateGroup = &changeGroup
+	privateChange.Author.ID, privateChange.Author.PrincipalID = "11", "22"
+	privateChange.Readers = []agentcontract.Principal{privateChange.Author}
+	privateChange.Audience.ChannelID, privateChange.Delivery.Chat, privateChange.Delivery.Thread = "11", "11", uuid.NewString()
+	privateChange.PrivateGroup.Author.ID, privateChange.PrivateGroup.Author.PrincipalID = "11", "22"
+	privateChange.PrivateGroup.Readers = []agentcontract.Principal{privateChange.PrivateGroup.Author}
+	privateChange.InvocationID = uuid.New()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	changedAssignment, err := json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding := b
+	privateChangeBinding.InvocationID, privateChangeBinding.AssignmentDigest = privateChange.InvocationID.String(), privateChange.Confirmation.Digest
+	privateContinue := func(raw []byte) *http.Request {
+		t.Helper()
+		access := session.AccessContext{Assignment: new(json.RawMessage(raw)), InvocationID: privateChange.InvocationID, Subject: session.AccessSubject{Namespace: privateChange.Author.Namespace, ID: privateChange.Author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: privateChange.Confirmation.ObservedAt}
+		encoded, err := json.Marshal(map[string]any{"messages": body["messages"], "access_context": access, "schedule_agent_binding": privateChangeBinding})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := mk(encoded, uuid.NewString())
+		r.URL.Path += "/" + generic.SessionID.String() + "/runs"
+		if err := agentcontract.SignScheduleRequest(r, strings.Repeat("g", 40)); err != nil {
+			t.Fatal(err)
+		}
+		if err := agentcontract.SignAssignmentRequest(r, secret); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	beforePrivate := issueCalls.Load()
+	if denial := send(privateContinue(changedAssignment), 409); !bytes.Contains(denial, []byte(`"schedule_actor_changed"`)) {
+		t.Fatal("authenticated private recipient change did not request fresh sandbox")
+	}
+	forgedPrivate := bytes.Replace(changedAssignment, []byte(`"chat":"11"`), []byte(`"chat":"12"`), 1)
+	if bytes.Equal(forgedPrivate, changedAssignment) {
+		t.Fatal("fixture did not forge private route")
+	}
+	send(privateContinue(forgedPrivate), 403)
+	if issueCalls.Load() != beforePrivate {
+		t.Fatal("private actor/route change triggered issuance")
+	}
+	// Native PrivateGroup remains one-shot for the SAME human, as before.
+	// The same human can start another independently signed dedicated session.
+	privateChange = a
+	privateChange.InvocationID = uuid.New()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding.InvocationID, privateChangeBinding.AssignmentDigest = privateChange.InvocationID.String(), privateChange.Confirmation.Digest
+	samePrivateRaw, err := json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denial := send(privateContinue(samePrivateRaw), 403); !bytes.Contains(denial, []byte(`"private_request_unconfirmed"`)) {
+		t.Fatal("legacy private continuation no longer enforces one-shot")
+	}
+	if issueCalls.Load() != beforePrivate {
+		t.Fatal("same-author private continuation attempted issue")
+	}
+	privateChange.Delivery.Thread = uuid.NewString()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding.AssignmentDigest = privateChange.Confirmation.Digest
+	samePrivateRaw, err = json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["access_context"] = session.AccessContext{Assignment: new(json.RawMessage(samePrivateRaw)), InvocationID: privateChange.InvocationID, Subject: session.AccessSubject{Namespace: privateChange.Author.Namespace, ID: privateChange.Author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: privateChange.Confirmation.ObservedAt}
+	body["schedule_agent_binding"], body["external_key"] = privateChangeBinding, privateChange.Delivery.Thread
+	freshPrivateRaw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPrivate := mk(freshPrivateRaw, uuid.NewString())
+	if err := agentcontract.SignScheduleRequest(freshPrivate, strings.Repeat("g", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcontract.SignAssignmentRequest(freshPrivate, secret); err != nil {
+		t.Fatal(err)
+	}
+	var independentPrivate session.Acceptance
+	if json.Unmarshal(send(freshPrivate, 202), &independentPrivate) != nil || independentPrivate.SessionID == generic.SessionID {
+		t.Fatal("independent same-author one-shot did not create its own session")
+	}
+	select {
+	case <-issuedGeneric:
+	default:
+		t.Fatal("fresh private session not granted by issuer")
+	}
+	if err := db.New(s.Pool).MarkCredentialsRevoked(t.Context(), generic.RunID); err != nil {
+		t.Fatal(err)
+	}
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, genericToken)
+	if err := s.VerifyWorkerRetainedSchedule(t.Context(), generic.SessionID, generic.RunID, genericState); err == nil {
+		t.Fatal("worker refresh accepted revoked credential")
+	}
+
+	// A shared group route can have two real human principals with equal issue
+	// scope. Only the first signed actor can resume the protected sandbox.
+	group := a.PrivateGroup.Audience
+	a.PrivateGroup = nil
+	a.Audience, a.Delivery.Chat, a.Delivery.Thread = group, group.ChannelID, uuid.NewString()
+	firstHuman := groupActor
+	secondHuman := agentcontract.Principal{Namespace: groupActor.Namespace, ID: "11", PrincipalID: "22"}
+	a.Readers = []agentcontract.Principal{firstHuman, secondHuman}
+	buildGroup := func(actor agentcontract.Principal, target uuid.UUID, protected bool) *http.Request {
+		t.Helper()
+		a.Author, a.InvocationID = actor, uuid.New()
+		if err := a.Seal(secret); err != nil {
+			t.Fatal(err)
+		}
+		assignment, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		access := session.AccessContext{Assignment: new(json.RawMessage(assignment)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: actor.Namespace, ID: actor.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
+		wire := map[string]any{"messages": body["messages"], "access_context": access}
+		if target == uuid.Nil {
+			wire["allow_multiple_runs"], wire["configuration"] = true, body["configuration"]
+		}
+		if protected {
+			binding := b
+			binding.InvocationID, binding.AssignmentDigest = a.InvocationID.String(), a.Confirmation.Digest
+			wire["schedule_agent_binding"] = binding
+		}
+		encoded, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := mk(encoded, uuid.NewString())
+		if target != uuid.Nil {
+			r.URL.Path += "/" + target.String() + "/runs"
+		}
+		if protected {
+			if err := agentcontract.SignScheduleRequest(r, strings.Repeat("g", 40)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r
+	}
+	var owned session.Acceptance
+	if err := json.Unmarshal(send(buildGroup(firstHuman, uuid.Nil, true), 202), &owned); err != nil {
+		t.Fatal(err)
+	}
+	count := issueCalls.Load()
+	if denial := send(buildGroup(secondHuman, owned.SessionID, true), 409); !bytes.Contains(denial, []byte(`"schedule_actor_changed"`)) {
+		t.Fatal("same-scope actor change was not definite")
+	}
+	send(buildGroup(firstHuman, owned.SessionID, false), 403)
+	originalReaders := a.Readers
+	a.Readers = []agentcontract.Principal{firstHuman}
+	if denial := send(buildGroup(firstHuman, owned.SessionID, true), 409); !bytes.Contains(denial, []byte(`"schedule_session_stale"`)) {
+		t.Fatal("same human could expose old state to a different roster")
+	}
+	bot := agentcontract.Principal{Namespace: firstHuman.Namespace, ID: "12", PrincipalID: "29", BotID: "31"}
+	a.Readers = append([]agentcontract.Principal{bot}, originalReaders...)
+	if denial := send(buildGroup(firstHuman, owned.SessionID, true), 409); !bytes.Contains(denial, []byte(`"schedule_session_stale"`)) {
+		t.Fatal("same human could expose old state to a new bot")
+	}
+	// Presentation order alone does not split a legitimate owner/session.
+	a.Readers = []agentcontract.Principal{secondHuman, firstHuman}
+
+	if _, err := s.Admit(t.Context(), store.Admission{Key: uuid.New(), SessionID: owned.SessionID, RunID: owned.RunID, Messages: []session.TextMessage{{Text: "unsigned steer"}}, InputSubjects: []session.AccessSubject{{Namespace: firstHuman.Namespace, ID: firstHuman.ID}}}); err == nil || err.Error() != "schedule_admission_unconfirmed" {
+		t.Fatal("unsigned active append bypassed protected owner", err)
+	}
+	if issueCalls.Load() != count {
+		t.Fatal("changed or unsigned owner attempted issuer side effects")
+	}
+	if err := s.Mutate(t.Context(), owned.SessionID, false, func(tx pgx.Tx, record *store.SessionRecord) error {
+		run, err := store.GetRun(t.Context(), tx, owned.SessionID, owned.RunID)
+		if err != nil {
+			return err
+		}
+		run.Status = session.Completed
+		run.FinishedAt = new(time.Now().UTC())
+		return store.PublishRun(t.Context(), tx, record, &run)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var same, fresh session.Acceptance
+	if err := json.Unmarshal(send(buildGroup(firstHuman, owned.SessionID, true), 202), &same); err != nil || same.SessionID != owned.SessionID || same.RunID == owned.RunID {
+		t.Fatal("same authenticated actor lost automatic resume")
+	}
+	if err := json.Unmarshal(send(buildGroup(secondHuman, uuid.Nil, true), 202), &fresh); err != nil || fresh.SessionID == owned.SessionID {
+		t.Fatal("fresh actor adopted previous protected sandbox")
+	}
+
+	// Generic retained Kord authority does not downgrade or forge another
+	// issuer's policy. On ordinary group assignments the second service keeps
+	// its fresh, independent audience-grant issue path.
+	googleCfg := cfg
+	googleCfg.Endpoint, googleCfg.SecretEnv, googleCfg.TokenFile = issuer.URL+"/google", "SCHEDULE_TEST_GOOGLE_ISSUER", "~/.google/run.token"
+	s.Profiles.Services["google"] = config.Service{Name: "Google", Description: "Independent synthetic issuer", Provider: &googleCfg}
+	base := buildGroup(firstHuman, uuid.Nil, true)
+	defer func() { _ = base.Body.Close() }()
+	var mixedBody map[string]any
+	if err := json.NewDecoder(base.Body).Decode(&mixedBody); err != nil {
+		t.Fatal(err)
+	}
+	mixedBody["configuration"].(map[string]any)["sandbox"].(map[string]any)["services"] = []string{"kord", "google"}
+	mixedRaw, err := json.Marshal(mixedBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multi := mk(mixedRaw, uuid.NewString())
+	if err := agentcontract.SignScheduleRequest(multi, strings.Repeat("g", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcontract.SignAssignmentRequest(multi, secret); err != nil {
+		t.Fatal(err)
+	}
+	var both session.Acceptance
+	if err := json.Unmarshal(send(multi, 202), &both); err != nil {
+		t.Fatal(err)
+	}
+	mixedState, err := s.ServiceCredentials(t.Context(), both.SessionID, both.RunID)
+	if err != nil || len(mixedState.Entries) != 2 || !mixedState.RetainedForService("kord") || mixedState.RetainedForService("google") || independentIssues.Load() != 1 {
+		t.Fatal("another service lost independent ordinary policy", err)
+	}
+	if _, err := s.Cancel(t.Context(), both.SessionID, both.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeTerminalCredentials(t.Context()); err != nil || independentRevokes.Load() != 1 {
+		t.Fatal("terminal revocation did not reach independent issuer", err)
+	}
+	if _, err := db.New(s.Pool).InvocationRun(t.Context(), mixedState.Context.InvocationID); err == nil {
+		t.Fatal("mixed cancelled invocation still has active stored authority")
+	}
 }
 
 func fixtureCredentialProof(req store.LocalScheduleSnapshotRequest, token string) [32]byte {

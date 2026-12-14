@@ -186,6 +186,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	defer pool.Close()
 	storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher}
 	if args[0] == "worker" {
+		configureWorkerSchedule(storage)
 		platform, err := agentbox.New()
 		if err != nil {
 			return errors.New("invalid AgentBox configuration")

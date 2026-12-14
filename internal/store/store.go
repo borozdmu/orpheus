@@ -785,6 +785,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 				return err
 			}
 		}
+		if a.Create == nil {
+			if err := s.checkScheduleSessionAdmission(ctx, tx, record, a); err != nil {
+				return err
+			}
+		}
 		if a.Create == nil && a.RunID == uuid.Nil {
 			owner, err := s.sandboxOwner(record.Configuration.Public.Agent.Profile, credentials)
 			if err != nil {

@@ -216,6 +216,14 @@ func (c Client) Issue(ctx context.Context, cfg Config, service string, access se
 }
 
 func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, services ...string) (Grant, error) {
+	return c.issueForRequest(ctx, cfg, service, access, retained, nil, "", services)
+}
+
+func (c Client) IssueForScheduleRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof *ScheduleAdmissionProof, profile string, services ...string) (Grant, error) {
+	return c.issueForRequest(ctx, cfg, service, access, retained, proof, profile, services)
+}
+
+func (c Client) issueForRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof *ScheduleAdmissionProof, profile string, services []string) (Grant, error) {
 	body := map[string]any{"operation": "issue", "request_id": uuid.New(), "service": service, "invocation_id": access.InvocationID}
 	if len(cfg.ProjectServices) > 0 {
 		selected := []string{}
@@ -233,10 +241,16 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			return Grant{}, err
 		}
 		if retained {
-			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest); err != nil {
+			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest, proof); err != nil {
 				return Grant{}, err
 			}
 			body["retain_assignment"] = true
+			if !a.RetainsPermissions() {
+				if service != "kord" || !validSelector(profile) || !proof.AllowsGenericRetention(cfg, a) {
+					return Grant{}, session.Problem(403, "active_assignment_unconfirmed", "Schedule retention enrollment could not be confirmed.")
+				}
+				body["schedule_retention"] = proof.retention(profile)
+			}
 		}
 		body["operation"] = "issue_assignment"
 		audience, author, readers := a.Audience, a.Author, a.Readers
@@ -350,7 +364,26 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 
 // ConfirmLease uses only the signed assignment already admitted to the running
 // invocation. New admissions and explicit audience/disclosure checks use Confirm.
-func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool) error {
+// GenericScheduleRetention is separate from legacy retained assignment. A
+// malformed opted-in assignment stays on the strict verification path.
+func (s State) GenericScheduleRetention() bool {
+	if !s.RetainedAssignment || s.ScheduleProof == nil {
+		return false
+	}
+	if s.Context.Assignment == nil {
+		return true
+	}
+	a, err := agentcontract.Decode(*s.Context.Assignment)
+	return err != nil || !a.RetainsPermissions()
+}
+
+// Kord owns the new retained grant. Other services continue through their own
+// existing live audience policy; they never receive a Kord-specific proof.
+func (s State) RetainedForService(code string) bool {
+	return s.RetainedAssignment && (code == "kord" || !s.GenericScheduleRetention())
+}
+
+func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof ...*ScheduleAdmissionProof) error {
 	if retained {
 		if access.Assignment == nil {
 			return session.Problem(403, "active_assignment_unconfirmed", "Missing admitted assignment.")
@@ -359,19 +392,19 @@ func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, ac
 		if err != nil {
 			return session.Problem(403, "active_assignment_unconfirmed", "Invalid admitted assignment.")
 		}
-		return c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest)
+		return c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest, proof...)
 	}
 	return c.Confirm(ctx, cfg, service, access)
 }
 
 // ConfirmStoredAssignment is called only with the authority persisted by successful admission.
-func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext, digest string) error {
+func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext, digest string, proof ...*ScheduleAdmissionProof) error {
 	denied := session.Problem(403, "active_assignment_unconfirmed", "Active assignment could not be confirmed.")
 	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || access.Assignment == nil {
 		return denied
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
-	if err != nil || !a.RetainsPermissions() || a.InvocationID != access.InvocationID ||
+	if err != nil || (!a.RetainsPermissions() && (len(proof) != 1 || !proof[0].AllowsGenericRetention(cfg, a))) || a.InvocationID != access.InvocationID ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID ||
 		a.Confirmation.Digest != digest || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
 		return denied
@@ -379,9 +412,9 @@ func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext
 	return nil
 }
 
-func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant, retained bool) (Grant, error) {
+func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant, retained bool, proof ...*ScheduleAdmissionProof) (Grant, error) {
 	if cfg.Protocol == agentcontract.Version {
-		if err := c.ConfirmLease(ctx, cfg, service, access, retained); err != nil {
+		if err := c.ConfirmLease(ctx, cfg, service, access, retained, proof...); err != nil {
 			return Grant{}, err
 		}
 	}

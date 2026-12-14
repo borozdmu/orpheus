@@ -43,7 +43,10 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	changed := false
 	for code, entry := range state.Entries {
 		if entry.Config.Protocol != "" && !time.Now().Before(e.credentialsRetryAt["audience:"+code]) {
-			if err := e.Store.CredentialClient.ConfirmLease(ctx, entry.Config, code, state.Context, state.RetainedAssignment); err != nil {
+			if err := e.Store.VerifyWorkerRetainedSchedule(ctx, e.ID, run.ID, state); err != nil {
+				return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "audience", err))
+			}
+			if err := e.Store.CredentialClient.ConfirmLease(ctx, entry.Config, code, state.Context, state.RetainedForService(code), state.ScheduleProof); err != nil {
 				return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "audience", err))
 			}
 			e.credentialsRetryAt["audience:"+code] = time.Now().Add(15 * time.Second)
@@ -55,7 +58,10 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 			continue
 		}
 		e.credentialsRetryAt[code] = time.Now().Add(10 * time.Second)
-		grant, err := e.Store.CredentialClient.RenewConfirmed(ctx, entry.Config, code, state.Context, entry.Grant, state.RetainedAssignment)
+		if err := e.Store.VerifyWorkerRetainedSchedule(ctx, e.ID, run.ID, state); err != nil {
+			return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "renew", err))
+		}
+		grant, err := e.Store.CredentialClient.RenewConfirmed(ctx, entry.Config, code, state.Context, entry.Grant, state.RetainedForService(code), state.ScheduleProof)
 		if err != nil {
 			// A refusal stops the run now. An unavailable provider is retried while
 			// the current lease is valid; the lease itself still bounds access.
@@ -66,6 +72,9 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 			slog.WarnContext(ctx, "Service credential renewal deferred", "session_id", e.ID, "service", code, "code", problemCode(err))
 			continue
 		} // Retain the original deadline; no permanent-key fallback.
+		if err := e.Store.VerifyWorkerRetainedSchedule(ctx, e.ID, run.ID, state); err != nil {
+			return true, e.expireCredentials(ctx, record, run, state, credentialCause(code, "renew", err))
+		}
 		entry.Grant = grant
 		state.Entries[code] = entry
 		changed = true
