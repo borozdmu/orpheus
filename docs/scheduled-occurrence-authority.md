@@ -10,7 +10,8 @@ select its tenant. This path does not grant a scheduled run corporate credential
 ## Space dispatch
 
 Space precommits the exact intent, signature, request path, idempotency key and
-Core body so retries do not need to rebuild them. Use HTTP over the tenant's
+Core body so retries do not need to rebuild them. Use mutually authenticated
+TLS over the tenant's
 Space Unix socket at `/internal/v1/schedule-occurrences/dispatch`. Reconciliation
 uses `/internal/v1/schedule-occurrences/reconcile`, the same intent and signature,
 and a new request ID and challenge; it **never creates** a session or run. A
@@ -94,7 +95,7 @@ scheduler is the cancellation authority.
 ## Box terminal proof
 
 Send `POST /internal/v1/schedule-occurrences/terminal` to the tenant's distinct
-Box-only socket. The request names the exact occurrence, intent digest and
+Box-only mutual TLS socket. The request names the exact occurrence, intent digest and
 Core pair already confirmed independently with Space; include the SHA-256 of
 the exact UTF-8 bytes of the final answer which Box will send. The positive
 `scheduled_occurrence_terminal.v1` response binds the current request ID and
@@ -139,9 +140,18 @@ ID `single`. Settings have:
 - `other_private_gids`: required array of distinct canonical positive decimal
   GID strings. It must match the root-provisioned launcher inventory.
 - `intent_key_hex`: a single independent key for this tenant's Space intent.
-- `space`: `socket_path`, `socket_gid`, `socket_fd_name`, `request_key_hex`,
-  and `response_key_hex`.
-- Optional `box`: an independent socket and key pair in the same format.
+- `space`: `socket_path`, `socket_gid`, `socket_fd_name`, `peer_uid` (the
+  effective UID of the connecting Space process as a canonical nonzero decimal
+  string), `request_key_hex`, `response_key_hex`, and `tls`.
+- Optional `box`: a separate socket, purpose keys and connecting process `peer_uid`,
+  with independently enrolled `tls` in the same format.
+- `tls`: `ca_path`, `cert_path`, `key_path`, `server_name`, `client_name`, and
+  `client_cert_file`. Follow the protected file rules for [Provider TLS](run-authority.md#private-socket-provisioning-disabled-by-default).
+  Use a separate self-signed CA and separate directly signed PEM leaf certificates
+  for each tenant/purpose. Each leaf has a single exact lowercase DNS SAN and
+  one TLS EKU for its role. Core keeps only the client public certificate; the
+  client holds its private key and pins Core's exact leaf and hostname. The
+  supervisor rejects reused TLS names, paths, and public keys.
 
 Use a trusted supervisor with systemd-compatible activation settings,
 root-owned mode 0660 sockets in protected non-symlink directories, distinct
@@ -160,6 +170,16 @@ mount, and capability boundaries. Reuse of
 known keys, groups, paths and descriptors disables conflicting occurrence
 configurations. Use the same startup trust model as the private Core listener.
 A private listen failure does not alter public readiness or other tenants.
+
+Core checks the connecting process's kernel UID on the accepted Unix connection
+and requires TLS 1.3, the exact SNI and ALPN `http/1.1`, pinned leaf possession
+in both directions, and no TLS resumption or plaintext fallback. The peer must
+complete and verify TLS before sending HTTP, even if a different listener is
+rebound at the same path. Do not treat the UID a client sees through
+`SO_PEERCRED` as Core's runtime UID: under systemd it may belong to the socket
+creator. Keep transport roles and purpose MAC keys separate; the TLS handshake
+does not replace the message MAC, intent signature, or nonce.
+
 
 Rebootstrap enrollment and rotate credentials under an operator-coordinated
 drain. Restore/rollbacks require a new fenced Space dispatch epoch; do not

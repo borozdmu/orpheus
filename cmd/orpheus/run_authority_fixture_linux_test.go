@@ -274,7 +274,7 @@ func TestAuthorityFixtureProcess(t *testing.T) {
 		authorityFixtureSignedProvider(t, filepath.Dir(path))
 		return
 	}
-	if action == "tls-core" || action == "tls-stale" || action == "tls-rebound" || action == "tls-client" {
+	if strings.HasPrefix(action, "tls-") {
 		authorityFixtureTLSProcess(t, action, path, arg)
 		return
 	}
@@ -386,6 +386,21 @@ func TestRunAuthorityLinuxMutualTLS(t *testing.T) {
 		}
 	})
 
+	// Exercise production occurrence wrapping of an inherited Unix socket. A
+	// different process UID with the same socket/key group and valid TLS
+	// certificate must fail before HTTP, without stopping the listener.
+	serve(f, "tls-occurrence-core", func() {
+		for _, tc := range []string{"wrong-uid", "wrong-client", "missing-client", "plaintext", "good"} {
+			t.Run("occurrence-"+tc, func(t *testing.T) {
+				uid := uint32(fixtureUIDA)
+				if tc == "wrong-uid" {
+					uid = fixtureUIDB
+				}
+				authorityFixtureChild(t, dir, "tls-client", uid, fixtureGIDA, nil, nil, path, tc)
+			})
+		}
+	})
+
 	// Keep the old inherited descriptor, but place a different listener at
 	// the same name with identical trusted-looking filesystem metadata. Its
 	// alternative leaf has the correct issuer and SAN, but is not pinned.
@@ -394,6 +409,11 @@ func TestRunAuthorityLinuxMutualTLS(t *testing.T) {
 	rebound := authorityFixtureSocket(t, path, true, 0, fixtureGIDA, 0660)
 	serve(f, "tls-stale", func() {
 		serve(rebound, "tls-rebound", func() {
+			authorityFixtureChild(t, dir, "tls-client", fixtureUIDA, fixtureGIDA, nil, nil, path, "rebound")
+		})
+	})
+	serve(f, "tls-occurrence-stale", func() {
+		serve(rebound, "tls-occurrence-rebound", func() {
 			authorityFixtureChild(t, dir, "tls-client", fixtureUIDA, fixtureGIDA, nil, nil, path, "rebound")
 		})
 	})
@@ -462,7 +482,7 @@ func authorityFixtureTLSProcess(t *testing.T, action, path, arg string) {
 	if _, err := os.ReadFile(filepath.Join(dir, "tls-client.key")); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("Core unexpectedly can access the Provider private key: %v", err)
 	}
-	if action == "tls-rebound" {
+	if strings.HasSuffix(action, "-rebound") {
 		f.CertPath = filepath.Join(dir, "tls-other-server.pem")
 		f.KeyPath = filepath.Join(dir, "tls-other-server.key")
 	}
@@ -473,11 +493,17 @@ func authorityFixtureTLSProcess(t *testing.T, action, path, arg string) {
 		t.Fatal("valid root-owned TLS configuration refused")
 	}
 	var received atomic.Int32
-	private := newRunAuthorityServer("tls", listener, approved.tls, nil, approved.request, approved.response)
-	private.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		received.Add(1)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	var private *privateServer
+	if strings.HasPrefix(action, "tls-occurrence-") {
+		private = newOccurrencePrivateServer("tls", listener, fixtureUIDA, approved.tls, handler)
+	} else {
+		private = newRunAuthorityServer("tls", listener, approved.tls, nil, approved.request, approved.response)
+		private.server.Handler = handler
+	}
 	done := make(chan error, 1)
 	go func() { done <- private.server.Serve(private.listener) }()
 	stop := os.NewFile(4, "stop")
@@ -490,7 +516,7 @@ func authorityFixtureTLSProcess(t *testing.T, action, path, arg string) {
 		t.Fatal(err)
 	}
 	var want int32
-	if action == "tls-core" {
+	if strings.HasSuffix(action, "-core") {
 		want = 1
 	}
 	if got := received.Load(); got != want {

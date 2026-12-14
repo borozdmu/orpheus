@@ -163,7 +163,7 @@ func serveShared(ctx context.Context, root string) error {
 	}
 	approved := inspectTenantSchedules(tenants, scheduleGID)
 	authorities := inspectRunAuthority(tenants, approved, scheduleGID)
-	approvedOccurrences := inspectOccurrences(tenants, occurrences, occurrenceGID)
+	approvedOccurrences := inspectOccurrences(tenants, occurrences, occurrenceGID, scheduleGID)
 	var private []*privateServer
 	routes := tenantRoutes{}
 	used := map[string]bool{}
