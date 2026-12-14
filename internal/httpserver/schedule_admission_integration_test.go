@@ -85,6 +85,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 
 	var scheduledCleanup atomic.Bool
 	var adverseScheduledRevokes atomic.Int32
+	var rejectTypedPending, keepTypedPending atomic.Bool
 	issuedGeneric := make(chan map[string]any, 1)
 	var issueCalls atomic.Int32
 	mux.HandleFunc("/issue", func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +95,13 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			return
 		}
 		if issue["operation"] == "revoke" {
+			ack := map[string]any{"revoked": true}
 			if metadata, ok := issue["cleanup_pending"]; ok {
+				if rejectTypedPending.CompareAndSwap(true, false) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+
 				var pending servicecredentials.ScheduleCleanupPending
 				b, err := json.Marshal(metadata)
 				if err != nil || json.Unmarshal(b, &pending) != nil || pending.Schema != "schedule-cleanup-pending.v1" || pending.CredentialID != issue["credential_id"] || pending.InvocationID != issue["invocation_id"] || pending.Source != "bot" || pending.IntentSHA256 == "" {
@@ -110,6 +117,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 					return
 				}
 				pendingRevokes <- pending
+				ack["cleanup"] = "pending"
 			} else if metadata, ok := issue["completion"]; ok {
 				var comp servicecredentials.ScheduleCompletion
 				b, err := json.Marshal(metadata)
@@ -121,12 +129,18 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 					w.WriteHeader(403)
 					return
 				}
+				if keepTypedPending.CompareAndSwap(true, false) {
+					ack["cleanup"] = "pending"
+					_ = json.NewEncoder(w).Encode(ack)
+					return
+				}
 				completedRevokes <- comp
+				ack["cleanup"] = "confirmed"
 			} else if scheduledCleanup.Load() {
 				adverseScheduledRevokes.Add(1)
 			}
 
-			_ = json.NewEncoder(w).Encode(map[string]bool{"revoked": true})
+			_ = json.NewEncoder(w).Encode(ack)
 			return
 		}
 		issueCalls.Add(1)
@@ -1133,7 +1147,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		return out.Completion
 	}
 	const prefix = "---\nsource: orpheus_space\nзадание: Полный отчёт\ntimezone: Europe/Moscow\n---\n\n"
-	for _, unit := range []string{"<", "α", "\u2028"} {
+	for _, unit := range []string{"<", "α", "\u2028", "&"} {
 		brief := strings.Repeat(unit, agentcontract.MaxScheduledBriefBytes/len(unit)) + strings.Repeat("A", agentcontract.MaxScheduledBriefBytes%len(unit))
 		a.Author, a.InvocationID, a.Text = firstHuman, uuid.New(), prefix+brief
 		a.ScheduledText = &agentcontract.ScheduledText{Schema: agentcontract.ScheduledFullTextSchema, WorkspaceID: b.WorkspaceID, ScheduleID: uuid.NewString(), OccurrenceID: a.InvocationID.String(), PrefixBytes: len(prefix), BriefSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(brief)))}
@@ -1216,6 +1230,29 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}
 		completedResolve(accepted, a, strings.Repeat("e", 64), 403)
 		scheduledCleanup.Store(true)
+		if unit == "&" {
+			// Withhold the first typed revoke ACK. Bare revoke must succeed
+			// immediately and prevent any future schedule classification.
+			before := adverseScheduledRevokes.Load()
+			rejectTypedPending.Store(true)
+			if err := s.RevokeTerminalRunCredentials(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if adverseScheduledRevokes.Load() != before+1 {
+				t.Fatal("typed failure did not trigger bare revoke")
+			}
+			if _, err := db.New(s.Pool).InvocationRun(t.Context(), a.InvocationID); err == nil {
+				t.Fatal("fallback left execution authority active")
+			}
+			row, err := db.New(s.Pool).GetServiceCredentials(t.Context(), accepted.RunID)
+			if err != nil || row.RevokedAt == nil || row.ScheduleCleanupRetryAt != nil {
+				t.Fatal("bare fallback did not close revoked row without authorization", err)
+			}
+			if err := s.ReconcileScheduleCleanup(t.Context()); err != nil || len(completedRevokes) != 0 {
+				t.Fatal("bare fallback later became confirmed", err)
+			}
+			continue
+		}
 		if unit == "<" {
 			// Pause wins the race, but the terminal anchor is temporarily
 			// unavailable. Execution credentials are revoked before any retry.
@@ -1235,6 +1272,19 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			}
 			s.Schedule = originalAnchor
 			// Advance only the test retry clock, not the native grant deadline.
+			if _, err := s.Pool.Exec(t.Context(), "UPDATE run_service_credentials SET schedule_cleanup_retry_at=now() WHERE run_id=$1", accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if unit == "<" {
+			keepTypedPending.Store(true)
+			if err := s.ReconcileScheduleCleanup(t.Context()); err == nil {
+				t.Fatal("pending typed response was treated as confirmed")
+			}
+			row, err := db.New(s.Pool).GetServiceCredentials(t.Context(), accepted.RunID)
+			if err != nil || row.RevokedAt == nil || row.ScheduleCleanupRetryAt == nil || len(completedRevokes) != 0 {
+				t.Fatal("pending response removed durable reconciliation", err)
+			}
 			if _, err := s.Pool.Exec(t.Context(), "UPDATE run_service_credentials SET schedule_cleanup_retry_at=now() WHERE run_id=$1", accepted.RunID); err != nil {
 				t.Fatal(err)
 			}

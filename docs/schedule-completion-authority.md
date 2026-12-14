@@ -12,6 +12,17 @@ For an eligible natural completion, Core first revokes the token using an authen
 
 Core sends `completion` only once it can independently revalidate the exact accepted attachment, current enrollment, and durable result. It uses the same deterministic cleanup request UUID as the pending call. A bounded five-second worker clock skew does not turn a natural completion into adverse revocation. Extra skew or unavailable proof stays pending while access remains revoked. A valid routine transition must not erase a separate explicit or legacy/unknown revoke either before or after it. Canceled, failed and ordinary unenrolled runs retain bare `revoke`. Do not infer a disposition from time or from the request UUID.
 
+Typed revoke responses are exactly `{revoked:true,cleanup:"pending"|"confirmed"|"adverse"}`.
+A bare `{revoked:true}` is sufficient only for bare revoke. If initial typed
+revocation is rejected or no typed acknowledgement is confirmed, Core immediately
+attempts a bare revoke with a separate bounded deadline. It does not enqueue a
+promotion after a confirmed bare fallback. If both calls fail, the unrevoked
+local row remains queued for retry. Once Provider acknowledges `pending`, no
+later failed reconciliation sends a bare revoke: the token is already revoked.
+Only `confirmed` or a durable `adverse` denial retires reconciliation. HTTP
+errors, malformed replies, and `pending` retain the retry marker; `adverse`
+never authorizes delivery.
+
 Deploy the paired Provider and all Core workers before enabling the opt-in. Do not mix old workers whose pause sends untyped revoke with a new cleanup writer. The database down migration refuses to discard unresolved reconciliation rows; completion of those rows and operational drain are required to roll back.
 
 This path uses signed #43 admission and independent Space/Box occurrence acceptance; it does not depend on the alternate #42 Core occurrence ledger. Both branches reserve Goose version `00030` and cannot be deployed together as-is. Before a combined release, reconcile migration numbering and deployed history, regenerate sqlc from the combined sources, and run migrations up and down in an isolated PostgreSQL test. Do not rename a migration already applied to a live database.

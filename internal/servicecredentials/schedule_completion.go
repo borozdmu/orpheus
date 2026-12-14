@@ -30,3 +30,16 @@ type ScheduleCompletion struct {
 	Status       string `json:"status"`
 	FinishedAt   string `json:"finished_at"`
 }
+
+// CleanupDisposition is a Provider acknowledgement, not an authorization.
+type CleanupDisposition string
+
+const (
+	CleanupPending   CleanupDisposition = "pending"
+	CleanupConfirmed CleanupDisposition = "confirmed"
+	CleanupAdverse   CleanupDisposition = "adverse"
+)
+
+func (d CleanupDisposition) valid() bool {
+	return d == CleanupPending || d == CleanupConfirmed || d == CleanupAdverse
+}

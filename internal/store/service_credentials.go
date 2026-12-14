@@ -304,21 +304,36 @@ func (s *Store) revokeStoppedRun(ctx context.Context, sid, rid uuid.UUID, natura
 		metadata, pending = scheduleCleanupMetadata(state, sid, rid)
 	}
 	var revokeErr error
+	var needsReconciliation bool
 	for code, entry := range state.Entries {
-		call, cancel := context.WithTimeout(ctx, 5*time.Second)
-		var err error
 		if code == "kord" && pending {
-			err = s.CredentialClient.RevokePendingSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, metadata)
-		} else {
-			err = s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
+			call, cancel := context.WithTimeout(ctx, 5*time.Second)
+			ack, typedErr := s.CredentialClient.RevokePendingSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, metadata)
+			cancel()
+			if typedErr == nil {
+				needsReconciliation = ack == servicecredentials.CleanupPending
+				continue
+			}
+			// No affirmative evidence the first call revoked the token. Use
+			// the independent bare revoke immediately, with its own deadline.
+			// Never schedule promotion after a successful bare fallback.
+			fallback, cancelFallback := context.WithTimeout(ctx, 5*time.Second)
+			err := s.CredentialClient.Revoke(fallback, entry.Config, code, state.Context.InvocationID, entry.Grant)
+			cancelFallback()
+			if err != nil {
+				revokeErr = errors.Join(revokeErr, typedErr, err)
+			}
+			continue
 		}
+		call, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
 		cancel()
 		revokeErr = errors.Join(revokeErr, err)
 	}
 	if revokeErr != nil {
 		return revokeErr
 	}
-	if pending {
+	if needsReconciliation {
 		return q.MarkScheduleCleanupPending(ctx, rid)
 	}
 	return q.MarkCredentialsRevoked(ctx, rid)
@@ -364,7 +379,20 @@ func (s *Store) reconcileScheduleCleanup(ctx context.Context, sid, rid uuid.UUID
 	}
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return s.CredentialClient.RevokeCompletedSchedule(call, kord.Config, state.Context.InvocationID, kord.Grant, completion)
+	ack, err := s.CredentialClient.RevokeCompletedSchedule(call, kord.Config, state.Context.InvocationID, kord.Grant, completion)
+	if err != nil {
+		return err
+	}
+	switch ack {
+	case servicecredentials.CleanupConfirmed:
+		return nil
+	case servicecredentials.CleanupAdverse:
+		// The Provider durably denied classification. Retire this work
+		// without treating the result as confirmed or deliverable.
+		return nil
+	default:
+		return session.Problem(503, "schedule_cleanup_pending", "Schedule cleanup classification is still pending.")
+	}
 }
 
 // ConfirmInvocation is server-to-server only. It uses persisted authority and
