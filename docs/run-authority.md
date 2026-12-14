@@ -50,6 +50,33 @@ handle this recovery explicitly before enabling it for existing conversations.
 Never import history into the new session without an independent authorization
 for the same audience.
 
+### Enrolled native policy agents
+
+Native assignment `agent` and `operator_binding.policy_agent` are exact values,
+not display names, slugs or opaque Work ACL keys. Schedule authority accepts the
+Core and Provider intersection: nonempty valid UTF-8, up to 128 Unicode scalars
+and 256 bytes, no C0 controls or leading/trailing whitespace. Names are never
+case-folded, normalized or truncated. The selected tenant, immutable operator
+tuple and exact profile enrollment still govern both ordinary and retained runs.
+
+For an already supported legacy request, retained behavior is unchanged.
+Other eligible Telegram agents require both the owning connector's existing
+`X-Orpheus-Assignment-Request` and the separate configured
+`X-Orpheus-Schedule-Request`, covering the same finalized body and key. Without
+the authenticated exact enrollment, a normal assignment gains no retained
+schedule authority. A private-group assignment keeps its managed policy side
+separate from its personal delivery side. This does not infer a Telegram topic.
+
+When issuing a newly enrolled, non-legacy retained grant, Core attaches a
+server-generated `schedule_retention` object to the existing authenticated
+Kord issue request. The exact `schedule-retention.v1` object binds the operator
+tuple, invocation, assignment digest, connector/source and the server-pinned
+session profile. Client JSON cannot set it. Provider must independently enroll
+the exact issuer/placement and enforce the stored grant, current policy and live
+connector witness. Unsupported issuance cannot fall back to ordinary/legacy
+retention. Deploy compatible Core API and workers plus Provider before enabling
+these enrollments; unsigned historical sessions do not acquire a receipt.
+
 ### Operator provisioning
 
 `serve-shared` selects a tenant by its authenticated API bearer. Optional

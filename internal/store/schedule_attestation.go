@@ -218,7 +218,6 @@ type LocalScheduleAssignmentSnapshot struct {
 }
 
 var scheduleDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
 // Caller authentication and challenge correlation are the transport’s duty.
@@ -288,7 +287,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		a, err := agentcontract.Decode(*state.Context.Assignment)
-		if err != nil || a.InvocationID != req.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.ReportJob != nil || (state.RetainedAssignment && !a.RetainsPermissions()) || (a.PrivateGroup != nil && !state.RetainedAssignment) {
+		if err != nil || a.InvocationID != req.InvocationID || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.ReportJob != nil || (state.RetainedAssignment && !a.RetainsPermissions() && !state.ScheduleProof.AllowsGenericRetention(entry.Config, a)) || (a.PrivateGroup != nil && !state.RetainedAssignment) {
 			return denied
 		}
 		if _, parent := a.ProviderContext["mcp_parent"]; parent {
@@ -298,7 +297,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		profile := record.Configuration.Public.Agent.Profile
-		if !scheduleAgent.MatchString(a.Agent) || !scheduleString(profile, 128) || s.Schedule.Profile(a.Agent) != profile {
+		if !agentcontract.ValidPolicyAgent(a.Agent) || !scheduleString(profile, 128) || s.Schedule.Profile(a.Agent) != profile {
 			return denied
 		}
 		delivery, ok := scheduleProjection(a.Author, a.Readers, a.Audience)

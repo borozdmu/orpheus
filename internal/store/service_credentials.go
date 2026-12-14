@@ -61,7 +61,13 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		if err := a.AccessContext.Validate(); err != nil {
 			return state, err
 		}
-		grant, err := s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, a.RetainAssignment, slices.Concat(codes, a.Services)...)
+		var grant servicecredentials.Grant
+		var err error
+		if code == "kord" && a.RetainAssignment && a.ScheduleProof != nil {
+			grant, err = s.CredentialClient.IssueForScheduleRequest(ctx, *cfg, code, *a.AccessContext, true, a.ScheduleProof, s.Schedule.Profile(a.ScheduleProof.Agent), slices.Concat(codes, a.Services)...)
+		} else {
+			grant, err = s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, a.RetainAssignment, slices.Concat(codes, a.Services)...)
+		}
 		if err != nil {
 			return state, err
 		}
@@ -293,6 +299,18 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 	if err != nil || state.Expired(time.Now()) || state.Context.InvocationID != invocation {
 		return denied
 	}
+	if digest != nil && state.Context.Assignment != nil {
+		a, err := agentcontract.Decode(*state.Context.Assignment)
+		if err != nil {
+			return denied
+		}
+		if !a.RetainsPermissions() {
+			record, err := GetSession(ctx, s.Pool, row.SessionID, false)
+			if err != nil || !s.validScheduleProof(state, record, row.SessionID, row.ID) || s.checkScheduleSessionOrigin(ctx, s.Pool, record, state.ScheduleProof) != nil {
+				return denied
+			}
+		}
+	}
 	confirmed := false
 	for code, entry := range state.Entries {
 		if entry.Config.Protocol == "" {
@@ -302,7 +320,7 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 			if !state.RetainedAssignment {
 				return denied
 			}
-			if err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest); err != nil {
+			if err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest, state.ScheduleProof); err != nil {
 				return err
 			}
 		} else if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {

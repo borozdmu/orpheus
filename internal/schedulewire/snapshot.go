@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
@@ -25,7 +26,6 @@ const timeLayout = "2006-01-02T15:04:05.000000Z"
 
 var errInvalid = errors.New("invalid schedule snapshot")
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var agentPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 type Subject struct {
 	Namespace   string  `json:"namespace"`
@@ -181,7 +181,7 @@ func parseTime(s string) (time.Time, error) {
 	return t, nil
 }
 func (s Snapshot) valid() bool {
-	if s.Schema != "schedule_assignment.v1" || s.Purpose != "schedule_assignment" || !validUUID(s.RequestID) || !validUUID(s.InvocationID) || !validUUID(s.CredentialID) || !digestPattern.MatchString(s.Challenge) || s.Challenge == strings.Repeat("0", 64) || !digestPattern.MatchString(s.AssignmentDigest) || !agentPattern.MatchString(s.Agent) || !text(s.SessionProfile) || !contains([]string{"ordinary", "private_group"}, s.Kind) || !s.Delivery.valid() || !s.Policy.valid() {
+	if s.Schema != "schedule_assignment.v1" || s.Purpose != "schedule_assignment" || !validUUID(s.RequestID) || !validUUID(s.InvocationID) || !validUUID(s.CredentialID) || !digestPattern.MatchString(s.Challenge) || s.Challenge == strings.Repeat("0", 64) || !digestPattern.MatchString(s.AssignmentDigest) || !agentcontract.ValidPolicyAgent(s.Agent) || !text(s.SessionProfile) || !contains([]string{"ordinary", "private_group"}, s.Kind) || !s.Delivery.valid() || !s.Policy.valid() {
 		return false
 	}
 	start, e1 := parseTime(s.ObservedAt)

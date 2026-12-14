@@ -174,10 +174,27 @@ sed 's/"tenant_id":"a"/"tenant_id":"symlink"/' "$dir/a/schedule.json" | put syml
 sudo ln -s "$dir/symlink-source.json" "$dir/symlink/schedule.json"
 sudo ln -s "$dir/ordinary.key" "$dir/key-link"
 sudo install -m 0644 "$dir/ordinary.key" "$dir/key-public"
+stage=write-generic-retained-fixture
+unicode_gid=58619
+printf '%040d' 0 | tr 0 g | put unicode.key "$unicode_gid"
+python3 - "$dir" <<'PYFIX' | put mixed-agent-anchor.json
+import json, sys
+with open(sys.argv[1] + '/anchor.json', encoding='utf-8') as f:
+    original = json.load(f)
+binding = dict(original['bindings'][1])
+binding.update(agent='Проект α', policy_agent='Проект α', schedule_key_id='schedule-test-unicode',
+               workspace_id='12121212-1212-4121-8121-121212121212', instance_id='13131313-1313-4131-8131-131313131313',
+               generation_id='14141414-1414-4141-8141-141414141414', operator_binding_id='15151515-1515-4151-8151-151515151515')
+original['bindings'].append(binding)
+print(json.dumps(original, ensure_ascii=False))
+PYFIX
 stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE=%s/anchor.json\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE=%s/mixed-agent-anchor.json\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE=%s/unicode.key\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID=%s\n' "$unicode_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_GID=%s\n' "$group"
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_FILE=%s/ordinary.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_FILE=%s/private.key\n' "$dir"
@@ -187,5 +204,5 @@ stage=publish-fixture-environment
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_GID=%s\n' "$ordinary_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID=%s\n' "$private_gid"
   printf 'ORPHEUS_SCHEDULE_PRIVATE_GIDS=["58616"]\n'
-  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$b_anchor_gid,$c_gid,$d_gid,$e_gid"
+  printf 'ORPHEUS_TEST_SCHEDULE_GROUPS=%s\n' "$(id -G | tr ' ' ','),$ordinary_gid,$private_gid,$b_gid,$b_anchor_gid,$c_gid,$d_gid,$e_gid,$unicode_gid"
 } >> "$env_output"
