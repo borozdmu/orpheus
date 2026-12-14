@@ -2238,6 +2238,18 @@ paths:
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
                 - in: header
+                  name: X-Orpheus-Schedule-Body-Issued-At
+                  description: Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+                  schema: {type: string, pattern: '^[0-9]{1,19}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Nonce
+                  description: Fresh lowercase-hex 32-byte nonce for every protected attempt.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-MAC
+                  description: Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
                   name: X-Orpheus-Schedule-Body-Key-ID
                   description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
                   schema: {type: string, maxLength: 128}
@@ -2814,6 +2826,18 @@ paths:
                   description: Origin connector signature over the full ordinary assignment request and target path.
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Issued-At
+                  description: Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+                  schema: {type: string, pattern: '^[0-9]{1,19}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Nonce
+                  description: Fresh lowercase-hex 32-byte nonce for every protected attempt.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-MAC
+                  description: Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
                 - in: header
                   name: X-Orpheus-Schedule-Body-Key-ID
                   description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
