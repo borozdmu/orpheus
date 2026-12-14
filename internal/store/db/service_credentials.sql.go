@@ -197,15 +197,23 @@ func (q *Queries) MarkCredentialsRevoked(ctx context.Context, runID uuid.UUID) e
 	return err
 }
 
-const markScheduleCleanupPending = `-- name: MarkScheduleCleanupPending :exec
+const markScheduleCleanupPending = `-- name: MarkScheduleCleanupPending :execrows
 UPDATE run_service_credentials
 SET revoked_at = now(), schedule_cleanup_retry_at = now()
-WHERE run_id = $1 AND revoked_at IS NULL
+WHERE run_id = $1 AND invocation_id = $2 AND revoked_at IS NULL
 `
 
-func (q *Queries) MarkScheduleCleanupPending(ctx context.Context, runID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, markScheduleCleanupPending, runID)
-	return err
+type MarkScheduleCleanupPendingParams struct {
+	RunID        uuid.UUID `json:"run_id"`
+	InvocationID uuid.UUID `json:"invocation_id"`
+}
+
+func (q *Queries) MarkScheduleCleanupPending(ctx context.Context, arg MarkScheduleCleanupPendingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markScheduleCleanupPending, arg.RunID, arg.InvocationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const pendingCredentialRevocations = `-- name: PendingCredentialRevocations :many
