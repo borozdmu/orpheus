@@ -26,10 +26,10 @@ ORDER BY r.created_at, c.run_id LIMIT 100;
 -- name: MarkCredentialsRevoked :exec
 UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1;
 
--- name: MarkScheduleCleanupPending :exec
+-- name: MarkScheduleCleanupPending :execrows
 UPDATE run_service_credentials
 SET revoked_at = now(), schedule_cleanup_retry_at = now()
-WHERE run_id = $1 AND revoked_at IS NULL;
+WHERE run_id = $1 AND invocation_id = $2 AND revoked_at IS NULL;
 
 -- name: PendingScheduleCleanup :many
 SELECT r.session_id, c.run_id
