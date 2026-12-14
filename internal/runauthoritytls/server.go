@@ -21,7 +21,7 @@ import (
 
 const ALPN = "http/1.1"
 
-var invalid = errors.New("invalid run authority TLS credentials or identity")
+var errInvalid = errors.New("invalid run authority TLS credentials or identity")
 
 type ServerFiles struct {
 	CAPath         string `json:"ca_path"`
@@ -67,24 +67,24 @@ func (f ServerFiles) Valid() bool {
 // caller to reject accidental reuse across tenants and certificate roles.
 func ReadServer(f ServerFiles, gid int) (*tls.Config, [][32]byte, error) {
 	if !f.Valid() {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	ca, err := operatorfile.ReadCredential(f.CAPath, gid, true)
 	if err != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	cert, err := operatorfile.ReadCredential(f.CertPath, gid, true)
 	if err != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	key, err := operatorfile.ReadCredential(f.KeyPath, gid, false)
 	if err != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	defer clear(key)
 	client, err := operatorfile.ReadCredential(f.ClientCertFile, gid, true)
 	if err != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	return serverConfig(f.ServerName, f.ClientName, ca, cert, key, client)
 }
@@ -95,24 +95,24 @@ func serverConfig(serverName, clientName string, caPEM, serverPEM, keyPEM, clien
 	client := oneCertificate(clientPEM)
 	if ca == nil || !ca.BasicConstraintsValid || !ca.IsCA || ca.KeyUsage&x509.KeyUsageCertSign == 0 ||
 		!bytes.Equal(ca.RawIssuer, ca.RawSubject) || ca.CheckSignatureFrom(ca) != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	if !verifyLeaf(server, serverName, roots, x509.ExtKeyUsageServerAuth) || !verifyLeaf(client, clientName, roots, x509.ExtKeyUsageClientAuth) {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	keyBlock := onePEMBlock(keyPEM)
 	if keyBlock == nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	defer clear(keyBlock.Bytes)
 	if keyBlock.Type != "PRIVATE KEY" && keyBlock.Type != "EC PRIVATE KEY" && keyBlock.Type != "RSA PRIVATE KEY" {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	pair, err := tls.X509KeyPair(serverPEM, keyPEM)
 	if err != nil {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
@@ -121,7 +121,7 @@ func serverConfig(serverName, clientName string, caPEM, serverPEM, keyPEM, clien
 		SessionTicketsDisabled: true,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if hello.ServerName != serverName || !slices.Contains(hello.SupportedProtos, ALPN) {
-				return nil, invalid
+				return nil, errInvalid
 			}
 			return nil, nil
 		},
@@ -129,7 +129,7 @@ func serverConfig(serverName, clientName string, caPEM, serverPEM, keyPEM, clien
 			if state.NegotiatedProtocol != ALPN || len(state.PeerCertificates) != 1 ||
 				len(state.VerifiedChains) != 1 || len(state.VerifiedChains[0]) != 2 ||
 				!bytes.Equal(state.PeerCertificates[0].Raw, client.Raw) {
-				return invalid
+				return errInvalid
 			}
 			return nil
 		},
