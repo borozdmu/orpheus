@@ -24,6 +24,16 @@ func (q *Queries) ClearScheduleCleanup(ctx context.Context, runID uuid.UUID) err
 	return err
 }
 
+const deferCredentialRevocation = `-- name: DeferCredentialRevocation :exec
+UPDATE run_service_credentials SET revocation_retry_at = now() + interval '30 seconds'
+WHERE run_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) DeferCredentialRevocation(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deferCredentialRevocation, runID)
+	return err
+}
+
 const deferScheduleCleanup = `-- name: DeferScheduleCleanup :exec
 UPDATE run_service_credentials SET schedule_cleanup_retry_at = now() + interval '15 seconds'
 WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL
@@ -55,7 +65,7 @@ func (q *Queries) GetReportStageIntent(ctx context.Context, invocationID uuid.UU
 }
 
 const getServiceCredentials = `-- name: GetServiceCredentials :one
-SELECT run_id, invocation_id, access_context, scopes, ciphertext, revoked_at, schedule_cleanup_retry_at FROM run_service_credentials WHERE run_id = $1
+SELECT run_id, invocation_id, access_context, scopes, ciphertext, revoked_at, schedule_cleanup_retry_at, revocation_retry_at FROM run_service_credentials WHERE run_id = $1
 `
 
 func (q *Queries) GetServiceCredentials(ctx context.Context, runID uuid.UUID) (RunServiceCredential, error) {
@@ -69,6 +79,7 @@ func (q *Queries) GetServiceCredentials(ctx context.Context, runID uuid.UUID) (R
 		&i.Ciphertext,
 		&i.RevokedAt,
 		&i.ScheduleCleanupRetryAt,
+		&i.RevocationRetryAt,
 	)
 	return i, err
 }
@@ -189,7 +200,7 @@ func (q *Queries) LockScheduleInvocationRun(ctx context.Context, invocationID uu
 }
 
 const markCredentialsRevoked = `-- name: MarkCredentialsRevoked :exec
-UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1
+UPDATE run_service_credentials SET revoked_at=now(), revocation_retry_at=NULL WHERE run_id=$1
 `
 
 func (q *Queries) MarkCredentialsRevoked(ctx context.Context, runID uuid.UUID) error {
@@ -199,7 +210,7 @@ func (q *Queries) MarkCredentialsRevoked(ctx context.Context, runID uuid.UUID) e
 
 const markScheduleCleanupPending = `-- name: MarkScheduleCleanupPending :execrows
 UPDATE run_service_credentials
-SET revoked_at = now(), schedule_cleanup_retry_at = now()
+SET revoked_at = now(), revocation_retry_at = NULL, schedule_cleanup_retry_at = now()
 WHERE run_id = $1 AND invocation_id = $2 AND revoked_at IS NULL
 `
 
@@ -222,8 +233,12 @@ SELECT r.session_id, c.run_id,
         AND r.stop_reason IS NULL AND r.stop_method IS NULL) AS natural_completion
 FROM run_service_credentials c JOIN runs r ON r.id=c.run_id
 WHERE c.revoked_at IS NULL
+AND (c.revocation_retry_at IS NULL OR c.revocation_retry_at <= now())
 AND (r.status IN ('completed','failed','cancelled') OR r.cancel_requested_at IS NOT NULL)
-ORDER BY r.created_at, c.run_id LIMIT 100
+AND (r.status = 'completed' AND r.cancel_requested_at IS NULL
+     AND r.stop_reason IS NULL AND r.stop_method IS NULL
+     AND COALESCE(c.access_context->'assignment'->'schedule_text' <> 'null'::jsonb, false)) = $1::boolean
+ORDER BY COALESCE(c.revocation_retry_at, r.created_at), c.run_id LIMIT 100
 `
 
 type PendingCredentialRevocationsRow struct {
@@ -232,8 +247,9 @@ type PendingCredentialRevocationsRow struct {
 	NaturalCompletion *bool     `json:"natural_completion"`
 }
 
-func (q *Queries) PendingCredentialRevocations(ctx context.Context) ([]PendingCredentialRevocationsRow, error) {
-	rows, err := q.db.Query(ctx, pendingCredentialRevocations)
+// Route the queue by an already persisted hint only; never grant authority here.
+func (q *Queries) PendingCredentialRevocations(ctx context.Context, scheduleLane bool) ([]PendingCredentialRevocationsRow, error) {
+	rows, err := q.db.Query(ctx, pendingCredentialRevocations, scheduleLane)
 	if err != nil {
 		return nil, err
 	}

@@ -256,15 +256,37 @@ func (s *Store) SaveServiceCredentials(ctx context.Context, sid, rid uuid.UUID, 
 // delivery classification separately. A failed classification cannot keep a
 // token active or change an unknown cause into an explicit/adverse one.
 func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
-	rows, err := db.New(s.Pool).PendingCredentialRevocations(ctx)
+	// Always give ordinary and canceled runs their own work budget. A backlog
+	// of slow or unreachable scheduled issuers cannot consume it.
+	ordinaryErr := s.revokeCredentialLane(ctx, false)
+	scheduleErr := s.revokeCredentialLane(ctx, true)
+	return errors.Join(ordinaryErr, scheduleErr, s.ReconcileScheduleCleanup(ctx))
+}
+
+const revokeLaneBudget = 12 * time.Second
+
+func (s *Store) revokeCredentialLane(ctx context.Context, schedule bool) error {
+	lane, cancel := context.WithTimeout(ctx, revokeLaneBudget)
+	defer cancel()
+	q := db.New(s.Pool)
+	rows, err := q.PendingCredentialRevocations(lane, schedule)
 	if err != nil {
 		return err
 	}
 	var failures error
 	for _, row := range rows {
-		failures = errors.Join(failures, s.revokeStoppedRun(ctx, row.SessionID, row.RunID, row.NaturalCompletion != nil && *row.NaturalCompletion))
+		if lane.Err() != nil {
+			break
+		}
+		if err := s.revokeStoppedRun(lane, row.SessionID, row.RunID, row.NaturalCompletion != nil && *row.NaturalCompletion); err != nil {
+			// Use the parent context to persist a failed attempt even if its
+			// lane expired. Unattempted rows retain their prior priority.
+			write, done := context.WithTimeout(ctx, time.Second)
+			failures = errors.Join(failures, err, q.DeferCredentialRevocation(write, row.RunID))
+			done()
+		}
 	}
-	return errors.Join(failures, s.ReconcileScheduleCleanup(ctx))
+	return failures
 }
 
 // RevokeTerminalRunCredentials is also used by sandbox pause. Sharing this
@@ -376,18 +398,26 @@ func (s *Store) markScheduleCleanupPending(ctx context.Context, rid, invocation 
 // revoked. Unavailable proof never triggers a synthetically adverse revoke;
 // it leaves the occurrence non-deliverable pending a later exact proof.
 func (s *Store) ReconcileScheduleCleanup(ctx context.Context) error {
+	lane, cancel := context.WithTimeout(ctx, revokeLaneBudget)
+	defer cancel()
 	q := db.New(s.Pool)
-	rows, err := q.PendingScheduleCleanup(ctx)
+	rows, err := q.PendingScheduleCleanup(lane)
 	if err != nil {
 		return err
 	}
 	var failures error
 	for _, row := range rows {
-		if err := s.reconcileScheduleCleanup(ctx, row.SessionID, row.RunID); err != nil {
-			failures = errors.Join(failures, err, q.DeferScheduleCleanup(ctx, row.RunID))
-			continue
+		if lane.Err() != nil {
+			break
 		}
-		failures = errors.Join(failures, q.ClearScheduleCleanup(ctx, row.RunID))
+		err := s.reconcileScheduleCleanup(lane, row.SessionID, row.RunID)
+		write, done := context.WithTimeout(ctx, time.Second)
+		if err != nil {
+			failures = errors.Join(failures, err, q.DeferScheduleCleanup(write, row.RunID))
+		} else {
+			failures = errors.Join(failures, q.ClearScheduleCleanup(write, row.RunID))
+		}
+		done()
 	}
 	return failures
 }

@@ -167,6 +167,7 @@ type RunServiceCredential struct {
 	Ciphertext             string          `json:"ciphertext"`
 	RevokedAt              *time.Time      `json:"revoked_at"`
 	ScheduleCleanupRetryAt *time.Time      `json:"schedule_cleanup_retry_at"`
+	RevocationRetryAt      *time.Time      `json:"revocation_retry_at"`
 }
 
 type Session struct {
