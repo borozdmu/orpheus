@@ -739,6 +739,56 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if got.Agent != genericAgent || got.OperatorBinding.PolicyAgent != genericAgent || got.OperatorBinding.WorkspaceID != b.WorkspaceID || !got.LocalRetained || got.Kind != "private_group" || got.Policy.Actor.Namespace != groupActor.Namespace || got.Delivery.Actor.Namespace != actor.Namespace {
 		t.Fatal("generic Unicode retained projection lost exact enrolled identity")
 	}
+	// A different legitimate private recipient has a different DM and thread,
+	// but the same enrolled group. An authentic sender change must be distinct
+	// from a forged DM route, and must not reach credential issuance.
+	privateChange := a
+	changeGroup := *a.PrivateGroup
+	privateChange.PrivateGroup = &changeGroup
+	privateChange.Author.ID, privateChange.Author.PrincipalID = "11", "22"
+	privateChange.Readers = []agentcontract.Principal{privateChange.Author}
+	privateChange.Audience.ChannelID, privateChange.Delivery.Chat, privateChange.Delivery.Thread = "11", "11", uuid.NewString()
+	privateChange.PrivateGroup.Author.ID, privateChange.PrivateGroup.Author.PrincipalID = "11", "22"
+	privateChange.PrivateGroup.Readers = []agentcontract.Principal{privateChange.PrivateGroup.Author}
+	privateChange.InvocationID = uuid.New()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	changedAssignment, err := json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding := b
+	privateChangeBinding.InvocationID, privateChangeBinding.AssignmentDigest = privateChange.InvocationID.String(), privateChange.Confirmation.Digest
+	privateContinue := func(raw []byte) *http.Request {
+		t.Helper()
+		access := session.AccessContext{Assignment: new(json.RawMessage(raw)), InvocationID: privateChange.InvocationID, Subject: session.AccessSubject{Namespace: privateChange.Author.Namespace, ID: privateChange.Author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: privateChange.Confirmation.ObservedAt}
+		encoded, err := json.Marshal(map[string]any{"messages": body["messages"], "access_context": access, "schedule_agent_binding": privateChangeBinding})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := mk(encoded, uuid.NewString())
+		r.URL.Path += "/" + generic.SessionID.String() + "/runs"
+		if err := agentcontract.SignScheduleRequest(r, strings.Repeat("g", 40)); err != nil {
+			t.Fatal(err)
+		}
+		if err := agentcontract.SignAssignmentRequest(r, secret); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	beforePrivate := issueCalls.Load()
+	if denial := send(privateContinue(changedAssignment), 409); !bytes.Contains(denial, []byte(`"schedule_actor_changed"`)) {
+		t.Fatal("authenticated private recipient change did not request fresh sandbox")
+	}
+	forgedPrivate := bytes.Replace(changedAssignment, []byte(`"chat":"11"`), []byte(`"chat":"12"`), 1)
+	if bytes.Equal(forgedPrivate, changedAssignment) {
+		t.Fatal("fixture did not forge private route")
+	}
+	send(privateContinue(forgedPrivate), 403)
+	if issueCalls.Load() != beforePrivate {
+		t.Fatal("private actor/route change triggered issuance")
+	}
 	if err := db.New(s.Pool).MarkCredentialsRevoked(t.Context(), generic.RunID); err != nil {
 		t.Fatal(err)
 	}
@@ -799,6 +849,19 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		t.Fatal("same-scope actor change was not definite")
 	}
 	send(buildGroup(firstHuman, owned.SessionID, false), 403)
+	originalReaders := a.Readers
+	a.Readers = []agentcontract.Principal{firstHuman}
+	if denial := send(buildGroup(firstHuman, owned.SessionID, true), 409); !bytes.Contains(denial, []byte(`"schedule_session_stale"`)) {
+		t.Fatal("same human could expose old state to a different roster")
+	}
+	bot := agentcontract.Principal{Namespace: firstHuman.Namespace, ID: "12", PrincipalID: "29", BotID: "31"}
+	a.Readers = append([]agentcontract.Principal{bot}, originalReaders...)
+	if denial := send(buildGroup(firstHuman, owned.SessionID, true), 409); !bytes.Contains(denial, []byte(`"schedule_session_stale"`)) {
+		t.Fatal("same human could expose old state to a new bot")
+	}
+	// Presentation order alone does not split a legitimate owner/session.
+	a.Readers = []agentcontract.Principal{secondHuman, firstHuman}
+
 	if _, err := s.Admit(t.Context(), store.Admission{Key: uuid.New(), SessionID: owned.SessionID, RunID: owned.RunID, Messages: []session.TextMessage{{Text: "unsigned steer"}}, InputSubjects: []session.AccessSubject{{Namespace: firstHuman.Namespace, ID: firstHuman.ID}}}); err == nil || err.Error() != "schedule_admission_unconfirmed" {
 		t.Fatal("unsigned active append bypassed protected owner", err)
 	}

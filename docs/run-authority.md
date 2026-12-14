@@ -57,9 +57,14 @@ Later `CreateRun` must supply a new current signed assignment and purpose proof
 for the same outer human identity, group policy identity when present, connector,
 source, signed conversation and audience coordinates, retention class, operator
 placement and trusted session configuration. Current reader membership is checked
-fresh; it is not the owner. Same-owner continuations may resume that sandbox.
-Unsigned continuations and steering of an enrolled session are rejected; an
-ordinary, never-enrolled session keeps its existing behavior.
+fresh; it is not the owner. The signed human and bot sets must match the initial
+audience to reuse its history, regardless of order or same effective grant scope.
+Same-owner, same-audience continuations may resume that sandbox. Unsigned
+continuations and steering of an enrolled session are rejected; an ordinary,
+never-enrolled session keeps its existing behavior. Native Telegram corporate
+clients already queue follow-ups into new runs. Do not opt another client into
+this feature if it relies on in-flight `SendMessage`: an authenticated same-actor
+steer protocol is not implemented here.
 
 A fully verified different actor on the same protected route returns
 `409 schedule_actor_changed` before grant issuance, masking, replay, or session
@@ -104,10 +109,15 @@ Generic retained workers must independently verify current enrollment before
 confirm and renew. Provision only the matching worker's protected schedule
 configuration with `ORPHEUS_WORKER_SCHEDULE_CONFIG_FILE`,
 `ORPHEUS_WORKER_SCHEDULE_CONFIG_GID`, and the protected file's exact tenant ID
-via `ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT` (empty for single). Reuse the current
-operator key/anchor group inventory rules; never mount those files into an
-AgentBox or export their bytes. Workers do not open the Provider-facing Unix
-listener or load any TLS private key for it. If enrollment is missing or
+via `ORPHEUS_WORKER_SCHEDULE_CONFIG_TENANT` (empty for single). The worker file
+uses only `tenant_id`, `anchor_file`, `anchor_gid`, `api_credential_gid`,
+`schedule_key_files` (path/GID pairs), and `agent_profiles`; it is not the API's
+`schedule.json` and rejects `run_authority` or raw secrets. Put API HMAC and TLS
+credentials in their dedicated group, named by `api_credential_gid`, and the
+worker file in a different group. Ensure the worker's primary and supplementary
+GIDs do not include any API credential group. Reuse the protected purpose-key
+and anchor rules; never mount those files into AgentBox or export their bytes.
+Workers do not open the Provider-facing Unix listener or load its TLS keys. If enrollment is missing or
 changes, an opted-in lease fails closed, independent of Provider renewal.
 
 ### Operator provisioning

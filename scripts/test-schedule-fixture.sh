@@ -188,6 +188,15 @@ binding.update(agent='Проект α', policy_agent='Проект α', schedule
 original['bindings'].append(binding)
 print(json.dumps(original, ensure_ascii=False))
 PYFIX
+stage=check-worker-api-key-isolation
+worker_gid=58621
+api_credential_gid=58622
+printf '%s' '{"fixture":"worker verification only"}' | put worker-verification.json "$worker_gid"
+printf '%040d' 0 | tr 0 y | put api-private-hmac.key "$api_credential_gid"
+printf '%040d' 0 | tr 0 z | put api-private-tls.key "$api_credential_gid"
+check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-hmac.key"
+check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-tls.key"
+check_connector 58624 "$api_credential_gid" "$dir/api-private-hmac.key" "$dir/worker-verification.json"
 stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'

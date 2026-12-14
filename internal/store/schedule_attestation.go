@@ -137,6 +137,26 @@ func (s *Store) checkScheduleSessionAdmission(ctx context.Context, q db.DBTX, re
 	return s.compareScheduleOwner(original, first.ID, record, *a.AccessContext, a.RetainAssignment, a.ScheduleProof)
 }
 
+func sameScheduleRoster[T comparable](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[T]bool, len(a))
+	for _, v := range a {
+		if seen[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	for _, v := range b {
+		if !seen[v] {
+			return false
+		}
+		delete(seen, v)
+	}
+	return len(seen) == 0
+}
+
 func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid.UUID, record SessionRecord, access session.AccessContext, retained bool, proof *servicecredentials.ScheduleAdmissionProof) error {
 	p := origin.ScheduleProof
 	if p == nil || p.Path != "/api/v1/sessions" || proof.Path != "/api/v1/sessions/"+record.ID.String()+"/runs" || !s.validScheduleProof(origin, record, record.ID, first) ||
@@ -165,15 +185,31 @@ func (s *Store) compareScheduleOwner(origin servicecredentials.State, first uuid
 		return scheduleAdmissionDenied()
 	}
 	sameAudience := func(a, b agentcontract.Audience) bool {
-		return a.Kind == b.Kind && a.Instance == b.Instance && a.ChannelID == b.ChannelID && a.ChannelType == b.ChannelType
+		return a.Kind == b.Kind && a.Instance == b.Instance && a.ChannelID == b.ChannelID && a.ChannelType == b.ChannelType && a.Complete == b.Complete && sameScheduleRoster(a.Groups, b.Groups)
 	}
-	if original.Delivery.Connector != current.Delivery.Connector || original.Delivery.Source != current.Delivery.Source || original.Delivery.Chat != current.Delivery.Chat || original.Delivery.Thread != current.Delivery.Thread ||
-		!sameAudience(original.Audience, current.Audience) || !sameAudience(servicecredentials.SchedulePolicyAudience(original), servicecredentials.SchedulePolicyAudience(current)) ||
+	if original.Delivery.Connector != current.Delivery.Connector || original.Delivery.Source != current.Delivery.Source ||
+		!sameAudience(servicecredentials.SchedulePolicyAudience(original), servicecredentials.SchedulePolicyAudience(current)) ||
 		(original.PrivateGroup == nil) != (current.PrivateGroup == nil) {
 		return scheduleSessionStale()
 	}
-	if original.Author != current.Author || (original.PrivateGroup != nil && original.PrivateGroup.Author != current.PrivateGroup.Author) {
+	actorChanged := original.Author != current.Author || (original.PrivateGroup != nil && original.PrivateGroup.Author != current.PrivateGroup.Author)
+	if original.PrivateGroup != nil && actorChanged {
+		// Both assignments were independently verified above. Their structural
+		// private-group rule binds DM chat to the respective authenticated
+		// human, and binds both to the same enrolled group. An authentic new
+		// human necessarily has a different delivery chat/thread.
 		return scheduleActorChanged()
+	}
+	if original.Delivery.Chat != current.Delivery.Chat || original.Delivery.Thread != current.Delivery.Thread || !sameAudience(original.Audience, current.Audience) {
+		return scheduleSessionStale()
+	}
+	if actorChanged {
+		return scheduleActorChanged()
+	}
+	// Grant scope equality cannot authorize exposure of a reused sandbox or
+	// its history to a different human or bot audience. Ignore ordering only.
+	if !sameScheduleRoster(original.Readers, current.Readers) || (original.PrivateGroup != nil && !sameScheduleRoster(original.PrivateGroup.Readers, current.PrivateGroup.Readers)) {
+		return scheduleSessionStale()
 	}
 	return nil
 }

@@ -41,6 +41,18 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if err := a.validate(); err != nil {
 		return session.Acceptance{}, err
 	}
+	if a.Create == nil {
+		record, err := GetSession(ctx, s.Pool, a.SessionID, false)
+		if err != nil {
+			return session.Acceptance{}, err
+		}
+		a.policySession = &record
+		// Check before private-group continuation validation, credential issue,
+		// masking or replay, so an authenticated actor change is definite.
+		if err := s.checkScheduleSessionAdmission(ctx, s.Pool, record, a); err != nil {
+			return session.Acceptance{}, err
+		}
+	}
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
 		task, err := agentcontract.Decode(*a.AccessContext.Assignment)
 		if err != nil {
@@ -59,18 +71,7 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if a.Create != nil {
 		enabled = s.Profiles.Profiles[a.Create.Configuration.Agent.Profile].MaskInput
 	} else {
-		record, err := GetSession(ctx, s.Pool, a.SessionID, false)
-		if err != nil {
-			return session.Acceptance{}, err
-		}
-		enabled = record.Configuration.InputMasked
-		a.policySession = &record
-		// A protected session's first accepted signed owner is immutable. Check
-		// before issue, masking, or idempotency so a definite actor mismatch
-		// carries no provider grant or session mutation.
-		if err := s.checkScheduleSessionAdmission(ctx, s.Pool, record, a); err != nil {
-			return session.Acceptance{}, err
-		}
+		enabled = a.policySession.Configuration.InputMasked
 	}
 	if a.ScheduleProof != nil {
 		var profile string
