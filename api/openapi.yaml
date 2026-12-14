@@ -2238,6 +2238,14 @@ paths:
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
                 - in: header
+                  name: X-Orpheus-Schedule-Body-Key-ID
+                  description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+                  schema: {type: string, maxLength: 128}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-SHA256
+                  description: Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
                   name: X-Orpheus-Schedule-Request
                   description: Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
                   required: false
@@ -2806,6 +2814,14 @@ paths:
                   description: Origin connector signature over the full ordinary assignment request and target path.
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Key-ID
+                  description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+                  schema: {type: string, maxLength: 128}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-SHA256
+                  description: Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
                 - in: header
                   name: X-Orpheus-Schedule-Request
                   description: Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
