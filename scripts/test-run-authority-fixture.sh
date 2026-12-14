@@ -12,8 +12,26 @@ go test -race -c -tags=integration,schedulefixture,authorityfixture \
   -o "$RUNNER_TEMP/run-authority-postgres.test" ./internal/httpserver
 
 fixture_bin=$(sudo -n mktemp -d /var/lib/orpheus-authority-bin.XXXXXXXX)
-[[ $fixture_bin =~ ^/var/lib/orpheus-authority-bin\.[A-Za-z0-9]+$ ]]
-trap 'sudo -n rm -rf -- "$fixture_bin"' EXIT
+fixture_identity() {
+  local resolved owner
+  [[ $fixture_bin =~ ^/var/lib/orpheus-authority-bin\.[A-Za-z0-9]+$ && -d $fixture_bin && ! -L $fixture_bin ]] || return 1
+  resolved=$(realpath -e -- "$fixture_bin") || return 1
+  [[ $resolved == "$fixture_bin" ]] || return 1
+  owner=$(stat -c '%u' -- "$fixture_bin") || return 1
+  [[ $owner == 0 ]] || return 1
+  stat -c '%d:%i' -- "$fixture_bin"
+}
+original_identity=$(fixture_identity)
+readonly fixture_bin original_identity
+cleanup_fixture() {
+  local current_identity
+  if ! current_identity=$(fixture_identity) || [[ $current_identity != "$original_identity" ]]; then
+    printf '%s\n' 'Refusing to remove a changed authority fixture directory.' >&2
+    return 1
+  fi
+  sudo -n rm -rf -- "$fixture_bin"
+}
+trap cleanup_fixture EXIT
 sudo -n chmod 0755 "$fixture_bin"
 sudo -n install -m 0555 -- "$RUNNER_TEMP/run-authority.test" "$RUNNER_TEMP/run-authority-postgres.test" "$fixture_bin"
 
