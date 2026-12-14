@@ -14,14 +14,14 @@ Core sends `completion` only once it can independently revalidate the exact acce
 
 Typed revoke responses are exactly `{revoked:true,cleanup:"pending"|"confirmed"|"adverse"}`.
 A bare `{revoked:true}` is sufficient only for bare revoke. If initial typed
-revocation is rejected or no typed acknowledgement is confirmed, Core immediately
-attempts a bare revoke with a separate bounded deadline. It does not enqueue a
-promotion after a confirmed bare fallback. If both calls fail, the unrevoked
-local row remains queued for retry. Once Provider acknowledges `pending`, no
-later failed reconciliation sends a bare revoke: the token is already revoked.
-Only `confirmed` or a durable `adverse` denial retires reconciliation. HTTP
-errors, malformed replies, and `pending` retain the retry marker; `adverse`
-never authorizes delivery.
+revocation is rejected or no typed acknowledgement is confirmed, Core retries
+the same typed request and stable lifecycle UUID. It never writes an adverse
+revocation from an ambiguous transport failure. A failed retry leaves the durable
+terminal row queued. Once Provider acknowledges `pending`, failed reconciliation
+retains the retry marker; `confirmed` or `adverse` retires it, and `adverse`
+never authorizes delivery. A zero-row update is checked against the exact local
+row and, if already cleared, independently refreshed Provider disposition. A
+missing or still-unknown latch is not success and cannot be reopened as pending.
 
 Deploy the paired Provider and all Core workers before enabling the opt-in. Do not mix old workers whose pause sends untyped revoke with a new cleanup writer. The database down migration refuses to discard unresolved reconciliation rows; completion of those rows and operational drain are required to roll back.
 

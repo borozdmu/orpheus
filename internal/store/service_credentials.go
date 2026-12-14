@@ -307,22 +307,17 @@ func (s *Store) revokeStoppedRun(ctx context.Context, sid, rid uuid.UUID, natura
 	var needsReconciliation bool
 	for code, entry := range state.Entries {
 		if code == "kord" && pending {
-			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			ack, typedErr := s.CredentialClient.RevokePendingSchedule(call, entry.Config, state.Context.InvocationID, entry.Grant, metadata)
-			cancel()
-			if typedErr == nil {
-				needsReconciliation = ack == servicecredentials.CleanupPending
+			ack, err := s.revokePendingSchedule(ctx, entry, state.Context.InvocationID, metadata)
+			if err != nil && ctx.Err() == nil {
+				// Provider may already have committed native revocation. A bare
+				// retry would irreversibly erase a legitimate pending disposition.
+				ack, err = s.revokePendingSchedule(ctx, entry, state.Context.InvocationID, metadata)
+			}
+			if err != nil {
+				revokeErr = errors.Join(revokeErr, err)
 				continue
 			}
-			// No affirmative evidence the first call revoked the token. Use
-			// the independent bare revoke immediately, with its own deadline.
-			// Never schedule promotion after a successful bare fallback.
-			fallback, cancelFallback := context.WithTimeout(ctx, 5*time.Second)
-			err := s.CredentialClient.Revoke(fallback, entry.Config, code, state.Context.InvocationID, entry.Grant)
-			cancelFallback()
-			if err != nil {
-				revokeErr = errors.Join(revokeErr, typedErr, err)
-			}
+			needsReconciliation = ack == servicecredentials.CleanupPending
 			continue
 		}
 		call, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -334,9 +329,47 @@ func (s *Store) revokeStoppedRun(ctx context.Context, sid, rid uuid.UUID, natura
 		return revokeErr
 	}
 	if needsReconciliation {
-		return q.MarkScheduleCleanupPending(ctx, rid)
+		return s.markScheduleCleanupPending(ctx, rid, state.Context.InvocationID, state.Entries["kord"], metadata)
 	}
 	return q.MarkCredentialsRevoked(ctx, rid)
+}
+
+func (s *Store) revokePendingSchedule(ctx context.Context, entry servicecredentials.Entry, invocation uuid.UUID, metadata servicecredentials.ScheduleCleanupPending) (servicecredentials.CleanupDisposition, error) {
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return s.CredentialClient.RevokePendingSchedule(call, entry.Config, invocation, entry.Grant, metadata)
+}
+
+func (s *Store) markScheduleCleanupPending(ctx context.Context, rid, invocation uuid.UUID, entry servicecredentials.Entry, metadata servicecredentials.ScheduleCleanupPending) error {
+	q := db.New(s.Pool)
+	n, err := q.MarkScheduleCleanupPending(ctx, db.MarkScheduleCleanupPendingParams{RunID: rid, InvocationID: invocation})
+	if err != nil || n == 1 {
+		return err
+	}
+	unknown := session.Problem(503, "schedule_cleanup_unconfirmed", "The durable cleanup disposition could not be confirmed.")
+	current, err := q.GetServiceCredentials(ctx, rid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unknown
+	}
+	if err != nil {
+		return err
+	}
+	if current.InvocationID != invocation || current.RevokedAt == nil {
+		return unknown
+	}
+	if current.ScheduleCleanupRetryAt != nil {
+		return nil
+	}
+	// Never reopen cleared state. The same typed Provider identity can tell
+	// a confirmed/adverse race from an inconsistent local cleanup disposition.
+	ack, err := s.revokePendingSchedule(ctx, entry, invocation, metadata)
+	if err != nil {
+		return err
+	}
+	if ack == servicecredentials.CleanupConfirmed || ack == servicecredentials.CleanupAdverse {
+		return nil
+	}
+	return unknown
 }
 
 // ReconcileScheduleCleanup only reads rows whose native token was already
