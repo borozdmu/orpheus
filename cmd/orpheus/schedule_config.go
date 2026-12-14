@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,11 +19,12 @@ import (
 )
 
 type tenantScheduleSettings struct {
-	TenantID   string                                            `json:"tenant_id"`
-	AnchorFile string                                            `json:"anchor_file"`
-	AnchorGID  string                                            `json:"anchor_gid"`
-	Secrets    map[string]servicecredentials.ScheduleKeyLocation `json:"secrets"`
-	Profiles   map[string]string                                 `json:"agent_profiles"`
+	RunAuthority *runAuthoritySettings                             `json:"run_authority"`
+	TenantID     string                                            `json:"tenant_id"`
+	AnchorFile   string                                            `json:"anchor_file"`
+	AnchorGID    string                                            `json:"anchor_gid"`
+	Secrets      map[string]servicecredentials.ScheduleKeyLocation `json:"secrets"`
+	Profiles     map[string]string                                 `json:"agent_profiles"`
 }
 
 type tenantScheduleApproval struct {
@@ -258,9 +258,7 @@ func readTenantScheduleSettings(path, gid, tenant string) (*tenantScheduleSettin
 		return nil, err
 	}
 	var settings tenantScheduleSettings
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&settings) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) || settings.TenantID != tenant {
+	if jsonv2.Unmarshal(raw, &settings, jsonv2.RejectUnknownMembers(true)) != nil || settings.TenantID != tenant {
 		return nil, invalid
 	}
 	return &settings, nil
@@ -282,17 +280,19 @@ func readSharedScheduleSettings(root, gid, tenant string) (*tenantScheduleSettin
 
 // Workers do not call this function. Only config metadata (never a key value)
 // may come from the process environment.
-func configureSingleTenantSchedule(s *store.Store) {
+func configureSingleTenantSchedule(s *store.Store) *privateServer {
 	path, gid := os.Getenv("ORPHEUS_SCHEDULE_CONFIG_FILE"), os.Getenv("ORPHEUS_SCHEDULE_CONFIG_GID")
 	if path == "" && gid == "" {
-		return
+		return nil
 	}
 	settings, err := readTenantScheduleSettings(path, gid, "")
 	if err != nil {
 		slog.Warn("Schedule admission unavailable: operator configuration did not validate")
-		return
+		return nil
 	}
 	const tenant = "single"
-	approved := inspectTenantSchedules(map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}, gid)
+	tenants := map[string]tenantSettings{tenant: {APIKeys: s.Settings.PublicAPIKeys, ReadOnlyAPIKeys: s.Settings.ReadOnlyAPIKeys, Encryption: s.Settings.EnvEncryptionKey, Schedule: settings}}
+	approved := inspectTenantSchedules(tenants, gid)
 	configureSchedule(s, tenant, settings, approved[tenant])
+	return configureRunAuthority(s, tenant, inspectRunAuthority(tenants, approved, gid)[tenant])
 }

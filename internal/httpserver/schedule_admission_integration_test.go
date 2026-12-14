@@ -1,15 +1,25 @@
-//go:build integration
+//go:build linux && integration && schedulefixture && authorityfixture
 
 package httpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +28,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/config"
+	"github.com/orpheus-agents/orpheus/internal/runauthoritytls"
+	"github.com/orpheus-agents/orpheus/internal/runauthoritytls/testfixture"
 	"github.com/orpheus-agents/orpheus/internal/schedulewire"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
@@ -33,7 +45,7 @@ import (
 // containing 40 repetitions of s, p, w, and r for purpose, private, bearer, rotation.
 func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR") != "1" {
-		t.Skip("requires synthetic CI root-owned operator anchor")
+		t.Fatal("required synthetic CI root-owned operator anchor is missing")
 	}
 	server, s := testServer(t)
 	secret := strings.Repeat("w", 40)
@@ -202,7 +214,8 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	var challenge [32]byte
 	challenge[0] = 1
-	req := store.LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: store.LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: "55555555-5555-4555-8555-555555555555", Credential: "synthetic-token", AssignmentDigest: a.Confirmation.Digest}
+	req := store.LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: store.LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: "55555555-5555-4555-8555-555555555555", AssignmentDigest: a.Confirmation.Digest}
+	req.CredentialProof = fixtureCredentialProof(req, "synthetic-token")
 	snapshot, err := s.SnapshotLocalScheduleAssignment(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -221,6 +234,106 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	send(rotatedReplay, 403)
 	s.Schedule = originalVerifier
+	_, foreignStore := testServer(t)
+	foreignStore.Schedule = originalVerifier
+	path := os.Getenv("ORPHEUS_TEST_VALIDATED_AUTHORITY_SOCKET")
+	if !filepath.IsAbs(path) || os.Geteuid() == 0 {
+		t.Fatal("mandatory signed fixture requires validated inherited descriptors and non-root Core")
+	}
+	fixtureAuthority(t, 3, path, "signed", s, testAuthorityRequestKey, testAuthorityResponseKey)
+	fixtureAuthority(t, 4, filepath.Join(filepath.Dir(path), "foreign.sock"), "foreign", foreignStore, [32]byte{7}, [32]byte{8})
+	file := os.NewFile(5, "signed-fixture-ipc")
+	conn, err := net.FileConn(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	local := &http.Client{Transport: fixtureProviderBridge{conn: conn, reader: bufio.NewReader(conn)}, Timeout: 5 * time.Second}
+	exchange := func(tenant string, signing [32]byte, probe store.LocalScheduleSnapshotRequest, status int) schedulewire.SnapshotV2 {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{
+			"request_id": probe.RequestID.String(), "challenge": hex.EncodeToString(probe.Challenge[:]), "purpose": probe.Purpose,
+			"invocation_id": probe.InvocationID.String(), "credential_id": probe.CredentialID, "credential_proof": hex.EncodeToString(probe.CredentialProof[:]), "assignment_digest": probe.AssignmentDigest,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+testfixture.ServerFiles(filepath.Dir(path), tenant).ServerName+runAuthorityPath, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signAuthorityRequest(r, signing, body)
+		resp, err := local.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != status {
+			t.Fatalf("authority got %d want %d (read: %v)", resp.StatusCode, status, err)
+		}
+		mac := resp.Header.Get(runAuthorityResponseMAC)
+		if status != http.StatusOK {
+			if mac != "" || len(raw) != 0 {
+				t.Fatal("error leaked proof/details")
+			}
+			return schedulewire.SnapshotV2{}
+		}
+		expected := runAuthorityMAC(testAuthorityResponseKey, "orpheus.run-authority.response.v1\n", raw)
+		decodedMAC, err := hex.DecodeString(mac)
+		if err != nil || !hmac.Equal(decodedMAC, expected) || bytes.Contains(raw, []byte(hex.EncodeToString(probe.CredentialProof[:]))) || bytes.Contains(raw, []byte("synthetic-token")) {
+			t.Fatal("missing authentication or credential leak")
+		}
+		wire, err := schedulewire.DecodeV2(raw)
+		if err != nil || wire.RequestID != probe.RequestID.String() || wire.Challenge != hex.EncodeToString(probe.Challenge[:]) || wire.InvocationID != probe.InvocationID.String() || wire.CredentialID != probe.CredentialID || wire.AssignmentDigest != probe.AssignmentDigest {
+			t.Fatal("mismatched invocation assertion")
+		}
+		return wire
+	}
+	resolve := func(tenant string, signing [32]byte, probe store.LocalScheduleSnapshotRequest, status int, token ...string) schedulewire.SnapshotV2 {
+		t.Helper()
+		value := "synthetic-token"
+		if len(token) != 0 {
+			value = token[0]
+		}
+		probe.RequestID = uuid.New()
+		_, _ = rand.Read(probe.Challenge[:])
+		probe.CredentialProof = fixtureCredentialProof(probe, value)
+		return exchange(tenant, signing, probe, status)
+	}
+	got := resolve("signed", testAuthorityRequestKey, req, http.StatusOK)
+	staleProof := req
+	staleProof.Challenge[0] ^= 0x80
+	exchange("signed", testAuthorityRequestKey, staleProof, http.StatusForbidden)
+	staleProof = req
+	staleProof.RequestID = uuid.New()
+	exchange("signed", testAuthorityRequestKey, staleProof, http.StatusForbidden)
+	wantRoute := schedulewire.DeliveryRoute{Connector: a.Delivery.Connector, Source: a.Delivery.Source, Chat: a.Delivery.Chat, Thread: a.Delivery.Thread}
+	if got.OperatorBinding.WorkspaceID != b.WorkspaceID || got.Delivery.Actor.ID != a.Author.ID || got.DeliveryRoute != wantRoute {
+		t.Fatal("authenticated authority differs from signed receipt")
+	}
+	forgedState := state
+	forgedProof := *state.ScheduleProof
+	forgedProof.Binding.WorkspaceID = "11111111-1111-4111-8111-111111111111"
+	forgedState.ScheduleProof = &forgedProof
+	if err := s.SaveServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID, forgedState); err != nil {
+		t.Fatal(err)
+	}
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden)
+	if err := s.SaveServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID, state); err != nil {
+		t.Fatal(err)
+	}
+	resolve("signed", [32]byte{7}, req, http.StatusUnauthorized)
+	resolve("foreign", [32]byte{7}, req, http.StatusForbidden)
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, "borrowed-token")
+	mismatch := req
+	mismatch.AssignmentDigest = strings.Repeat("a", 64)
+	resolve("signed", testAuthorityRequestKey, mismatch, http.StatusForbidden)
+	public, header, publicBody := requestHTTP(t, server, http.MethodPost, runAuthorityPath, testAuthorityBody, "key", "")
+	if public != http.StatusNotFound || header.Get(runAuthorityResponseMAC) != "" || bytes.Contains(publicBody, []byte(wantRoute.Thread)) || bytes.Contains(publicBody, []byte(`"delivery_route"`)) {
+		t.Fatalf("public API exposed authority: %d", public)
+	}
 	if snapshot.OperatorBinding != b || snapshot.Delivery.Actor != snapshot.Policy.Actor {
 		t.Fatal("incorrect snapshot")
 	}
@@ -236,17 +349,18 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if err != nil || decodedWire.OperatorBinding.WorkspaceID != b.WorkspaceID || decodedWire.OperatorBinding.GenerationID != b.GenerationID {
 		t.Fatal("wire lost operator binding")
 	}
-	req.Credential = "wrong"
+	req.CredentialProof = fixtureCredentialProof(req, "wrong")
 	if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), req); err == nil {
 		t.Fatal("wrong bearer accepted")
 	}
-	req.Credential = "synthetic-token"
+	req.CredentialProof = fixtureCredentialProof(req, "synthetic-token")
 	if err := db.New(s.Pool).MarkCredentialsRevoked(t.Context(), accepted.RunID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), req); err == nil {
 		t.Fatal("revoked grant accepted")
 	}
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden)
 	// An ordinary run admitted with no proof remains usable, but its unsigned
 	// CreateSession configuration cannot acquire schedule authority later.
 	a.InvocationID = uuid.New()
@@ -285,6 +399,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	legacySnapshot := req
 	legacySnapshot.InvocationID, legacySnapshot.AssignmentDigest = a.InvocationID, a.Confirmation.Digest
+	resolve("signed", testAuthorityRequestKey, legacySnapshot, http.StatusForbidden)
 	if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), legacySnapshot); err == nil {
 		t.Fatal("unsigned active legacy run acquired schedule authority")
 	}
@@ -433,8 +548,22 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	req.InvocationID = a.InvocationID
-	req.AssignmentDigest = a.Confirmation.Digest
+	privateState, err := s.ServiceCredentials(t.Context(), privateAccepted.SessionID, privateAccepted.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateGrant := privateState.Entries["kord"]
+	privateGrant.Grant.AccessToken, privateGrant.Grant.CredentialID = "different-synthetic-token", uuid.NewString()
+	privateState.Entries["kord"] = privateGrant
+	if err := s.SaveServiceCredentials(t.Context(), privateAccepted.SessionID, privateAccepted.RunID, privateState); err != nil {
+		t.Fatal(err)
+	}
+	borrowed := req // The old bearer is real, but is not this invocation's current grant.
+	borrowed.InvocationID, borrowed.AssignmentDigest, borrowed.CredentialID = a.InvocationID, a.Confirmation.Digest, privateGrant.Grant.CredentialID
+	resolve("signed", testAuthorityRequestKey, borrowed, http.StatusForbidden)
+	req.InvocationID, req.AssignmentDigest = a.InvocationID, a.Confirmation.Digest
+	req.CredentialID = privateGrant.Grant.CredentialID
+	req.CredentialProof = fixtureCredentialProof(req, privateGrant.Grant.AccessToken)
 	privateSnapshot, err := s.SnapshotLocalScheduleAssignment(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -442,4 +571,65 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if privateSnapshot.Kind != "private_group" || privateSnapshot.Delivery.Audience.ChannelID != "10" || privateSnapshot.Policy.Audience.ChannelID != "-70" || privateSnapshot.Delivery.Actor.Namespace == privateSnapshot.Policy.Actor.Namespace {
 		t.Fatal("policy and delivery conflated")
 	}
+	privateWire := resolve("signed", testAuthorityRequestKey, req, http.StatusOK, privateGrant.Grant.AccessToken)
+	if privateWire.Delivery.Audience.ChannelID != "10" || privateWire.Policy.Audience.ChannelID != "-70" || privateWire.DeliveryRoute.Chat != "10" || privateWire.Delivery.Actor.Namespace == privateWire.Policy.Actor.Namespace {
+		t.Fatal("wire conflated delivery and policy")
+	}
+	if _, err := s.Cancel(t.Context(), privateAccepted.SessionID, privateAccepted.RunID); err != nil {
+		t.Fatal(err)
+	}
+	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, privateGrant.Grant.AccessToken)
+}
+
+func fixtureCredentialProof(req store.LocalScheduleSnapshotRequest, token string) [32]byte {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = fmt.Fprintf(mac, "orpheus.run-authority.credential.v1\n%s\n%x\n%s\n%s\n%s", req.RequestID, req.Challenge, req.InvocationID, req.CredentialID, req.AssignmentDigest)
+	return [32]byte(mac.Sum(nil))
+}
+
+// A private, inherited socketpair connects test assertions to a separate
+// synthetic Provider UID, which alone can read its TLS client private key.
+// This bridge is not a service, production transport, listener, or fallback.
+type fixtureProviderBridge struct {
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func (b fixtureProviderBridge) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer func() { _ = req.Body.Close() }()
+	if err := b.conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, err
+	}
+	if err := req.Write(b.conn); err != nil {
+		return nil, err
+	}
+	return http.ReadResponse(b.reader, req)
+}
+
+func fixtureAuthority(t *testing.T, fd uintptr, path, tenant string, s *store.Store, request, response [32]byte) {
+	t.Helper()
+	f := os.NewFile(fd, "validated-activated-"+strconv.FormatUint(uint64(fd), 10))
+	listener, err := net.FileListener(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listener.Addr().Network() != "unix" || listener.Addr().String() != path {
+		_ = listener.Close()
+		t.Fatal("fixture did not inherit the validated Unix descriptor")
+	}
+	config, _, err := runauthoritytls.ReadServer(testfixture.ServerFiles(filepath.Dir(path), tenant), os.Getegid())
+	if err != nil {
+		_ = listener.Close()
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: RunAuthorityHandler(s, request, response), ReadHeaderTimeout: time.Second}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(tls.NewListener(listener, config)) }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		if err := <-done; err != http.ErrServerClosed {
+			t.Errorf("authority listener: %v", err)
+		}
+	})
 }

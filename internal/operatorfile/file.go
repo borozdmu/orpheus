@@ -72,11 +72,28 @@ func secureDirectory(fd int) bool {
 }
 
 func Valid(info os.FileInfo, gid int) bool {
+	return rootRegular(info) && int(info.Sys().(*syscall.Stat_t).Gid) == gid && info.Mode().Perm() == 0640
+}
+
+func rootRegular(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == 0 && int(st.Gid) == gid && st.Nlink == 1 && info.Mode().IsRegular() && info.Mode().Perm() == 0640 && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
+	return ok && st.Uid == 0 && st.Nlink == 1 && info.Mode().IsRegular() && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0
 }
 
 func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
+	return read(path, gid, minSize, maxSize, Valid)
+}
+
+// ReadCredential reads an immutable root-provisioned PEM file. Only public
+// material may be world-readable; private keys must be in the service GID.
+func ReadCredential(path string, gid int, public bool) ([]byte, error) {
+	return read(path, gid, 1, 16<<10, func(info os.FileInfo, gid int) bool {
+		return rootRegular(info) && (public && info.Mode().Perm() == 0444 ||
+			info.Mode().Perm() == 0440 && int(info.Sys().(*syscall.Stat_t).Gid) == gid)
+	})
+}
+
+func read(path string, gid, minSize, maxSize int, valid func(os.FileInfo, int) bool) ([]byte, error) {
 	if os.Geteuid() == 0 || gid <= 0 {
 		return nil, ErrUnsafe
 	}
@@ -92,7 +109,7 @@ func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
 	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	before, err := f.Stat()
-	if err != nil || !Valid(before, gid) || !NoExtendedACL(f) || before.Size() < int64(minSize) || before.Size() > int64(maxSize) {
+	if err != nil || !valid(before, gid) || !NoExtendedACL(f) || before.Size() < int64(minSize) || before.Size() > int64(maxSize) {
 		return nil, ErrUnsafe
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, int64(maxSize)+1))
@@ -100,7 +117,7 @@ func Read(path string, gid, minSize, maxSize int) ([]byte, error) {
 		return nil, ErrUnsafe
 	}
 	after, err := f.Stat()
-	if err != nil || !Valid(after, gid) || !NoExtendedACL(f) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+	if err != nil || !valid(after, gid) || !NoExtendedACL(f) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
 		return nil, ErrUnsafe
 	}
 	named, err := os.Lstat(path)

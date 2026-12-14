@@ -22,15 +22,126 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
-// Defines values for ResolveRunAuthority200JSONResponseBodySchema.
+// Defines values for AudienceChannelType.
 const (
-	RunAuthorityV1 ResolveRunAuthority200JSONResponseBodySchema = "run-authority.v1"
+	D               AudienceChannelType = "D"
+	O               AudienceChannelType = "O"
+	P               AudienceChannelType = "P"
+	SkillumPrivate  AudienceChannelType = "skillum-private"
+	TelegramManaged AudienceChannelType = "telegram-managed"
+	TelegramPrivate AudienceChannelType = "telegram-private"
 )
 
-// Valid indicates whether the value is a known member of the ResolveRunAuthority200JSONResponseBodySchema enum.
-func (e ResolveRunAuthority200JSONResponseBodySchema) Valid() bool {
+// Valid indicates whether the value is a known member of the AudienceChannelType enum.
+func (e AudienceChannelType) Valid() bool {
 	switch e {
-	case RunAuthorityV1:
+	case D:
+		return true
+	case O:
+		return true
+	case P:
+		return true
+	case SkillumPrivate:
+		return true
+	case TelegramManaged:
+		return true
+	case TelegramPrivate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AudienceComplete.
+const (
+	True AudienceComplete = true
+)
+
+// Valid indicates whether the value is a known member of the AudienceComplete enum.
+func (e AudienceComplete) Valid() bool {
+	switch e {
+	case True:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AudienceKind.
+const (
+	Exact       AudienceKind = "exact"
+	TeamCurrent AudienceKind = "team-current"
+)
+
+// Valid indicates whether the value is a known member of the AudienceKind enum.
+func (e AudienceKind) Valid() bool {
+	switch e {
+	case Exact:
+		return true
+	case TeamCurrent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ResolveRequestPurpose.
+const (
+	ResolveRequestPurposeScheduleAssignment ResolveRequestPurpose = "schedule_assignment"
+)
+
+// Valid indicates whether the value is a known member of the ResolveRequestPurpose enum.
+func (e ResolveRequestPurpose) Valid() bool {
+	switch e {
+	case ResolveRequestPurposeScheduleAssignment:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SnapshotKind.
+const (
+	Ordinary     SnapshotKind = "ordinary"
+	PrivateGroup SnapshotKind = "private_group"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotKind enum.
+func (e SnapshotKind) Valid() bool {
+	switch e {
+	case Ordinary:
+		return true
+	case PrivateGroup:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SnapshotPurpose.
+const (
+	SnapshotPurposeScheduleAssignment SnapshotPurpose = "schedule_assignment"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotPurpose enum.
+func (e SnapshotPurpose) Valid() bool {
+	switch e {
+	case SnapshotPurposeScheduleAssignment:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SnapshotSchema.
+const (
+	ScheduleAssignmentV2 SnapshotSchema = "schedule_assignment.v2"
+)
+
+// Valid indicates whether the value is a known member of the SnapshotSchema enum.
+func (e SnapshotSchema) Valid() bool {
+	switch e {
+	case ScheduleAssignmentV2:
 		return true
 	default:
 		return false
@@ -39,34 +150,123 @@ func (e ResolveRunAuthority200JSONResponseBodySchema) Valid() bool {
 
 // Audience defines model for Audience.
 type Audience struct {
-	ChannelID   string `json:"channel_id"`
-	ChannelType string `json:"channel_type"`
-	Complete    bool   `json:"complete"`
+	ChannelID   string              `json:"channel_id"`
+	ChannelType AudienceChannelType `json:"channel_type"`
+	Complete    AudienceComplete    `json:"complete"`
 	Groups      []struct {
 		Instance string `json:"instance"`
 		Revision string `json:"revision"`
 		TeamID   string `json:"team_id"`
 	} `json:"groups"`
-	Instance string `json:"instance"`
-	Kind     string `json:"kind"`
+	Instance string       `json:"instance"`
+	Kind     AudienceKind `json:"kind"`
 }
 
-// ResolveRunAuthorityJSONBody defines parameters for ResolveRunAuthority.
-type ResolveRunAuthorityJSONBody struct {
-	Credential   string             `json:"credential"`
-	InvocationID openapi_types.UUID `json:"invocation_id"`
-	RunID        openapi_types.UUID `json:"run_id"`
+// AudienceChannelType defines model for Audience.ChannelType.
+type AudienceChannelType string
+
+// AudienceComplete defines model for Audience.Complete.
+type AudienceComplete bool
+
+// AudienceKind defines model for Audience.Kind.
+type AudienceKind string
+
+// DeliveryRoute Signed assignment coordinates, not a separately verified transport-native destination. Never interpret thread as a Telegram topic ID.
+type DeliveryRoute struct {
+	Chat      string `json:"chat"`
+	Connector string `json:"connector"`
+	Source    string `json:"source"`
+
+	// Thread May be empty. Neither an empty value nor a conversation ID proves a transport topic.
+	Thread string `json:"thread"`
 }
 
-// ResolveRunAuthority200JSONResponseBodySchema defines parameters for ResolveRunAuthority.
-type ResolveRunAuthority200JSONResponseBodySchema string
+// Hex256 defines model for Hex256.
+type Hex256 = string
+
+// OperatorBinding defines model for OperatorBinding.
+type OperatorBinding struct {
+	DeploymentID      openapi_types.UUID `json:"deployment_id"`
+	GenerationID      openapi_types.UUID `json:"generation_id"`
+	InstanceID        openapi_types.UUID `json:"instance_id"`
+	OperatorBindingID openapi_types.UUID `json:"operator_binding_id"`
+	PolicyAgent       string             `json:"policy_agent"`
+	WorkspaceID       openapi_types.UUID `json:"workspace_id"`
+}
+
+// ResolveRequest defines model for ResolveRequest.
+type ResolveRequest struct {
+	AssignmentDigest Hex256 `json:"assignment_digest"`
+
+	// Challenge Nonzero private random 32-byte challenge generated by Provider.
+	Challenge    Hex256             `json:"challenge"`
+	CredentialID openapi_types.UUID `json:"credential_id"`
+
+	// CredentialProof HMAC-SHA256 keyed by the exact run token bytes. The message is the ASCII domain orpheus.run-authority.credential.v1 followed by LF, then request_id, challenge, invocation_id, credential_id and assignment_digest in canonical lower-case wire form, separated by LF with no trailing LF. Never transmit the run token.
+	CredentialProof Hex256                `json:"credential_proof"`
+	InvocationID    openapi_types.UUID    `json:"invocation_id"`
+	Purpose         ResolveRequestPurpose `json:"purpose"`
+
+	// RequestID Non-nil canonical UUID v4 generated by Provider.
+	RequestID openapi_types.UUID `json:"request_id"`
+}
+
+// ResolveRequestPurpose defines model for ResolveRequest.Purpose.
+type ResolveRequestPurpose string
+
+// Side defines model for Side.
+type Side struct {
+	Actor    Subject   `json:"actor"`
+	Audience Audience  `json:"audience"`
+	Readers  []Subject `json:"readers"`
+}
+
+// Snapshot defines model for Snapshot.
+type Snapshot struct {
+	Agent            string             `json:"agent"`
+	AssignmentDigest Hex256             `json:"assignment_digest"`
+	Challenge        Hex256             `json:"challenge"`
+	CredentialID     openapi_types.UUID `json:"credential_id"`
+	Delivery         Side               `json:"delivery"`
+
+	// DeliveryRoute Signed assignment coordinates, not a separately verified transport-native destination. Never interpret thread as a Telegram topic ID.
+	DeliveryRoute   DeliveryRoute      `json:"delivery_route"`
+	ExpiresAt       time.Time          `json:"expires_at"`
+	InvocationID    openapi_types.UUID `json:"invocation_id"`
+	Kind            SnapshotKind       `json:"kind"`
+	LocalRetained   bool               `json:"local_retained"`
+	ObservedAt      time.Time          `json:"observed_at"`
+	OperatorBinding OperatorBinding    `json:"operator_binding"`
+	Policy          Side               `json:"policy"`
+	Purpose         SnapshotPurpose    `json:"purpose"`
+	RequestID       openapi_types.UUID `json:"request_id"`
+	Schema          SnapshotSchema     `json:"schema"`
+	SessionProfile  string             `json:"session_profile"`
+}
+
+// SnapshotKind defines model for Snapshot.Kind.
+type SnapshotKind string
+
+// SnapshotPurpose defines model for Snapshot.Purpose.
+type SnapshotPurpose string
+
+// SnapshotSchema defines model for Snapshot.Schema.
+type SnapshotSchema string
+
+// Subject defines model for Subject.
+type Subject struct {
+	BotID       *string `json:"bot_id"`
+	ID          string  `json:"id"`
+	Namespace   string  `json:"namespace"`
+	PrincipalID string  `json:"principal_id"`
+}
 
 // ResolveRunAuthorityJSONRequestBody defines body for ResolveRunAuthority for application/json ContentType.
-type ResolveRunAuthorityJSONRequestBody ResolveRunAuthorityJSONBody
+type ResolveRunAuthorityJSONRequestBody = ResolveRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
-	// ResolveRunAuthority Resolve a verified active run authority
+	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(w http.ResponseWriter, r *http.Request)
 }
@@ -227,34 +427,23 @@ type ResolveRunAuthorityResponseObject interface {
 	VisitResolveRunAuthorityResponse(w http.ResponseWriter) error
 }
 
+type ResolveRunAuthority200ResponseHeaders struct {
+	XOrpheusRunAuthorityResponseMAC Hex256
+}
+
 type ResolveRunAuthority200JSONResponse struct {
-	Actor struct {
-		ID          string `json:"id"`
-		Namespace   string `json:"namespace"`
-		PrincipalID string `json:"principal_id"`
-	} `json:"actor"`
-	Agent            string `json:"agent"`
-	AssignmentDigest string `json:"assignment_digest"`
-	Delivery         struct {
-		Chat      string `json:"chat"`
-		Connector string `json:"connector"`
-		Source    string `json:"source"`
-		Thread    string `json:"thread"`
-	} `json:"delivery"`
-	ExpiresAt      time.Time                                    `json:"expires_at"`
-	InvocationID   openapi_types.UUID                           `json:"invocation_id"`
-	PolicyAudience Audience                                     `json:"policy_audience"`
-	RunID          openapi_types.UUID                           `json:"run_id"`
-	Schema         ResolveRunAuthority200JSONResponseBodySchema `json:"schema"`
+	Body    Snapshot
+	Headers ResolveRunAuthority200ResponseHeaders
 }
 
 func (response ResolveRunAuthority200JSONResponse) VisitResolveRunAuthorityResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Orpheus-Run-Authority-Response-MAC", fmt.Sprint(response.Headers.XOrpheusRunAuthorityResponseMAC))
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -310,7 +499,7 @@ func (response ResolveRunAuthority503Response) VisitResolveRunAuthorityResponse(
 
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
-	// ResolveRunAuthority Resolve a verified active run authority
+	// ResolveRunAuthority Resolve the signed assignment of a currently running invocation
 	// (POST /internal/v1/run-authority/resolve)
 	ResolveRunAuthority(ctx context.Context, request ResolveRunAuthorityRequestObject) (ResolveRunAuthorityResponseObject, error)
 }
@@ -390,25 +579,37 @@ func (sh *strictHandler) ResolveRunAuthority(w http.ResponseWriter, r *http.Requ
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

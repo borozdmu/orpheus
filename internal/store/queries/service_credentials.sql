@@ -29,6 +29,13 @@ SELECT r.session_id, r.id, r.status, r.cancel_requested_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1 AND c.revoked_at IS NULL;
 
+-- name: LockScheduleInvocationRun :one
+-- Called after locking the session; hold the credential row against local revocation.
+SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
+WHERE c.invocation_id=$1 AND c.revoked_at IS NULL
+FOR SHARE OF c;
+
 -- name: ReportInvocationRun :one
 -- Report receipts can outlive the short token of a completed stage.
 SELECT r.session_id, r.id, r.status, r.agent_status, r.cancel_requested_at, r.stop_reason, r.stop_method, r.finished_at

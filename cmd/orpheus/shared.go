@@ -155,6 +155,8 @@ func serveShared(ctx context.Context, root string) error {
 		tenants[entry.Name()] = t
 	}
 	approved := inspectTenantSchedules(tenants, scheduleGID)
+	authorities := inspectRunAuthority(tenants, approved, scheduleGID)
+	var private []*privateServer
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
@@ -206,6 +208,10 @@ func serveShared(ctx context.Context, root string) error {
 		}
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
 		configureSchedule(storage, entry.Name(), t.Schedule, approved[entry.Name()])
+		if endpoint := configureRunAuthority(storage, entry.Name(), authorities[entry.Name()]); endpoint != nil {
+			defer func() { _ = endpoint.listener.Close() }()
+			private = append(private, endpoint)
+		}
 		handler, err := httpserver.Handler(storage, streams)
 		if err != nil {
 			return fmt.Errorf("%s: API initialization failed", entry.Name())
@@ -236,5 +242,5 @@ func serveShared(ctx context.Context, root string) error {
 	}
 	system.HandleFunc("GET /ready", probe)
 	system.HandleFunc("GET /health", probe)
-	return serve(ctx, api, &http.Server{Addr: ":9100", Handler: system, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}, &ready)
+	return serve(ctx, api, &http.Server{Addr: ":9100", Handler: system, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}, &ready, private...)
 }

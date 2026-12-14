@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -136,21 +138,31 @@ func (s *Store) checkScheduleSessionOrigin(ctx context.Context, q db.DBTX, recor
 	return nil
 }
 
-// MarshalJSON is a best-effort top-level guard, not a security boundary.
-// Nested values, alternate types and formatting can still disclose personal data.
-// A future Provider-only transport needs its own bounded, authenticated projection.
+// These guards reduce accidental disclosure, not deliberate access. Only the
+// bounded Provider wire projection should carry a snapshot across processes.
 func (LocalScheduleAssignmentSnapshot) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("local schedule snapshot must not be serialized")
 }
 
+func (LocalScheduleAssignmentSnapshot) String() string         { return "[redacted local schedule snapshot]" }
+func (s LocalScheduleAssignmentSnapshot) GoString() string     { return s.String() }
+func (s LocalScheduleAssignmentSnapshot) LogValue() slog.Value { return slog.StringValue(s.String()) }
+
+func (ScheduleDeliveryRoute) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("local schedule delivery route must not be serialized")
+}
+
+func (ScheduleDeliveryRoute) String() string         { return "[redacted local schedule delivery route]" }
+func (r ScheduleDeliveryRoute) GoString() string     { return r.String() }
+func (r ScheduleDeliveryRoute) LogValue() slog.Value { return slog.StringValue(r.String()) }
+
 // LocalScheduleSnapshotRequest contains assertions only, never actor authority.
-// A request carries a bearer and must not be logged or serialized.
+// A request carries sensitive proof and must not be logged or serialized.
 func (LocalScheduleSnapshotRequest) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("local schedule snapshot request must not be serialized")
 }
 
-// String and GoString reduce accidental bearer disclosure in formatted logs.
-// Aliases, reflection and memory dumps can still expose the bearer.
+// String and GoString reduce accidental proof disclosure in formatted logs.
 func (LocalScheduleSnapshotRequest) String() string   { return "[redacted schedule snapshot request]" }
 func (LocalScheduleSnapshotRequest) GoString() string { return "[redacted schedule snapshot request]" }
 
@@ -160,10 +172,16 @@ type LocalScheduleSnapshotRequest struct {
 	Purpose      string
 	InvocationID uuid.UUID
 	CredentialID string
-	// Credential is a sensitive run bearer, never a caller identity or physical presence proof.
-	// Never log or serialize the request.
-	Credential       string
+	// CredentialProof proves possession of this request’s current run token.
+	CredentialProof  [32]byte
 	AssignmentDigest string
+}
+
+func scheduleCredentialProof(req LocalScheduleSnapshotRequest, token string) [32]byte {
+	m := hmac.New(sha256.New, []byte(token))
+	_, _ = m.Write([]byte("orpheus.run-authority.credential.v1\n" + req.RequestID.String() + "\n" +
+		hex.EncodeToString(req.Challenge[:]) + "\n" + req.InvocationID.String() + "\n" + req.CredentialID + "\n" + req.AssignmentDigest))
+	return [32]byte(m.Sum(nil))
 }
 
 type ScheduleSubject struct {
@@ -177,6 +195,8 @@ type ScheduleSide struct {
 	Audience agentcontract.Audience
 	Readers  []ScheduleSubject
 }
+type ScheduleDeliveryRoute struct{ Connector, Source, Chat, Thread string }
+
 type LocalScheduleAssignmentSnapshot struct {
 	Schema           string
 	RequestID        uuid.UUID
@@ -191,6 +211,7 @@ type LocalScheduleAssignmentSnapshot struct {
 	LocalRetained    bool
 	Kind             string
 	Delivery         ScheduleSide
+	DeliveryRoute    ScheduleDeliveryRoute
 	Policy           ScheduleSide
 	ObservedAt       time.Time
 	ExpiresAt        time.Time
@@ -200,12 +221,11 @@ var scheduleDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
-// Trusted Go callers only: no transport, caller authentication or replay
-// protection is implemented. It checks the presented bearer against the saved
-// credential, but not Provider's active state. LocalRetained is Core state, not
+// Caller authentication and challenge correlation are the transport’s duty.
+// This function checks proof of possession of the saved credential, but not Provider's active state. LocalRetained is Core state, not
 // Provider evidence.
 // The result contains personal identifiers: do not log, expose or serialize it.
-// It does not prove a route, current identities, Provider status or permission.
+// It does not prove a transport-native destination, current identities, Provider status or permission.
 func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalScheduleSnapshotRequest) (LocalScheduleAssignmentSnapshot, error) {
 	var out LocalScheduleAssignmentSnapshot
 	unavailable := session.Problem(503, "schedule_attestation_unavailable", "Schedule attestation is unavailable.")
@@ -213,7 +233,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 	if s.Pool == nil || !s.Schedule.Ready() {
 		return out, unavailable
 	}
-	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || !scheduleString(req.Credential, 8192) || !scheduleDigest.MatchString(req.AssignmentDigest) {
+	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || req.CredentialProof == [32]byte{} || !scheduleDigest.MatchString(req.AssignmentDigest) {
 		return out, denied
 	}
 	row, err := db.New(s.Pool).InvocationRun(ctx, req.InvocationID)
@@ -227,7 +247,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		return out, denied
 	}
 	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
-		current, err := db.New(tx).InvocationRun(ctx, req.InvocationID)
+		current, err := db.New(tx).LockScheduleInvocationRun(ctx, req.InvocationID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return denied
@@ -235,6 +255,13 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return unavailable
 		}
 		if current.ID != row.ID || current.SessionID != row.SessionID || current.CancelRequestedAt != nil || current.Status != session.Running {
+			return denied
+		}
+		active, err := ActiveRun(ctx, tx, current.SessionID)
+		if err != nil {
+			return unavailable
+		}
+		if active == nil || active.ID != current.ID {
 			return denied
 		}
 		state, err := s.credentials(ctx, tx, current.SessionID, current.ID)
@@ -253,7 +280,11 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		entry, ok := state.Entries["kord"]
-		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || subtle.ConstantTimeCompare([]byte(req.Credential), []byte(entry.Grant.AccessToken)) != 1 || entry.Grant.ScopeKey == "" {
+		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || entry.Grant.AccessToken == "" || entry.Grant.ScopeKey == "" {
+			return denied
+		}
+		proof := scheduleCredentialProof(req, entry.Grant.AccessToken)
+		if !hmac.Equal(req.CredentialProof[:], proof[:]) {
 			return denied
 		}
 		a, err := agentcontract.Decode(*state.Context.Assignment)
@@ -291,7 +322,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 		if !now.Before(expires) {
 			return denied
 		}
-		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, OperatorBinding: state.ScheduleProof.Binding, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, Policy: policy, ObservedAt: now, ExpiresAt: expires}
+		out = LocalScheduleAssignmentSnapshot{Schema: "local_schedule_snapshot.v1", RequestID: req.RequestID, Challenge: req.Challenge, Purpose: req.Purpose, InvocationID: req.InvocationID, CredentialID: entry.Grant.CredentialID, AssignmentDigest: a.Confirmation.Digest, Agent: a.Agent, OperatorBinding: state.ScheduleProof.Binding, SessionProfile: profile, LocalRetained: state.RetainedAssignment, Kind: kind, Delivery: delivery, DeliveryRoute: ScheduleDeliveryRoute{a.Delivery.Connector, a.Delivery.Source, a.Delivery.Chat, a.Delivery.Thread}, Policy: policy, ObservedAt: now, ExpiresAt: expires}
 		return nil
 	})
 	if err != nil {
