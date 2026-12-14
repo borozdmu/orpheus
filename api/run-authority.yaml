@@ -45,6 +45,33 @@ paths:
         '404': {description: 'Unknown path, method, or query'}
         '415': {description: Unsupported request content type}
         '503': {description: Core verification unavailable}
+  /internal/v1/run-authority/completed:
+    post:
+      summary: Confirm the exact attached grant of a natural scheduled completion
+      operationId: resolveCompletedScheduleAuthority
+      security:
+        - ProviderRequestMAC: []
+      description: Uses a separate completed request MAC domain on the existing authenticated Provider listener.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompletedScheduleRequest'}
+      responses:
+        '200':
+          description: A signed no-token observation, not delivery authorization.
+          headers:
+            X-Orpheus-Run-Authority-Response-MAC:
+              required: true
+              schema: {$ref: '#/components/schemas/Hex256'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CompletedScheduleResponse'}
+        '400': {description: Malformed request}
+        '401': {description: Provider authentication failed}
+        '403': {description: Completed run authority could not be confirmed}
+        '415': {description: Unsupported request content type}
+        '503': {description: Core verification unavailable}
 components:
   securitySchemes:
     ProviderRequestMAC:
@@ -161,3 +188,52 @@ components:
         policy_agent: {type: string, minLength: 1, maxLength: 128, description: Exact native policy identifier bounded to 256 UTF-8 bytes. Never normalize or infer from a display label.}
         deployment_id: {type: string, format: uuid}
         operator_binding_id: {type: string, format: uuid}
+    CompletedScheduleRequest:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, workspace_id, schedule_id, occurrence_id, session_id, run_id, result_sha256]
+      properties:
+        schema: {type: string, enum: [schedule_completion_request.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        workspace_id: {type: string, format: uuid}
+        schedule_id: {type: string, format: uuid}
+        occurrence_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        result_sha256: {$ref: '#/components/schemas/Hex256'}
+    CompletedScheduleResponse:
+      type: object
+      additionalProperties: false
+      required: [schema, request_id, challenge, completion, observed_at, expires_at]
+      properties:
+        schema: {type: string, enum: [schedule_completion_response.v1]}
+        request_id: {type: string, format: uuid}
+        challenge: {$ref: '#/components/schemas/Hex256'}
+        completion: {$ref: '#/components/schemas/ScheduleCompletion'}
+        observed_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+    ScheduleCompletion:
+      type: object
+      additionalProperties: false
+      required: [schema, issuer, workspace_id, instance_id, generation_id, deployment_id, operator_binding_id, policy_agent, schedule_id, occurrence_id, session_id, run_id, invocation_id, credential_id, assignment_digest, scope_digest, result_sha256, status, finished_at]
+      properties:
+        schema: {type: string, enum: [schedule-completion.v1]}
+        issuer: {type: string, minLength: 1, maxLength: 128}
+        workspace_id: {type: string, format: uuid}
+        instance_id: {type: string, format: uuid}
+        generation_id: {type: string, format: uuid}
+        deployment_id: {type: string, format: uuid}
+        operator_binding_id: {type: string, format: uuid}
+        policy_agent: {type: string, minLength: 1, maxLength: 128}
+        schedule_id: {type: string, format: uuid}
+        occurrence_id: {type: string, format: uuid}
+        session_id: {type: string, format: uuid}
+        run_id: {type: string, format: uuid}
+        invocation_id: {type: string, format: uuid}
+        credential_id: {type: string, format: uuid}
+        assignment_digest: {$ref: '#/components/schemas/Hex256'}
+        scope_digest: {$ref: '#/components/schemas/Hex256'}
+        result_sha256: {$ref: '#/components/schemas/Hex256'}
+        status: {type: string, enum: [completed]}
+        finished_at: {type: string, format: date-time}
