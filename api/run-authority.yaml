@@ -6,13 +6,13 @@ info:
     name: MIT
     identifier: MIT
   description: >-
-    Private Core operations on separate tenant-bound Unix listeners. Provider
-    uses pinned mutual TLS for current run authority; Space uses independent
-    signed occurrence keys; Box uses distinct terminal verification keys.
+    Private Core operations on separately provisioned tenant and purpose Unix
+    sockets. Provider, Space and Box authenticate with independent pinned
+    mutual TLS before HTTP; purpose-specific message MACs remain mandatory.
     No operation grants schedule policy or authorizes delivery.
 servers:
-  - url: http://core.internal.invalid
-    description: HTTP framing on the separate operator-owned Space or Box Unix listener only.
+  - url: https://core.internal.invalid
+    description: TLS 1.3 with exact pinned peer certificates, exact SNI and ALPN http/1.1. Operator substitutes the enrolled DNS identity and connects only over the matching Unix socket.
 paths:
   /internal/v1/run-authority/resolve:
     post:
@@ -184,12 +184,12 @@ components:
       type: apiKey
       in: header
       name: X-Orpheus-Scheduled-Occurrence-Request-MAC
-      description: Independent Space tenant key. HMAC covers exact path and outer body.
+      description: Independent Space tenant key after its pinned mutual TLS handshake. HMAC covers exact path and outer body.
     BoxOccurrenceMAC:
       type: apiKey
       in: header
       name: X-Orpheus-Occurrence-Terminal-Request-MAC
-      description: Independent Box tenant key. HMAC covers exact request body.
+      description: Independent Box tenant key after its pinned mutual TLS handshake. HMAC covers exact request body.
   responses:
     OccurrenceAccepted:
       description: The exact committed Core session and run pair for one Space intent.
