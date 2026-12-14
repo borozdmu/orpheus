@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"maps"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
@@ -166,16 +167,28 @@ func (v *ScheduleVerifier) Verify(a agentcontract.Assignment, binding ScheduleBi
 	return ok && ScheduleSecretFingerprint(secret) == file.fingerprint && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
 }
 
-// VerifyFullTextRequest authenticates the declared raw digest before any large
-// read. The caller must still check the actual digest and accepted placement.
-func (v *ScheduleVerifier) VerifyFullTextRequest(keyID, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+// fullTextKey verifies the current root-enrolled purpose key. Never expose
+// its bytes to handler/query code.
+func (v *ScheduleVerifier) fullTextKey(keyID string) (string, bool) {
 	if v == nil {
-		return false
+		return "", false
 	}
 	file, ok := v.keys[keyID]
 	if !ok || !file.location.AllowFullText || !v.Ready() {
-		return false
+		return "", false
 	}
 	secret, ok := ReadScheduleKeyFile(file.location.Path, file.location.SignerGID)
-	return ok && ScheduleSecretFingerprint(secret) == file.fingerprint && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
+	return secret, ok && ScheduleSecretFingerprint(secret) == file.fingerprint
+}
+
+// VerifyFullTextRequest rechecks a stored final-body signature, not transport
+// freshness. The additional pre-body proof is required at ingress.
+func (v *ScheduleVerifier) VerifyFullTextRequest(keyID, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	secret, ok := v.fullTextKey(keyID)
+	return ok && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
+}
+
+func (v *ScheduleVerifier) VerifyFullTextRead(r *http.Request, p agentcontract.ScheduleBodyProof, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	secret, ok := v.fullTextKey(p.KeyID)
+	return ok && agentcontract.VerifyScheduleRequest(secret, r.URL.Path, key, digest, signature) && agentcontract.VerifyScheduleBodyProof(r, p, secret)
 }

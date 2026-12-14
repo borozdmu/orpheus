@@ -79,12 +79,16 @@ func ParseOccurrenceWitnessProof(r *http.Request, now time.Time) (OccurrenceWitn
 			return p, occurrenceWitnessDenied
 		}
 	}
-	issued, err := strconv.ParseInt(p.IssuedAt, 10, 64)
-	if err != nil || strconv.FormatInt(issued, 10) != p.IssuedAt || issued > now.Unix() || issued < now.Unix()-10 || !occurrenceWitnessKeyID.MatchString(p.KeyID) || !scheduledUUID(p.ScheduleID) || !scheduledUUID(p.OccurrenceID) || !occurrenceWitnessHex.MatchString(p.BodySHA256) || !occurrenceWitnessHex.MatchString(p.Challenge) || p.Challenge == strings.Repeat("0", 64) || !occurrenceWitnessHex.MatchString(p.MAC) {
+	if !p.fresh(now) || !occurrenceWitnessKeyID.MatchString(p.KeyID) || !scheduledUUID(p.ScheduleID) || !scheduledUUID(p.OccurrenceID) || !occurrenceWitnessHex.MatchString(p.BodySHA256) || !occurrenceWitnessHex.MatchString(p.Challenge) || p.Challenge == strings.Repeat("0", 64) || !occurrenceWitnessHex.MatchString(p.MAC) {
 		return p, occurrenceWitnessDenied
 	}
 	p.ContentLength = r.ContentLength
 	return p, nil
+}
+
+func (p OccurrenceWitnessProof) fresh(now time.Time) bool {
+	issued, err := strconv.ParseInt(p.IssuedAt, 10, 64)
+	return err == nil && issued > 0 && strconv.FormatInt(issued, 10) == p.IssuedAt && issued <= now.Unix() && issued >= now.Unix()-10
 }
 
 func occurrenceWitnessMAC(r *http.Request, p OccurrenceWitnessProof, c OccurrenceWitnessConfig) string {
@@ -134,6 +138,9 @@ type occurrenceReplay struct {
 func (r *occurrenceReplay) reserve(proof OccurrenceWitnessProof, c OccurrenceWitnessConfig, now time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !proof.fresh(now) {
+		return false
+	}
 	if r.within == nil {
 		r.within = make(map[string]int64)
 	}

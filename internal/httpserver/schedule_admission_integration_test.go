@@ -1000,6 +1000,54 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	fullCfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"telegram/bot": {Endpoint: issuer.URL + "/internal/audience/confirm", SecretEnv: "SCHEDULE_TEST_OWNER"}}
 	fullCfg.ScheduleWitnesses = map[string]servicecredentials.ScheduleWitnessPeer{fullScope.WorkspaceID: {KeyID: fullScope.KeyID, Source: fullScope.Source, KeyFile: os.Getenv("ORPHEUS_TEST_SCHEDULE_FULLTEXT_WITNESS_FILE"), KeyGID: os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID")}}
 	s.Profiles.Services["kord"] = config.Service{Name: "Kord", Description: "Synthetic full text", Provider: &fullCfg}
+	protectedAPI := httptest.NewTLSServer(server.Config.Handler)
+	defer protectedAPI.Close()
+	clientTLS := protectedAPI.Client().Transport.(*http.Transport).TLSClientConfig
+	sendFull := func(r *http.Request, want int) session.Acceptance {
+		t.Helper()
+		resp, err := protectedAPI.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("full text status=%d want %d", resp.StatusCode, want)
+		}
+		var accepted session.Acceptance
+		if err := json.NewDecoder(resp.Body).Decode(&accepted); err != nil {
+			t.Fatal(err)
+		}
+		return accepted
+	}
+	rejectBeforeBody := func(r *http.Request, simulatedLength int64) {
+		t.Helper()
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", r.URL.Host, clientTLS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nConnection: close\r\n", r.URL.Path, r.URL.Host, simulatedLength); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Header.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(conn, "\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		// Intentionally transmit no body. A reader/drain would hit the deadline.
+		res, err := http.ReadResponse(bufio.NewReader(conn), r)
+		if err != nil {
+			t.Fatal("protected request was not rejected before body", err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != 403 {
+			t.Fatalf("protected pre-body status=%d", res.StatusCode)
+		}
+	}
 	const prefix = "---\nsource: orpheus_space\nзадание: Полный отчёт\ntimezone: Europe/Moscow\n---\n\n"
 	for _, unit := range []string{"<", "α", "\u2028"} {
 		brief := strings.Repeat(unit, agentcontract.MaxScheduledBriefBytes/len(unit)) + strings.Repeat("A", agentcontract.MaxScheduledBriefBytes%len(unit))
@@ -1024,14 +1072,29 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if len(raw) <= int(s.Settings.MaxRequestBytes) || len(raw) > agentcontract.MaxScheduledEnvelopeBytes {
 			t.Fatal("fixture did not exceed legacy limit within new bound")
 		}
-		r := mk(raw, uuid.NewString())
-		if err := agentcontract.SignLargeScheduleRequest(r, binding.KeyID, strings.Repeat("g", 40)); err != nil {
-			t.Fatal(err)
+		key := uuid.NewString()
+		makeFull := func() *http.Request {
+			t.Helper()
+			r := mk(raw, key)
+			r.URL.Scheme, r.URL.Host = "https", protectedAPI.Listener.Addr().String()
+			if err := agentcontract.SignLargeScheduleRequest(r, binding.KeyID, strings.Repeat("g", 40)); err != nil {
+				t.Fatal(err)
+			}
+			return r
 		}
-		var accepted session.Acceptance
-		if err := json.Unmarshal(send(r, 202), &accepted); err != nil {
-			t.Fatal(err)
+		r := makeFull()
+		rejectBeforeBody(r, r.ContentLength+1)
+		accepted := sendFull(r, 202)
+		rejectBeforeBody(r, r.ContentLength)
+		count := issueCalls.Load()
+		retry := makeFull()
+		if retry.Header.Get(agentcontract.ScheduleBodyNonceHeader) == r.Header.Get(agentcontract.ScheduleBodyNonceHeader) {
+			t.Fatal("authorized retry reused transport nonce")
 		}
+		if resumed := sendFull(retry, 202); resumed != accepted || issueCalls.Load() != count {
+			t.Fatal("fresh transport auth changed the existing idempotent admission")
+		}
+
 		message, err := store.GetMessage(t.Context(), s.Pool, accepted.MessageID)
 		if err != nil || message.Text != prefix+brief {
 			t.Fatal("valid scheduled brief was truncated or normalized", err)

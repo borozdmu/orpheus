@@ -44,6 +44,7 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 	enroll func(context.Context, OccurrenceWitnessProof) (OccurrenceWitnessConfig, error), confirmScheduled func(context.Context, OccurrenceWitnessConfig, Assignment) error) http.Handler {
 	var replay occurrenceReplay
 	largeReads := make(chan struct{}, 2)
+	lookupSlots := make(chan struct{}, 2)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		key := secret()
@@ -65,8 +66,8 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)
 				return
 			}
-			scope, err = enroll(r.Context(), proof)
-			if err != nil || !VerifyOccurrenceWitnessProof(r, proof, scope) {
+			scope, err = lookupOccurrenceEnrollment(r.Context(), lookupSlots, enroll, proof)
+			if err != nil || !proof.fresh(time.Now()) || !VerifyOccurrenceWitnessProof(r, proof, scope) {
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)
 				return
 			}
@@ -93,7 +94,7 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 				return
 			}
 			decoded, err := DecodeScheduleAssignment(raw)
-			if err != nil || decoded.ScheduledText == nil || decoded.ScheduledText.WorkspaceID != scope.WorkspaceID || decoded.ScheduledText.ScheduleID != proof.ScheduleID || decoded.ScheduledText.OccurrenceID != proof.OccurrenceID || decoded.Delivery.Source != scope.Source || decoded.Verify(key, time.Now()) != nil || confirmScheduled(r.Context(), scope, decoded) != nil {
+			if err != nil || decoded.ScheduledText == nil || decoded.ScheduledText.WorkspaceID != scope.WorkspaceID || decoded.ScheduledText.ScheduleID != proof.ScheduleID || decoded.ScheduledText.OccurrenceID != proof.OccurrenceID || decoded.Delivery.Source != scope.Source || decoded.Verify(key, time.Now()) != nil || !proof.fresh(time.Now()) || confirmScheduled(r.Context(), scope, decoded) != nil {
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)
 				return
 			}
@@ -138,6 +139,45 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 		_ = json.NewEncoder(w).Encode(Witness{a.InvocationID.String(), a.Confirmation.Digest, time.Now().UTC()})
 	})
 }
+
+// A stuck callback may disable this opt-in route but cannot create an
+// unbounded set of goroutines or block the legacy witness. The callback must
+// not mutate state and should use current local enrollment where possible.
+func lookupOccurrenceEnrollment(ctx context.Context, slots chan struct{}, lookup func(context.Context, OccurrenceWitnessProof) (OccurrenceWitnessConfig, error), proof OccurrenceWitnessProof) (OccurrenceWitnessConfig, error) {
+	select {
+	case slots <- struct{}{}:
+	default:
+		return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	type result struct {
+		scope OccurrenceWitnessConfig
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out result
+		defer func() {
+			if recover() != nil {
+				out = result{err: occurrenceWitnessDenied}
+			}
+			<-slots
+			done <- out
+		}()
+		out.scope, out.err = lookup(lookupCtx, proof)
+	}()
+	select {
+	case <-lookupCtx.Done():
+		return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+	case out := <-done:
+		if lookupCtx.Err() != nil {
+			return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+		}
+		return out.scope, out.err
+	}
+}
+
 func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
 	if a.ScheduledText != nil {
 		return Witness{}, occurrenceWitnessDenied

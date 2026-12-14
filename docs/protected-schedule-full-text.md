@@ -27,6 +27,20 @@ again against actual bytes, then checks the signed assignment and operator tuple
 normally. A valid header response cannot authorize altered bytes. Admitted stored
 proof includes the distinct full-text flag and is rechecked on later authority.
 
+Each authorized attempt adds `X-Orpheus-Schedule-Body-Issued-At` (canonical Unix
+seconds no more than ten seconds old), fresh 32-byte lowercase hex
+`X-Orpheus-Schedule-Body-Nonce`, and lowercase
+`X-Orpheus-Schedule-Body-MAC`. The dedicated frame is
+`orpheus.schedule.full-text.prebody.v1` + NUL + compact JSON string array of
+`[method,path,key-id,idempotency-uuid,body-sha256,content-length,issued-at,nonce]`.
+The exact measured length is authenticated before reads. Old scheme MAC alone
+never widens a request. Each approved retry signs a fresh nonce and timestamp
+while preserving the idempotency key and exact bytes. Core reserves nonces only
+after both MACs pass, rejects reuse, limits concurrent enlarged reads and bounds
+Core body work within the existing 30-second request read budget. These replay
+checks are local to the serving process; never share the purpose credential
+across simultaneous unfenced writers.
+
 ## Scoped witness transport
 
 Bind a distinct 32-byte root-provisioned binary key to each exact workspace and
@@ -48,6 +62,9 @@ JSON array of `[method,path,source,workspace,key-id,schedule,occurrence,body-sha
 challenge,issued-at,length]`, with each entry a string. After the ordinary
 connector bearer and scoped HMAC pass, the SDK reserves the challenge locally,
 limits concurrent large reads and sets a short connection-bound read deadline.
+Enrollment lookup is bounded to two concurrent calls and two seconds; only
+read-only current operator lookup is allowed. Freshness is checked again after
+lookup, at nonce reservation, and before the scheduled callback.
 The new witness verifies the actual body hash, scope and signed bytes and calls
 only the scheduled input verifier. The standard unconfigured witness rejects
 this feature and keeps its 2 MiB limit. Provision both peers before enabling it.

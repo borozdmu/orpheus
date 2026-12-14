@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -76,7 +78,9 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 	strict := api.NewStrictHandlerWithOptions(&Server{Store: s, streams: streams, auth: auth}, []api.StrictMiddlewareFunc{browserRequestMiddleware}, api.StrictHTTPServerOptions{RequestErrorHandlerFunc: validationError, ResponseErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) { writeError(w, err) }})
 	generated := api.HandlerWithOptions(strict, api.StdHTTPServerOptions{ErrorHandlerFunc: validationError})
 	largeReads := make(chan struct{}, 2)
+	var replay scheduleReadReplay
 	return http.HandlerFunc(func(base http.ResponseWriter, r *http.Request) {
+		started := time.Now()
 		w := &responseWriter{ResponseWriter: base}
 		if strings.HasPrefix(r.URL.Path, "/api/v1") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/saml/metadata" {
 			w.Header().Set("Cache-Control", "no-store")
@@ -104,6 +108,11 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 
 			if r.Method == http.MethodPost {
 				limit := s.Settings.MaxRequestBytes
+				if agentcontract.ScheduleBodyHeadersPresent(r) {
+					// An early rejection must not drain unread protected bytes or
+					// keep the connection waiting for a body it will never accept.
+					w.Header().Set("Connection", "close")
+				}
 				fullText, err := verifyScheduleRead(s, r)
 				if err != nil {
 					writeError(w, err)
@@ -115,6 +124,16 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						defer func() { <-largeReads }()
 					default:
 						writeError(w, session.Problem(503, "schedule_admission_unavailable", "Protected full-text admission is busy."))
+						return
+					}
+					if !replay.reserve(fullText, time.Now()) {
+						writeError(w, session.Problem(403, "schedule_admission_unconfirmed", "Protected full-text preauthentication was not fresh."))
+						return
+					}
+					// Bound the authorized enlarged read to the existing public
+					// read window; do not extend it based on alleged body size.
+					if err := http.NewResponseController(w).SetReadDeadline(started.Add(30 * time.Second)); err != nil {
+						writeError(w, session.Problem(503, "schedule_admission_unavailable", "Protected full-text deadline could not be established."))
 						return
 					}
 					limit = agentcontract.MaxScheduledEnvelopeBytes
@@ -206,26 +225,54 @@ type scheduleReadKey struct{}
 type scheduleReadProof struct {
 	keyID  string
 	digest [sha256.Size]byte
+	nonce  string
+	until  int64
+}
+
+// Bounded process-local replay protection for one serving tenant. Replicas
+// must not share a purpose key without a single serving ownership boundary.
+type scheduleReadReplay struct {
+	mu   sync.Mutex
+	used map[string]int64
+}
+
+func (r *scheduleReadReplay) reserve(p *scheduleReadProof, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.used == nil {
+		r.used = make(map[string]int64)
+	}
+	for key, until := range r.used {
+		if until <= now.Unix() {
+			delete(r.used, key)
+		}
+	}
+	key := p.keyID + ":" + p.nonce
+	if p.until <= now.Unix() || len(r.used) >= 4096 || r.used[key] != 0 {
+		return false
+	}
+	r.used[key] = p.until
+	return true
 }
 
 func verifyScheduleRead(s *store.Store, r *http.Request) (*scheduleReadProof, error) {
-	keys, hashes := r.Header.Values(agentcontract.ScheduleBodyKeyHeader), r.Header.Values(agentcontract.ScheduleBodyDigestHeader)
-	if len(keys) == 0 && len(hashes) == 0 {
+	if !agentcontract.ScheduleBodyHeadersPresent(r) {
 		return nil, nil
 	}
 	denied := session.Problem(403, "schedule_admission_unconfirmed", "Protected full-text body could not be authenticated.")
-	ids, sigs := r.Header.Values("Idempotency-Key"), r.Header.Values(agentcontract.ScheduleRequestHeader)
-	if len(keys) != 1 || len(hashes) != 1 || len(ids) != 1 || len(sigs) != 1 || !isScheduleAdmissionPath(r.URL.Path) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Encoding")) != 0 || r.ContentLength <= 0 || r.ContentLength > agentcontract.MaxScheduledEnvelopeBytes {
+	meta, err := agentcontract.ParseScheduleBodyProof(r, time.Now())
+	sigs := r.Header.Values(agentcontract.ScheduleRequestHeader)
+	if err != nil || len(sigs) != 1 || !isScheduleAdmissionPath(r.URL.Path) {
 		return nil, denied
 	}
-	id, err := uuid.Parse(ids[0])
-	raw, hexErr := hex.DecodeString(hashes[0])
-	if err != nil || id == uuid.Nil || ids[0] != id.String() || hexErr != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != hashes[0] {
+	id, idErr := uuid.Parse(r.Header.Get("Idempotency-Key"))
+	raw, hexErr := hex.DecodeString(meta.Digest)
+	if idErr != nil || hexErr != nil || len(raw) != sha256.Size {
 		return nil, denied
 	}
-	p := &scheduleReadProof{keyID: keys[0]}
+	p := &scheduleReadProof{keyID: meta.KeyID, nonce: meta.Nonce, until: meta.NonceExpiresAt()}
 	copy(p.digest[:], raw)
-	if !s.Schedule.VerifyFullTextRequest(p.keyID, r.URL.Path, id, p.digest, sigs[0]) {
+	if !s.Schedule.VerifyFullTextRead(r, meta, id, p.digest, sigs[0]) {
 		return nil, denied
 	}
 	return p, nil

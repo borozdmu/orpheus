@@ -2,12 +2,15 @@ package agentcontract
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -23,21 +26,18 @@ func SignLargeScheduleRequest(req *http.Request, keyID, secret string) error {
 	if !occurrenceWitnessKeyID.MatchString(keyID) || req.ContentLength <= 0 || req.ContentLength > MaxScheduledEnvelopeBytes {
 		return errors.New("invalid protected schedule body")
 	}
-	if err := SignScheduleRequest(req, secret); err != nil {
-		return err
-	}
-	body, err := req.GetBody()
+	digest, err := signScheduleRequest(req, secret, MaxScheduledEnvelopeBytes)
 	if err != nil {
 		return err
 	}
-	defer body.Close()
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(body, MaxScheduledEnvelopeBytes+1))
-	if err != nil || n != req.ContentLength {
-		return errors.New("protected schedule body length mismatch")
-	}
-	req.Header.Set(ScheduleBodyKeyHeader, keyID)
-	req.Header.Set(ScheduleBodyDigestHeader, hex.EncodeToString(hash.Sum(nil)))
+	var nonce [32]byte
+	_, _ = rand.Read(nonce[:])
+	p := ScheduleBodyProof{KeyID: keyID, Digest: hex.EncodeToString(digest[:]), IssuedAt: strconv.FormatInt(time.Now().Unix(), 10), Nonce: hex.EncodeToString(nonce[:]), Length: req.ContentLength}
+	req.Header.Set(ScheduleBodyKeyHeader, p.KeyID)
+	req.Header.Set(ScheduleBodyDigestHeader, p.Digest)
+	req.Header.Set(ScheduleBodyIssuedHeader, p.IssuedAt)
+	req.Header.Set(ScheduleBodyNonceHeader, p.Nonce)
+	req.Header.Set(ScheduleBodyMACHeader, scheduleBodyMAC(req, p, secret))
 	return nil
 }
 
@@ -57,31 +57,45 @@ func VerifyScheduleRequest(secret, path string, key uuid.UUID, digest [sha256.Si
 // retained-assignment admission. The bound section is still an assertion that
 // the server must compare to its operator-owned anchor.
 func SignScheduleRequest(req *http.Request, secret string) error {
+	_, err := signScheduleRequest(req, secret, 0)
+	return err
+}
+
+func signScheduleRequest(req *http.Request, secret string, max int64) ([32]byte, error) {
 	const base = "/api/v1/sessions"
 	path := req.URL.Path
 	if path != base {
 		sid, err := uuid.Parse(strings.TrimSuffix(strings.TrimPrefix(path, base+"/"), "/runs"))
 		if err != nil || sid == uuid.Nil || path != base+"/"+sid.String()+"/runs" {
-			return errors.New("invalid schedule request route")
+			return [32]byte{}, errors.New("invalid schedule request route")
 		}
 	}
 	ids := req.Header.Values("Idempotency-Key")
 	if len(ids) != 1 {
-		return errors.New("invalid schedule idempotency key")
+		return [32]byte{}, errors.New("invalid schedule idempotency key")
 	}
 	key, err := uuid.Parse(ids[0])
 	if err != nil || ids[0] != key.String() || key == uuid.Nil || len(secret) < 32 || req.Method != http.MethodPost || req.URL.RawPath != "" || req.URL.RawQuery != "" || req.URL.ForceQuery || req.GetBody == nil {
-		return errors.New("invalid schedule request")
+		return [32]byte{}, errors.New("invalid schedule request")
 	}
 	body, err := req.GetBody()
 	if err != nil {
-		return err
+		return [32]byte{}, err
 	}
 	defer func() { _ = body.Close() }()
 	hash := sha256.New()
-	if _, err = io.Copy(hash, body); err != nil {
-		return err
+	var input io.Reader = body
+	if max > 0 {
+		input = io.LimitReader(body, max+1)
 	}
-	req.Header.Set(ScheduleRequestHeader, hex.EncodeToString(scheduleRequestMAC(secret, path, key, [sha256.Size]byte(hash.Sum(nil)))))
-	return nil
+	n, err := io.Copy(hash, input)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	if max > 0 && (n > max || n != req.ContentLength) {
+		return [32]byte{}, errors.New("protected schedule body length mismatch")
+	}
+	digest := [sha256.Size]byte(hash.Sum(nil))
+	req.Header.Set(ScheduleRequestHeader, hex.EncodeToString(scheduleRequestMAC(secret, path, key, digest)))
+	return digest, nil
 }
