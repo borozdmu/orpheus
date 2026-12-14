@@ -735,8 +735,8 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	s.Schedule = approvedMixed
 	req.InvocationID, req.AssignmentDigest, req.CredentialID = a.InvocationID, a.Confirmation.Digest, genericCredentialID
 	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, privateGrant.Grant.AccessToken)
-	got := resolve("signed", testAuthorityRequestKey, req, http.StatusOK, genericToken)
-	if got.Agent != genericAgent || got.OperatorBinding.PolicyAgent != genericAgent || got.OperatorBinding.WorkspaceID != b.WorkspaceID || !got.LocalRetained || got.Kind != "private_group" || got.Policy.Actor.Namespace != groupActor.Namespace || got.Delivery.Actor.Namespace != actor.Namespace {
+	gotGeneric := resolve("signed", testAuthorityRequestKey, req, http.StatusOK, genericToken)
+	if gotGeneric.Agent != genericAgent || gotGeneric.OperatorBinding.PolicyAgent != genericAgent || gotGeneric.OperatorBinding.WorkspaceID != b.WorkspaceID || !gotGeneric.LocalRetained || gotGeneric.Kind != "private_group" || gotGeneric.Policy.Actor.Namespace != groupActor.Namespace || gotGeneric.Delivery.Actor.Namespace != actor.Namespace {
 		t.Fatal("generic Unicode retained projection lost exact enrolled identity")
 	}
 	// A different legitimate private recipient has a different DM and thread,
