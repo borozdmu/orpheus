@@ -216,7 +216,7 @@ components:
     ScheduleCompletion:
       type: object
       additionalProperties: false
-      required: [schema, issuer, workspace_id, instance_id, generation_id, deployment_id, operator_binding_id, policy_agent, schedule_id, occurrence_id, session_id, run_id, invocation_id, credential_id, assignment_digest, scope_digest, result_sha256, status, finished_at]
+      required: [schema, issuer, workspace_id, instance_id, generation_id, deployment_id, operator_binding_id, policy_agent, source, intent_sha256, schedule_id, occurrence_id, session_id, run_id, invocation_id, credential_id, assignment_digest, scope_digest, result_sha256, status, finished_at]
       properties:
         schema: {type: string, enum: [schedule-completion.v1]}
         issuer: {type: string, minLength: 1, maxLength: 128}
@@ -226,6 +226,8 @@ components:
         deployment_id: {type: string, format: uuid}
         operator_binding_id: {type: string, format: uuid}
         policy_agent: {type: string, minLength: 1, maxLength: 128}
+        source: {type: string, minLength: 1, maxLength: 256}
+        intent_sha256: {$ref: '#/components/schemas/Hex256', description: SHA-256 of exact accepted Core POST bytes.}
         schedule_id: {type: string, format: uuid}
         occurrence_id: {type: string, format: uuid}
         session_id: {type: string, format: uuid}
