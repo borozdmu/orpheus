@@ -13,41 +13,44 @@ import (
 	"time"
 )
 
+func issueTLSFixtureCert(t *testing.T, serial int64, ca *x509.Certificate, signer ed25519.PrivateKey, name string, roles ...x509.ExtKeyUsage) (*x509.Certificate, ed25519.PrivateKey, []byte, []byte) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name}, BasicConstraintsValid: true, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	if len(roles) == 0 {
+		tmpl.IsCA, tmpl.KeyUsage = true, x509.KeyUsageCertSign
+	} else {
+		tmpl.DNSNames, tmpl.ExtKeyUsage, tmpl.KeyUsage = []string{name}, roles, x509.KeyUsageDigitalSignature
+	}
+	if ca == nil {
+		ca, signer = tmpl, key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, pub, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+}
+
 func TestPinnedClientTLSBeforeApplication(t *testing.T) {
 	const serverName, clientName = "tenant.core.test.invalid", "tenant.provider.test.invalid"
-	now := time.Now()
-	issue := func(serial int64, ca *x509.Certificate, signer ed25519.PrivateKey, name string, roles ...x509.ExtKeyUsage) (*x509.Certificate, ed25519.PrivateKey, []byte, []byte) {
-		t.Helper()
-		pub, key, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name}, BasicConstraintsValid: true, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
-		if ca == nil {
-			tmpl.IsCA, tmpl.KeyUsage = true, x509.KeyUsageCertSign
-			ca, signer = tmpl, key
-		} else {
-			tmpl.DNSNames, tmpl.ExtKeyUsage, tmpl.KeyUsage = []string{name}, roles, x509.KeyUsageDigitalSignature
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, pub, signer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
-	}
-	ca, caKey, caPEM, _ := issue(1, nil, nil, "synthetic private CA")
-	_, _, serverPEM, serverKey := issue(2, ca, caKey, serverName, x509.ExtKeyUsageServerAuth)
-	_, _, clientPEM, clientKey := issue(3, ca, caKey, clientName, x509.ExtKeyUsageClientAuth)
-	_, _, otherPEM, otherKey := issue(4, ca, caKey, clientName, x509.ExtKeyUsageClientAuth)
-	_, _, wrongRole, _ := issue(5, ca, caKey, clientName, x509.ExtKeyUsageServerAuth)
+	ca, caKey, caPEM, _ := issueTLSFixtureCert(t, 1, nil, nil, "synthetic private CA")
+	_, _, serverPEM, serverKey := issueTLSFixtureCert(t, 2, ca, caKey, serverName, x509.ExtKeyUsageServerAuth)
+	_, _, clientPEM, clientKey := issueTLSFixtureCert(t, 3, ca, caKey, clientName, x509.ExtKeyUsageClientAuth)
+	_, _, otherPEM, otherKey := issueTLSFixtureCert(t, 4, ca, caKey, clientName, x509.ExtKeyUsageClientAuth)
+	_, _, wrongRole, _ := issueTLSFixtureCert(t, 5, ca, caKey, clientName, x509.ExtKeyUsageServerAuth)
 	valid, keys, err := serverConfig(serverName, clientName, caPEM, serverPEM, serverKey, clientPEM)
 	if err != nil || len(keys) != 3 || keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2] {
 		t.Fatalf("valid config rejected: %v", err)
@@ -77,15 +80,41 @@ func TestPinnedClientTLSBeforeApplication(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
+	foreignCA, foreignKey, _, _ := issueTLSFixtureCert(t, 6, nil, nil, "foreign synthetic CA")
+	intermediate, _, _, _ := issueTLSFixtureCert(t, 7, ca, caKey, "extra intermediate")
+	_, _, foreignPEM, foreignLeafKey := issueTLSFixtureCert(t, 8, foreignCA, foreignKey, clientName, x509.ExtKeyUsageClientAuth)
+	foreignPair, err := tls.X509KeyPair(foreignPEM, foreignLeafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCertificate := func(pair tls.Certificate, certs ...[]byte) func(*tls.Config) {
+		if len(certs) != 0 {
+			pair.Certificate, pair.Leaf = certs, nil
+		}
+		return func(c *tls.Config) {
+			// Always send the fixture chain, even if the client's optional
+			// certificate selection policy would otherwise omit it.
+			c.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &pair, nil }
+		}
+	}
+	clientDER := clientPair.Certificate[0]
 	for _, tc := range []struct {
-		name   string
-		change func(*tls.Config)
+		name      string
+		change    func(*tls.Config)
+		ok        bool
+		seenCerts int
 	}{
-		{"valid", nil},
-		{"wrong pin", func(c *tls.Config) { c.Certificates = []tls.Certificate{otherPair} }},
-		{"without certificate", func(c *tls.Config) { c.Certificates = nil }},
-		{"without ALPN", func(c *tls.Config) { c.NextProtos = nil }},
-		{"incorrect SNI", func(c *tls.Config) { c.ServerName = "wrong.core.test.invalid" }},
+		{"leaf only", nil, true, 1},
+		{"leaf and exact root", useCertificate(clientPair, clientDER, ca.Raw), true, 2},
+		{"wrong pin", useCertificate(otherPair), false, 1},
+		{"foreign optional root", useCertificate(clientPair, clientDER, foreignCA.Raw), false, 2},
+		{"intermediate in place of root", useCertificate(clientPair, clientDER, intermediate.Raw), false, 2},
+		{"third certificate", useCertificate(clientPair, clientDER, ca.Raw, intermediate.Raw), false, 3},
+		{"reordered root and leaf", useCertificate(clientPair, ca.Raw, clientDER), false, 2},
+		{"foreign tenant leaf", useCertificate(foreignPair, foreignPair.Certificate[0], foreignCA.Raw), false, 0},
+		{"without certificate", func(c *tls.Config) { c.Certificates = nil }, false, 0},
+		{"without ALPN", func(c *tls.Config) { c.NextProtos = nil }, false, 0},
+		{"incorrect SNI", func(c *tls.Config) { c.ServerName = "wrong.core.test.invalid" }, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := net.Pipe()
@@ -93,7 +122,13 @@ func TestPinnedClientTLSBeforeApplication(t *testing.T) {
 			deadline := time.Now().Add(time.Second)
 			_ = a.SetDeadline(deadline)
 			_ = b.SetDeadline(deadline)
-			server := tls.Server(a, valid)
+			serverConfig := valid.Clone()
+			var seenCerts int
+			serverConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				seenCerts = len(state.PeerCertificates)
+				return valid.VerifyConnection(state)
+			}
+			server := tls.Server(a, serverConfig)
 			done := make(chan error, 1)
 			go func() { done <- server.HandshakeContext(t.Context()) }()
 			config := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, ServerName: serverName, NextProtos: []string{ALPN}, Certificates: []tls.Certificate{clientPair}}
@@ -101,8 +136,11 @@ func TestPinnedClientTLSBeforeApplication(t *testing.T) {
 				tc.change(config)
 			}
 			clientErr := tls.Client(b, config).HandshakeContext(t.Context())
-			if serverErr := <-done; tc.change == nil && (clientErr != nil || serverErr != nil) || tc.change != nil && serverErr == nil {
+			if serverErr := <-done; tc.ok && (clientErr != nil || serverErr != nil) || !tc.ok && serverErr == nil {
 				t.Fatalf("wrong TLS outcome: client=%v server=%v", clientErr, serverErr)
+			}
+			if seenCerts != tc.seenCerts {
+				t.Fatalf("verified callback saw %d presented certificates; want %d", seenCerts, tc.seenCerts)
 			}
 		})
 	}

@@ -247,11 +247,15 @@ into sandboxes or reuse public, issuer, admission or another tenant's key.
 Keep the tenant CA signing key offline. Issue separate direct leaves with
 Digital Signature key usage and only Server Authentication or Client
 Authentication EKU, as appropriate. The names must be distinct exact
-lower-case DNS names; no CN fallback, wildcards, extra names, chain bundles or
-session tickets. TLS credentials must be single-link root-owned regular files
-without extended ACLs or symlinks in protected absolute directories. CA and
-public certificates may be `0444`; group-readable certificates and the private
-key must be `0440` and assigned to Core's protected configuration group.
+lower-case DNS names; no CN fallback, wildcards, extra names, intermediates or
+session tickets. Use individual PEM files, not certificate bundles. During
+TLS, Core accepts the pinned Provider leaf alone or the same leaf followed by
+the exact enrolled CA, which OpenSSL can append automatically. Other
+certificates are rejected before HTTP. TLS credentials must be single-link
+root-owned regular files without extended ACLs or symlinks in protected
+absolute directories. Public certificates (including the CA) may be `0444`.
+Group-readable certificates and the private key must be `0440` and assigned
+to Core's protected configuration group.
 Provider receives only its own tenant's CA, server leaf pin and client
 certificate/key. Core does not read the Provider private key.
 
