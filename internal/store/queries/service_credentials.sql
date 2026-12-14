@@ -26,7 +26,7 @@ AND (r.status IN ('completed','failed','cancelled') OR r.cancel_requested_at IS 
 AND (r.status = 'completed' AND r.cancel_requested_at IS NULL
      AND r.stop_reason IS NULL AND r.stop_method IS NULL
      AND COALESCE(c.access_context->'assignment'->'schedule_text' <> 'null'::jsonb, false)) = sqlc.arg(schedule_lane)::boolean
-ORDER BY c.revocation_retry_at NULLS FIRST, r.created_at, c.run_id LIMIT 100;
+ORDER BY COALESCE(c.revocation_retry_at, r.created_at), c.run_id LIMIT 100;
 
 -- name: DeferCredentialRevocation :exec
 UPDATE run_service_credentials SET revocation_retry_at = now() + interval '30 seconds'
