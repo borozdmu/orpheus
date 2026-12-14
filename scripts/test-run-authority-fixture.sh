@@ -5,8 +5,9 @@ set -euo pipefail
 : "${RUNNER_TEMP:?test binary staging directory required}"
 : "${TEST_DATABASE_URL:?synthetic PostgreSQL URL required}"
 
-# Build without privilege. Every assertion runs in separate, non-root Core and
-# Provider test processes except for synthetic fixture provisioning.
+# Check Python/OpenSSL interoperability as the unprivileged runner, then
+# build the isolated Core and Provider subprocess fixtures without privilege.
+go test -race -count=1 -tags=authorityfixture -run '^TestPinnedPythonClientTLS$' ./internal/runauthoritytls
 go test -race -c -tags=authorityfixture -o "$RUNNER_TEMP/run-authority.test" ./cmd/orpheus
 go test -race -c -tags=integration,schedulefixture,authorityfixture \
   -o "$RUNNER_TEMP/run-authority-postgres.test" ./internal/httpserver

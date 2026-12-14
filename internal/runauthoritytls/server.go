@@ -126,9 +126,15 @@ func serverConfig(serverName, clientName string, caPEM, serverPEM, keyPEM, clien
 			return nil, nil
 		},
 		VerifyConnection: func(state tls.ConnectionState) error {
-			if state.NegotiatedProtocol != ALPN || len(state.PeerCertificates) != 1 ||
-				len(state.VerifiedChains) != 1 || len(state.VerifiedChains[0]) != 2 ||
-				!bytes.Equal(state.PeerCertificates[0].Raw, client.Raw) {
+			peers := state.PeerCertificates
+			if state.NegotiatedProtocol != ALPN || len(peers) == 0 || len(peers) > 2 ||
+				!bytes.Equal(peers[0].Raw, client.Raw) || len(state.VerifiedChains) != 1 || len(state.VerifiedChains[0]) != 2 {
+				return errInvalid
+			}
+			// OpenSSL can include the trusted root even with a leaf-only PEM.
+			// Accept only the same pinned CA, not an intermediate or extra root.
+			if (len(peers) == 2 && !bytes.Equal(peers[1].Raw, ca.Raw)) ||
+				!bytes.Equal(state.VerifiedChains[0][1].Raw, ca.Raw) {
 				return errInvalid
 			}
 			return nil
