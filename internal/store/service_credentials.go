@@ -262,7 +262,7 @@ func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
 	}
 	var failures error
 	for _, row := range rows {
-		failures = errors.Join(failures, s.revokeStoppedRun(ctx, row.SessionID, row.RunID, row.NaturalCompletion))
+		failures = errors.Join(failures, s.revokeStoppedRun(ctx, row.SessionID, row.RunID, row.NaturalCompletion != nil && *row.NaturalCompletion))
 	}
 	return errors.Join(failures, s.ReconcileScheduleCleanup(ctx))
 }

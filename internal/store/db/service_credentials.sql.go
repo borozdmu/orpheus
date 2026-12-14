@@ -14,6 +14,26 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
+const clearScheduleCleanup = `-- name: ClearScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = NULL
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL
+`
+
+func (q *Queries) ClearScheduleCleanup(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearScheduleCleanup, runID)
+	return err
+}
+
+const deferScheduleCleanup = `-- name: DeferScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = now() + interval '15 seconds'
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL
+`
+
+func (q *Queries) DeferScheduleCleanup(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deferScheduleCleanup, runID)
+	return err
+}
+
 const getReportStageIntent = `-- name: GetReportStageIntent :one
 SELECT invocation_id, job_id, previous_invocation_id, binding_sha256, assignment_digest, connector, source, provider_config FROM report_stage_intents WHERE invocation_id = $1
 `
@@ -35,7 +55,7 @@ func (q *Queries) GetReportStageIntent(ctx context.Context, invocationID uuid.UU
 }
 
 const getServiceCredentials = `-- name: GetServiceCredentials :one
-SELECT run_id, invocation_id, access_context, scopes, ciphertext, revoked_at FROM run_service_credentials WHERE run_id = $1
+SELECT run_id, invocation_id, access_context, scopes, ciphertext, revoked_at, schedule_cleanup_retry_at FROM run_service_credentials WHERE run_id = $1
 `
 
 func (q *Queries) GetServiceCredentials(ctx context.Context, runID uuid.UUID) (RunServiceCredential, error) {
@@ -48,6 +68,7 @@ func (q *Queries) GetServiceCredentials(ctx context.Context, runID uuid.UUID) (R
 		&i.Scopes,
 		&i.Ciphertext,
 		&i.RevokedAt,
+		&i.ScheduleCleanupRetryAt,
 	)
 	return i, err
 }
@@ -176,17 +197,31 @@ func (q *Queries) MarkCredentialsRevoked(ctx context.Context, runID uuid.UUID) e
 	return err
 }
 
+const markScheduleCleanupPending = `-- name: MarkScheduleCleanupPending :exec
+UPDATE run_service_credentials
+SET revoked_at = now(), schedule_cleanup_retry_at = now()
+WHERE run_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) MarkScheduleCleanupPending(ctx context.Context, runID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markScheduleCleanupPending, runID)
+	return err
+}
+
 const pendingCredentialRevocations = `-- name: PendingCredentialRevocations :many
-SELECT r.session_id, c.run_id FROM run_service_credentials c
-JOIN runs r ON r.id=c.run_id
+SELECT r.session_id, c.run_id,
+       (r.status = 'completed' AND r.cancel_requested_at IS NULL
+        AND r.stop_reason IS NULL AND r.stop_method IS NULL) AS natural_completion
+FROM run_service_credentials c JOIN runs r ON r.id=c.run_id
 WHERE c.revoked_at IS NULL
 AND (r.status IN ('completed','failed','cancelled') OR r.cancel_requested_at IS NOT NULL)
 ORDER BY r.created_at, c.run_id LIMIT 100
 `
 
 type PendingCredentialRevocationsRow struct {
-	SessionID uuid.UUID `json:"session_id"`
-	RunID     uuid.UUID `json:"run_id"`
+	SessionID         uuid.UUID `json:"session_id"`
+	RunID             uuid.UUID `json:"run_id"`
+	NaturalCompletion *bool     `json:"natural_completion"`
 }
 
 func (q *Queries) PendingCredentialRevocations(ctx context.Context) ([]PendingCredentialRevocationsRow, error) {
@@ -198,6 +233,38 @@ func (q *Queries) PendingCredentialRevocations(ctx context.Context) ([]PendingCr
 	items := []PendingCredentialRevocationsRow{}
 	for rows.Next() {
 		var i PendingCredentialRevocationsRow
+		if err := rows.Scan(&i.SessionID, &i.RunID, &i.NaturalCompletion); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pendingScheduleCleanup = `-- name: PendingScheduleCleanup :many
+SELECT r.session_id, c.run_id
+FROM run_service_credentials c JOIN runs r ON r.id = c.run_id
+WHERE c.schedule_cleanup_retry_at <= now()
+ORDER BY c.schedule_cleanup_retry_at, c.run_id LIMIT 100
+`
+
+type PendingScheduleCleanupRow struct {
+	SessionID uuid.UUID `json:"session_id"`
+	RunID     uuid.UUID `json:"run_id"`
+}
+
+func (q *Queries) PendingScheduleCleanup(ctx context.Context) ([]PendingScheduleCleanupRow, error) {
+	rows, err := q.db.Query(ctx, pendingScheduleCleanup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PendingScheduleCleanupRow{}
+	for rows.Next() {
+		var i PendingScheduleCleanupRow
 		if err := rows.Scan(&i.SessionID, &i.RunID); err != nil {
 			return nil, err
 		}
