@@ -42,6 +42,8 @@ func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivat
 // enlarged read; the scheduled callback validates the actual protected source.
 func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmStage, confirmPrivateGroup func(context.Context, Assignment) error,
 	enroll func(context.Context, OccurrenceWitnessProof) (OccurrenceWitnessConfig, error), confirmScheduled func(context.Context, OccurrenceWitnessConfig, Assignment) error) http.Handler {
+	var replay occurrenceReplay
+	largeReads := make(chan struct{}, 2)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		key := secret()
@@ -68,6 +70,18 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)
 				return
 			}
+			select {
+			case largeReads <- struct{}{}:
+				defer func() { <-largeReads }()
+			default:
+				http.Error(w, "audience unconfirmed", http.StatusServiceUnavailable)
+				return
+			}
+			if !replay.reserve(proof, scope, time.Now()) || http.NewResponseController(w).SetReadDeadline(time.Now().Add(5*time.Second)) != nil {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Connection", "close")
 			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, proof.ContentLength))
 			if err != nil || int64(len(raw)) != proof.ContentLength {
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)

@@ -62,6 +62,17 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	mux := http.NewServeMux()
 	witness := func(context.Context, agentcontract.Assignment) error { return nil }
 	mux.Handle("/owner", agentcontract.ConnectorHandler(func() string { return secret }, witness, nil, witness))
+	fullScope := agentcontract.OccurrenceWitnessConfig{Source: "bot", WorkspaceID: "12121212-1212-4121-8121-121212121212", KeyID: "fulltext-witness", Key: [32]byte([]byte(strings.Repeat("q", 32)))}
+	mux.Handle("/internal/audience/confirm", agentcontract.ConnectorHandlerWithScheduledText(func() string { return secret }, witness, nil, witness,
+		func(context.Context, agentcontract.OccurrenceWitnessProof) (agentcontract.OccurrenceWitnessConfig, error) {
+			return fullScope, nil
+		},
+		func(_ context.Context, _ agentcontract.OccurrenceWitnessConfig, a agentcontract.Assignment) error {
+			if a.ScheduledText == nil || a.ScheduledText.WorkspaceID != fullScope.WorkspaceID {
+				return fmt.Errorf("unexpected fixture scope")
+			}
+			return nil
+		}))
 	const genericAgent = "Проект α"
 	genericProfile := strings.Repeat("α", 65)
 	genericAudienceInstance := strings.Repeat("α", 128)
@@ -152,7 +163,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 				t.Fatal("generic protected key unavailable")
 			}
 			profiles[genericAgent] = genericProfile
-			files["schedule-test-unicode"] = servicecredentials.ScheduleKeyLocation{Path: file, SignerGID: group}
+			files["schedule-test-unicode"] = servicecredentials.ScheduleKeyLocation{Path: file, SignerGID: group, AllowFullText: true}
 			approved[file] = servicecredentials.ScheduleSecretFingerprint(value)
 		}
 		v, err := servicecredentials.NewScheduleVerifier(anchor, files, profiles, approved)
@@ -981,6 +992,50 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	if _, err := db.New(s.Pool).InvocationRun(t.Context(), mixedState.Context.InvocationID); err == nil {
 		t.Fatal("mixed cancelled invocation still has active stored authority")
+	}
+
+	// Full protected scheduled request uses real independent TLS witness,
+	// #39 pre-I/O proof, exact final-byte association and PostgreSQL storage.
+	fullCfg := cfg
+	fullCfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"telegram/bot": {Endpoint: issuer.URL + "/internal/audience/confirm", SecretEnv: "SCHEDULE_TEST_OWNER"}}
+	fullCfg.ScheduleWitnesses = map[string]servicecredentials.ScheduleWitnessPeer{fullScope.WorkspaceID: {KeyID: fullScope.KeyID, Source: fullScope.Source, KeyFile: os.Getenv("ORPHEUS_TEST_SCHEDULE_FULLTEXT_WITNESS_FILE"), KeyGID: os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID")}}
+	s.Profiles.Services["kord"] = config.Service{Name: "Kord", Description: "Synthetic full text", Provider: &fullCfg}
+	const prefix = "---\nsource: orpheus_space\nзадание: Полный отчёт\ntimezone: Europe/Moscow\n---\n\n"
+	for _, unit := range []string{"<", "α", "\u2028"} {
+		brief := strings.Repeat(unit, agentcontract.MaxScheduledBriefBytes/len(unit)) + strings.Repeat("A", agentcontract.MaxScheduledBriefBytes%len(unit))
+		a.Author, a.InvocationID, a.Text = firstHuman, uuid.New(), prefix+brief
+		a.ScheduledText = &agentcontract.ScheduledText{Schema: agentcontract.ScheduledFullTextSchema, WorkspaceID: b.WorkspaceID, ScheduleID: uuid.NewString(), OccurrenceID: a.InvocationID.String(), PrefixBytes: len(prefix), BriefSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(brief)))}
+		a.Delivery.Thread, a.Delivery.Message = "space-schedule:"+a.ScheduledText.ScheduleID, "space-occurrence:"+a.ScheduledText.OccurrenceID
+		if err := a.Seal(secret); err != nil {
+			t.Fatal(err)
+		}
+		assignment, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding := b
+		binding.InvocationID, binding.AssignmentDigest = a.InvocationID.String(), a.Confirmation.Digest
+		access := session.AccessContext{Assignment: new(json.RawMessage(assignment)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: firstHuman.Namespace, ID: firstHuman.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
+		wire := map[string]any{"configuration": body["configuration"], "messages": []map[string]string{{"text": a.Text}}, "access_context": access, "schedule_agent_binding": binding}
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) <= int(s.Settings.MaxRequestBytes) || len(raw) > agentcontract.MaxScheduledEnvelopeBytes {
+			t.Fatal("fixture did not exceed legacy limit within new bound")
+		}
+		r := mk(raw, uuid.NewString())
+		if err := agentcontract.SignLargeScheduleRequest(r, binding.KeyID, strings.Repeat("g", 40)); err != nil {
+			t.Fatal(err)
+		}
+		var accepted session.Acceptance
+		if err := json.Unmarshal(send(r, 202), &accepted); err != nil {
+			t.Fatal(err)
+		}
+		message, err := store.GetMessage(t.Context(), s.Pool, accepted.MessageID)
+		if err != nil || message.Text != prefix+brief {
+			t.Fatal("valid scheduled brief was truncated or normalized", err)
+		}
 	}
 }
 

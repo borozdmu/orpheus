@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -121,4 +122,31 @@ func SignOccurrenceWitnessRequest(r *http.Request, a Assignment, c OccurrenceWit
 		r.Header.Set(occurrenceVerifyHeader+h, v)
 	}
 	return nil
+}
+
+// Reserve only after both connector bearer and scoped HMAC checks. This
+// process-local cache does not provide durable or cross-replica fencing.
+type occurrenceReplay struct {
+	mu     sync.Mutex
+	within map[string]int64
+}
+
+func (r *occurrenceReplay) reserve(proof OccurrenceWitnessProof, c OccurrenceWitnessConfig, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.within == nil {
+		r.within = make(map[string]int64)
+	}
+	for k, until := range r.within {
+		if until <= now.Unix() {
+			delete(r.within, k)
+		}
+	}
+	key := c.WorkspaceID + ":" + proof.KeyID + ":" + proof.Challenge
+	if len(r.within) >= 4096 || r.within[key] != 0 {
+		return false
+	}
+	issued, _ := strconv.ParseInt(proof.IssuedAt, 10, 64)
+	r.within[key] = issued + 11
+	return true
 }

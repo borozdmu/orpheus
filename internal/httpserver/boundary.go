@@ -75,6 +75,7 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 	}
 	strict := api.NewStrictHandlerWithOptions(&Server{Store: s, streams: streams, auth: auth}, []api.StrictMiddlewareFunc{browserRequestMiddleware}, api.StrictHTTPServerOptions{RequestErrorHandlerFunc: validationError, ResponseErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) { writeError(w, err) }})
 	generated := api.HandlerWithOptions(strict, api.StdHTTPServerOptions{ErrorHandlerFunc: validationError})
+	largeReads := make(chan struct{}, 2)
 	return http.HandlerFunc(func(base http.ResponseWriter, r *http.Request) {
 		w := &responseWriter{ResponseWriter: base}
 		if strings.HasPrefix(r.URL.Path, "/api/v1") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/saml/metadata" {
@@ -109,6 +110,13 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 					return
 				}
 				if fullText != nil {
+					select {
+					case largeReads <- struct{}{}:
+						defer func() { <-largeReads }()
+					default:
+						writeError(w, session.Problem(503, "schedule_admission_unavailable", "Protected full-text admission is busy."))
+						return
+					}
 					limit = agentcontract.MaxScheduledEnvelopeBytes
 				}
 				raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))

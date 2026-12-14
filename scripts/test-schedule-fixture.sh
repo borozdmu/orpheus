@@ -221,6 +221,8 @@ PYACL
 if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" -; then
   echo 'extended API TLS key ACL accepted' >&2; exit 1
 fi
+stage=write-fulltext-witness-fixture
+printf '%032d' 0 | tr 0 q | put fulltext-witness.key "$unicode_gid"
 stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'
@@ -228,6 +230,7 @@ stage=publish-fixture-environment
   printf 'ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE=%s/mixed-agent-anchor.json\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE=%s/unicode.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID=%s\n' "$unicode_gid"
+  printf 'ORPHEUS_TEST_SCHEDULE_FULLTEXT_WITNESS_FILE=%s/fulltext-witness.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_GID=%s\n' "$group"
   printf 'ORPHEUS_TEST_SCHEDULE_KEY_FILE=%s/ordinary.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_FILE=%s/private.key\n' "$dir"
