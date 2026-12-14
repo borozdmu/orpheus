@@ -88,7 +88,7 @@ components:
         invocation_id: {type: string, format: uuid}
         credential_id: {type: string, format: uuid}
         assignment_digest: {$ref: '#/components/schemas/Hex256'}
-        agent: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+        agent: {type: string, minLength: 1, maxLength: 128, description: Exact native policy identifier bounded to 256 UTF-8 bytes. Never normalize or infer from a display label.}
         session_profile: {type: string, minLength: 1, maxLength: 128}
         local_retained: {type: boolean}
         kind: {type: string, enum: [ordinary, private_group]}
@@ -158,6 +158,6 @@ components:
         workspace_id: {type: string, format: uuid}
         instance_id: {type: string, format: uuid}
         generation_id: {type: string, format: uuid}
-        policy_agent: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$'}
+        policy_agent: {type: string, minLength: 1, maxLength: 128, description: Exact native policy identifier bounded to 256 UTF-8 bytes. Never normalize or infer from a display label.}
         deployment_id: {type: string, format: uuid}
         operator_binding_id: {type: string, format: uuid}
