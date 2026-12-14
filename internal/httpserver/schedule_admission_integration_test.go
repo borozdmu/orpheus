@@ -63,6 +63,8 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	witness := func(context.Context, agentcontract.Assignment) error { return nil }
 	mux.Handle("/owner", agentcontract.ConnectorHandler(func() string { return secret }, witness, nil, witness))
 	const genericAgent = "Проект α"
+	genericProfile := strings.Repeat("α", 65)
+	genericAudienceInstance := strings.Repeat("α", 128)
 	const genericToken = "independently-issued-generic-fixture-token"
 	const genericCredentialID = "abababab-abab-4aba-8aba-abababababab"
 	issuedGeneric := make(chan map[string]any, 1)
@@ -127,6 +129,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	modelOnly.Model = new("alternate-model")
 	s.Profiles.Profiles["default--alternate"] = modelOnly
 	s.Profiles.Profiles["foreign-runtime"] = modelOnly
+	s.Profiles.Profiles[genericProfile] = s.Profiles.Profiles["default"]
 	anchorPath, gid := os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_GID")
 	ordinaryGID, privateGID := os.Getenv("ORPHEUS_TEST_SCHEDULE_KEY_GID"), os.Getenv("ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID")
 	verifier := func(path, ordinary string) *servicecredentials.ScheduleVerifier {
@@ -148,7 +151,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			if !ok || value != strings.Repeat("g", 40) {
 				t.Fatal("generic protected key unavailable")
 			}
-			profiles[genericAgent] = "default"
+			profiles[genericAgent] = genericProfile
 			files["schedule-test-unicode"] = servicecredentials.ScheduleKeyLocation{Path: file, SignerGID: group}
 			approved[file] = servicecredentials.ScheduleSecretFingerprint(value)
 		}
@@ -652,6 +655,8 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}
 	s.Schedule = verifier(mixed, purposeFile)
 	a.Agent, a.InvocationID, a.Delivery.Thread = genericAgent, uuid.New(), uuid.NewString()
+	a.Audience.Instance, a.PrivateGroup.Audience.Instance = genericAudienceInstance, genericAudienceInstance
+	body["configuration"].(map[string]any)["agent"].(map[string]string)["profile"] = genericProfile
 	if err := a.Seal(secret); err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +703,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	select {
 	case issue := <-issuedGeneric:
 		metadata, ok := issue["schedule_retention"].(map[string]any)
-		if !ok || len(metadata) != 12 || metadata["schema"] != "schedule-retention.v1" || metadata["session_profile"] != "default" || metadata["policy_agent"] != genericAgent || metadata["workspace_id"] != b.WorkspaceID || metadata["invocation_id"] != b.InvocationID || metadata["assignment_digest"] != b.AssignmentDigest || issue["retain_assignment"] != true {
+		if !ok || len(metadata) != 12 || metadata["schema"] != "schedule-retention.v1" || metadata["session_profile"] != genericProfile || metadata["policy_agent"] != genericAgent || metadata["workspace_id"] != b.WorkspaceID || metadata["invocation_id"] != b.InvocationID || metadata["assignment_digest"] != b.AssignmentDigest || issue["retain_assignment"] != true {
 			t.Fatal("issuer did not receive exact generic enrollment")
 		}
 	default:
@@ -736,7 +741,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	req.InvocationID, req.AssignmentDigest, req.CredentialID = a.InvocationID, a.Confirmation.Digest, genericCredentialID
 	resolve("signed", testAuthorityRequestKey, req, http.StatusForbidden, privateGrant.Grant.AccessToken)
 	gotGeneric := resolve("signed", testAuthorityRequestKey, req, http.StatusOK, genericToken)
-	if gotGeneric.Agent != genericAgent || gotGeneric.OperatorBinding.PolicyAgent != genericAgent || gotGeneric.OperatorBinding.WorkspaceID != b.WorkspaceID || !gotGeneric.LocalRetained || gotGeneric.Kind != "private_group" || gotGeneric.Policy.Actor.Namespace != groupActor.Namespace || gotGeneric.Delivery.Actor.Namespace != actor.Namespace {
+	if gotGeneric.Agent != genericAgent || gotGeneric.SessionProfile != genericProfile || gotGeneric.Policy.Audience.Instance != genericAudienceInstance || gotGeneric.Delivery.Audience.Instance != genericAudienceInstance || gotGeneric.OperatorBinding.PolicyAgent != genericAgent || gotGeneric.OperatorBinding.WorkspaceID != b.WorkspaceID || !gotGeneric.LocalRetained || gotGeneric.Kind != "private_group" || gotGeneric.Policy.Actor.Namespace != groupActor.Namespace || gotGeneric.Delivery.Actor.Namespace != actor.Namespace {
 		t.Fatal("generic Unicode retained projection lost exact enrolled identity")
 	}
 	// A different legitimate private recipient has a different DM and thread,

@@ -82,6 +82,9 @@ Core and Provider intersection: nonempty valid UTF-8, up to 128 Unicode scalars
 and 256 bytes, no C0 controls or leading/trailing whitespace. Names are never
 case-folded, normalized or truncated. The selected tenant, immutable operator
 tuple and exact profile enrollment still govern both ordinary and retained runs.
+An exact session profile can use up to 256 UTF-8 bytes. The top-level native
+audience instance and channel ID can each use up to 128 Unicode scalars and
+256 UTF-8 bytes. Actor namespaces and group fields keep their own bounds.
 
 For an already supported legacy request, retained behavior is unchanged.
 Other eligible Telegram agents require both the owning connector's existing

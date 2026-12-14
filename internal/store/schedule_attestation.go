@@ -432,7 +432,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		profile := record.Configuration.Public.Agent.Profile
-		if !agentcontract.ValidPolicyAgent(a.Agent) || !scheduleString(profile, 128) || s.Schedule.Profile(a.Agent) != profile {
+		if !agentcontract.ValidPolicyAgent(a.Agent) || !scheduleString(profile, 256) || s.Schedule.Profile(a.Agent) != profile {
 			return denied
 		}
 		delivery, ok := scheduleProjection(a.Author, a.Readers, a.Audience)

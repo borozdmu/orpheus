@@ -111,3 +111,55 @@ func TestSnapshotV2DeliveryThreadPreservesOnlySignedCoordinates(t *testing.T) {
 		t.Fatal("missing signed thread coordinate accepted")
 	}
 }
+
+func TestSnapshotV2NativeSelectorWidths(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{{"130 bytes", 65}, {"256 bytes", 128}} {
+		t.Run(tc.name, func(t *testing.T) {
+			label := strings.Repeat("α", tc.n)
+			x := sampleSnapshotV2(t)
+			x.Agent, x.OperatorBinding.PolicyAgent = "Куратор β", "Куратор β"
+			x.SessionProfile = label
+			x.Delivery.Audience.Instance, x.Delivery.Audience.ChannelID = label, label
+			x.Policy = x.Delivery
+			wire, err := EncodeV2(x)
+			if err != nil {
+				t.Fatalf("valid %d-byte selectors denied: %v", len(label), err)
+			}
+			out, err := DecodeV2(wire)
+			if err != nil || out.SessionProfile != label || out.Delivery.Audience.Instance != label || out.Policy.Audience.ChannelID != label {
+				t.Fatal("selector changed after authenticated wire encoding")
+			}
+		})
+	}
+	bad := []struct {
+		name   string
+		update func(*SnapshotV2)
+	}{
+		{"profile bytes", func(s *SnapshotV2) { s.SessionProfile = strings.Repeat("α", 127) + "€" }},
+		{"instance bytes", func(s *SnapshotV2) { s.Delivery.Audience.Instance = strings.Repeat("α", 127) + "€" }},
+		{"channel scalars", func(s *SnapshotV2) { s.Policy.Audience.ChannelID = strings.Repeat("a", 129) }},
+		{"instance whitespace", func(s *SnapshotV2) { s.Delivery.Audience.Instance = "α\u3000" }},
+		{"channel control", func(s *SnapshotV2) { s.Policy.Audience.ChannelID = "a\x7fb" }},
+		{"unchanged namespace bytes", func(s *SnapshotV2) {
+			old := s.Delivery.Actor.Namespace
+			s.Delivery.Actor.Namespace = strings.Repeat("α", 65)
+			for i := range s.Delivery.Readers {
+				if s.Delivery.Readers[i].Namespace == old {
+					s.Delivery.Readers[i].Namespace = s.Delivery.Actor.Namespace
+				}
+			}
+		}},
+	}
+	for _, tc := range bad {
+		t.Run(tc.name, func(t *testing.T) {
+			s := sampleSnapshotV2(t)
+			tc.update(&s)
+			if _, err := EncodeV2(s); err == nil {
+				t.Fatal("out-of-contract selector accepted")
+			}
+		})
+	}
+}

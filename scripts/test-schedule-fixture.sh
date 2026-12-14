@@ -182,7 +182,7 @@ import json, sys
 with open(sys.argv[1] + '/anchor.json', encoding='utf-8') as f:
     original = json.load(f)
 binding = dict(original['bindings'][1])
-binding.update(agent='Проект α', policy_agent='Проект α', schedule_key_id='schedule-test-unicode',
+binding.update(agent='Проект α', policy_agent='Проект α', schedule_key_id='schedule-test-unicode', policy_instance='α' * 128,
                workspace_id='12121212-1212-4121-8121-121212121212', instance_id='13131313-1313-4131-8131-131313131313',
                generation_id='14141414-1414-4141-8141-141414141414', operator_binding_id='15151515-1515-4151-8151-151515151515')
 original['bindings'].append(binding)
