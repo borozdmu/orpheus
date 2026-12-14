@@ -50,11 +50,15 @@ func (s *Server) scheduleAdmissionProof(ctx context.Context, access *session.Acc
 		access.InvocationID != a.InvocationID || s.Store.CredentialClient.VerifyAssignment(*cfg, a) != nil || !s.Store.VerifyScheduleEnvelope(*cfg, a, b, path, key, digest, signature) {
 		return nil, denied
 	}
+	read, ext := ctx.Value(scheduleReadKey{}).(*scheduleReadProof)
+	if ext != (a.ScheduledText != nil) || (ext && (read.keyID != b.KeyID || read.digest != digest || a.ScheduledText.WorkspaceID != b.WorkspaceID)) {
+		return nil, denied
+	}
 	configHash, err := servicecredentials.ScheduleConfigDigest(*cfg)
 	if err != nil {
 		return nil, denied
 	}
-	return &servicecredentials.ScheduleAdmissionProof{Version: 2, Binding: b, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Agent: a.Agent, Path: path, Key: key, RequestSHA256: hex.EncodeToString(digest[:]), Signature: signature, ConfigSHA256: configHash}, nil
+	return &servicecredentials.ScheduleAdmissionProof{Version: 2, FullText: ext, Binding: b, Connector: a.Delivery.Connector, Source: a.Delivery.Source, Agent: a.Agent, Path: path, Key: key, RequestSHA256: hex.EncodeToString(digest[:]), Signature: signature, ConfigSHA256: configHash}, nil
 }
 
 func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, signature string) error {

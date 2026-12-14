@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -101,7 +102,16 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 			}
 
 			if r.Method == http.MethodPost {
-				raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.Settings.MaxRequestBytes))
+				limit := s.Settings.MaxRequestBytes
+				fullText, err := verifyScheduleRead(s, r)
+				if err != nil {
+					writeError(w, err)
+					return
+				}
+				if fullText != nil {
+					limit = agentcontract.MaxScheduledEnvelopeBytes
+				}
+				raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 				if err != nil {
 					if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 						writeError(w, session.Problem(413, "request_too_large", "Request body is too large."))
@@ -109,6 +119,13 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						writeError(w, session.Problem(400, "invalid_json", "Invalid request body."))
 					}
 					return
+				}
+				if fullText != nil {
+					if int64(len(raw)) != r.ContentLength || sha256.Sum256(raw) != fullText.digest {
+						writeError(w, session.Problem(403, "schedule_admission_unconfirmed", "Protected full-text body did not match its signed digest."))
+						return
+					}
+					r = r.WithContext(context.WithValue(r.Context(), scheduleReadKey{}, fullText))
 				}
 				if len(raw) > 0 {
 					media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -175,6 +192,35 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 		}
 		generated.ServeHTTP(w, r)
 	}), nil
+}
+
+type scheduleReadKey struct{}
+type scheduleReadProof struct {
+	keyID  string
+	digest [sha256.Size]byte
+}
+
+func verifyScheduleRead(s *store.Store, r *http.Request) (*scheduleReadProof, error) {
+	keys, hashes := r.Header.Values(agentcontract.ScheduleBodyKeyHeader), r.Header.Values(agentcontract.ScheduleBodyDigestHeader)
+	if len(keys) == 0 && len(hashes) == 0 {
+		return nil, nil
+	}
+	denied := session.Problem(403, "schedule_admission_unconfirmed", "Protected full-text body could not be authenticated.")
+	ids, sigs := r.Header.Values("Idempotency-Key"), r.Header.Values(agentcontract.ScheduleRequestHeader)
+	if len(keys) != 1 || len(hashes) != 1 || len(ids) != 1 || len(sigs) != 1 || !isScheduleAdmissionPath(r.URL.Path) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Encoding")) != 0 || r.ContentLength <= 0 || r.ContentLength > agentcontract.MaxScheduledEnvelopeBytes {
+		return nil, denied
+	}
+	id, err := uuid.Parse(ids[0])
+	raw, hexErr := hex.DecodeString(hashes[0])
+	if err != nil || id == uuid.Nil || ids[0] != id.String() || hexErr != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != hashes[0] {
+		return nil, denied
+	}
+	p := &scheduleReadProof{keyID: keys[0]}
+	copy(p.digest[:], raw)
+	if !s.Schedule.VerifyFullTextRequest(p.keyID, r.URL.Path, id, p.digest, sigs[0]) {
+		return nil, denied
+	}
+	return p, nil
 }
 
 func isScheduleAdmissionPath(path string) bool {

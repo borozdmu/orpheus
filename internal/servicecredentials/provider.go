@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/operatorfile"
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
@@ -27,16 +29,27 @@ type AudienceConnector struct {
 	Endpoint  string `toml:"endpoint" json:"endpoint"`
 	SecretEnv string `toml:"secret_env" json:"secret_env"`
 }
+
+// ScheduleWitnessPeer pins the separate prebody credential for one workspace
+// on a configured Core connector. Secret bytes are never stored in Config.
+type ScheduleWitnessPeer struct {
+	KeyID   string `toml:"key_id" json:"key_id"`
+	Source  string `toml:"source" json:"source"`
+	KeyFile string `toml:"key_file" json:"key_file"`
+	KeyGID  string `toml:"key_gid" json:"key_gid"`
+}
+
 type Config struct {
-	ProjectServices    []string                     `toml:"project_services" json:"project_services,omitzero"`
-	AudienceConnectors map[string]AudienceConnector `toml:"audience_connectors" json:"audience_connectors,omitzero"`
-	Protocol           string                       `toml:"protocol" json:"protocol,omitzero"`
-	AudienceEndpoint   string                       `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
-	AudienceSecretEnv  string                       `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
-	Endpoint           string                       `toml:"endpoint" json:"endpoint"`
-	SecretEnv          string                       `toml:"secret_env" json:"secret_env"`
-	ContextFields      []string                     `toml:"context_fields" json:"context_fields"`
-	TokenFile          string                       `toml:"token_file" json:"token_file"`
+	ScheduleWitnesses  map[string]ScheduleWitnessPeer `toml:"schedule_witnesses" json:"schedule_witnesses,omitzero"`
+	ProjectServices    []string                       `toml:"project_services" json:"project_services,omitzero"`
+	AudienceConnectors map[string]AudienceConnector   `toml:"audience_connectors" json:"audience_connectors,omitzero"`
+	Protocol           string                         `toml:"protocol" json:"protocol,omitzero"`
+	AudienceEndpoint   string                         `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
+	AudienceSecretEnv  string                         `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
+	Endpoint           string                         `toml:"endpoint" json:"endpoint"`
+	SecretEnv          string                         `toml:"secret_env" json:"secret_env"`
+	ContextFields      []string                       `toml:"context_fields" json:"context_fields"`
+	TokenFile          string                         `toml:"token_file" json:"token_file"`
 }
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -83,6 +96,18 @@ func (c Config) Validate() error {
 		}
 	} else if c.AudienceEndpoint != "" || c.AudienceSecretEnv != "" || len(c.AudienceConnectors) > 0 {
 		return errors.New("confirmation requires corporate assignment protocol")
+	}
+	if len(c.ScheduleWitnesses) > 64 || (len(c.ScheduleWitnesses) > 0 && (c.Protocol != agentcontract.Version || len(c.AudienceConnectors) == 0)) {
+		return errors.New("invalid schedule witness enrollment")
+	}
+	ids, paths := map[string]bool{}, map[string]bool{}
+	for workspace, p := range c.ScheduleWitnesses {
+		_, gidErr := operatorfile.Group(p.KeyGID)
+		_, connector := c.AudienceConnectors["telegram/"+p.Source]
+		if !validID(workspace, false) || !connector || !ValidScheduleKeyID(p.KeyID) || !validSelector(p.Source) || !filepath.IsAbs(p.KeyFile) || filepath.Clean(p.KeyFile) != p.KeyFile || gidErr != nil || ids[p.KeyID] || paths[p.KeyFile] {
+			return errors.New("invalid schedule witness enrollment")
+		}
+		ids[p.KeyID], paths[p.KeyFile] = true, true
 	}
 	seen := map[string]bool{}
 	for _, field := range c.ContextFields {
@@ -355,7 +380,28 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 	if service == "kord" && a.ReportJob != nil && (!issuing || a.ReportJob.PreviousInvocationID != nil) {
 		witnessFn = agentcontract.ConfirmReportStage
 	}
-	witness, err := witnessFn(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
+	var witness agentcontract.Witness
+	if m := a.ScheduledText; m != nil {
+		p, ok := cfg.ScheduleWitnesses[m.WorkspaceID]
+		if !ok || p.Source != a.Delivery.Source || a.Delivery.Connector != "telegram" {
+			return a, witness, denied
+		}
+		gid, err := operatorfile.Group(p.KeyGID)
+		if err != nil {
+			return a, witness, denied
+		}
+		raw, err := operatorfile.Read(p.KeyFile, gid, 32, 32)
+		if err != nil {
+			return a, witness, denied
+		}
+		defer clear(raw)
+		witness, err = agentcontract.ConfirmOccurrence(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a, agentcontract.OccurrenceWitnessConfig{Source: p.Source, WorkspaceID: m.WorkspaceID, KeyID: p.KeyID, Key: [32]byte(raw)})
+		if err != nil {
+			return a, witness, denied
+		}
+		return a, witness, nil
+	}
+	witness, err = witnessFn(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
 	if err != nil {
 		return a, witness, denied
 	}

@@ -43,8 +43,9 @@ type ScheduleVerifier struct {
 
 // ScheduleKeyLocation identifies a signer file and its dedicated non-root group.
 type ScheduleKeyLocation struct {
-	Path      string `json:"path"`
-	SignerGID string `json:"signer_gid"`
+	Path          string `json:"path"`
+	SignerGID     string `json:"signer_gid"`
+	AllowFullText bool   `json:"allow_full_text,omitzero"`
 }
 
 type scheduleKeyFile struct {
@@ -161,6 +162,20 @@ func (v *ScheduleVerifier) Verify(a agentcontract.Assignment, binding ScheduleBi
 		return false
 	}
 	file := v.keys[binding.KeyID]
+	secret, ok := ReadScheduleKeyFile(file.location.Path, file.location.SignerGID)
+	return ok && ScheduleSecretFingerprint(secret) == file.fingerprint && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
+}
+
+// VerifyFullTextRequest authenticates the declared raw digest before any large
+// read. The caller must still check the actual digest and accepted placement.
+func (v *ScheduleVerifier) VerifyFullTextRequest(keyID, path string, key uuid.UUID, digest [sha256.Size]byte, signature string) bool {
+	if v == nil {
+		return false
+	}
+	file, ok := v.keys[keyID]
+	if !ok || !file.location.AllowFullText || !v.Ready() {
+		return false
+	}
 	secret, ok := ReadScheduleKeyFile(file.location.Path, file.location.SignerGID)
 	return ok && ScheduleSecretFingerprint(secret) == file.fingerprint && agentcontract.VerifyScheduleRequest(secret, path, key, digest, signature)
 }

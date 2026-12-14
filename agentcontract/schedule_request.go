@@ -14,6 +14,33 @@ import (
 
 const ScheduleRequestHeader = "X-Orpheus-Schedule-Request"
 
+const ScheduleBodyKeyHeader = "X-Orpheus-Schedule-Body-Key-ID"
+const ScheduleBodyDigestHeader = "X-Orpheus-Schedule-Body-SHA256"
+
+// SignLargeScheduleRequest pins the raw-body digest for a protected pre-read
+// gate. It does not derive a signer or tenant from request contents.
+func SignLargeScheduleRequest(req *http.Request, keyID, secret string) error {
+	if !occurrenceWitnessKeyID.MatchString(keyID) || req.ContentLength <= 0 || req.ContentLength > MaxScheduledEnvelopeBytes {
+		return errors.New("invalid protected schedule body")
+	}
+	if err := SignScheduleRequest(req, secret); err != nil {
+		return err
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(body, MaxScheduledEnvelopeBytes+1))
+	if err != nil || n != req.ContentLength {
+		return errors.New("protected schedule body length mismatch")
+	}
+	req.Header.Set(ScheduleBodyKeyHeader, keyID)
+	req.Header.Set(ScheduleBodyDigestHeader, hex.EncodeToString(hash.Sum(nil)))
+	return nil
+}
+
 func scheduleRequestMAC(secret, path string, key uuid.UUID, digest [sha256.Size]byte) []byte {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("orpheus.schedule.post.v1\x00" + path + "\x00"))

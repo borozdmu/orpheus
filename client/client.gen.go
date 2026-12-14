@@ -1991,6 +1991,12 @@ type CreateSessionParams struct {
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
 
+	// XOrpheusScheduleBodyKeyID Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+	XOrpheusScheduleBodyKeyID *string `json:"X-Orpheus-Schedule-Body-Key-ID,omitempty"`
+
+	// XOrpheusScheduleBodySHA256 Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+	XOrpheusScheduleBodySHA256 *string `json:"X-Orpheus-Schedule-Body-SHA256,omitempty"`
+
 	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
 	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
 }
@@ -2033,6 +2039,12 @@ type CreateRunParams struct {
 
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+
+	// XOrpheusScheduleBodyKeyID Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+	XOrpheusScheduleBodyKeyID *string `json:"X-Orpheus-Schedule-Body-Key-ID,omitempty"`
+
+	// XOrpheusScheduleBodySHA256 Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+	XOrpheusScheduleBodySHA256 *string `json:"X-Orpheus-Schedule-Body-SHA256,omitempty"`
 
 	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
 	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
@@ -4090,15 +4102,37 @@ func NewCreateSessionRequestWithBody(server string, params *CreateSessionParams,
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam2)
 		}
 
-		if params.XOrpheusScheduleRequest != nil {
+		if params.XOrpheusScheduleBodyKeyID != nil {
 			var headerParam3 string
 
-			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Key-ID", *params.XOrpheusScheduleBodyKeyID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
 			if err != nil {
 				return nil, err
 			}
 
-			req.Header.Set("X-Orpheus-Schedule-Request", headerParam3)
+			req.Header.Set("X-Orpheus-Schedule-Body-Key-ID", headerParam3)
+		}
+
+		if params.XOrpheusScheduleBodySHA256 != nil {
+			var headerParam4 string
+
+			headerParam4, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-SHA256", *params.XOrpheusScheduleBodySHA256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-SHA256", headerParam4)
+		}
+
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam5 string
+
+			headerParam5, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam5)
 		}
 
 	}
@@ -4563,15 +4597,37 @@ func NewCreateRunRequestWithBody(server string, sid openapi_types.UUID, params *
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
 		}
 
-		if params.XOrpheusScheduleRequest != nil {
+		if params.XOrpheusScheduleBodyKeyID != nil {
 			var headerParam2 string
 
-			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Key-ID", *params.XOrpheusScheduleBodyKeyID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
 			if err != nil {
 				return nil, err
 			}
 
-			req.Header.Set("X-Orpheus-Schedule-Request", headerParam2)
+			req.Header.Set("X-Orpheus-Schedule-Body-Key-ID", headerParam2)
+		}
+
+		if params.XOrpheusScheduleBodySHA256 != nil {
+			var headerParam3 string
+
+			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-SHA256", *params.XOrpheusScheduleBodySHA256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-SHA256", headerParam3)
+		}
+
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam4 string
+
+			headerParam4, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam4)
 		}
 
 	}

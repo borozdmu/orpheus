@@ -64,6 +64,7 @@ type ScheduleAdmissionProof struct {
 	SessionConfigSHA256 string          `json:"session_config_sha256"`
 	SessionID           uuid.UUID       `json:"session_id"`
 	RunID               uuid.UUID       `json:"run_id"`
+	FullText            bool            `json:"full_text,omitzero"`
 }
 
 // AllowsGenericRetention checks correlation of a trusted ScheduleProof already

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,6 +34,14 @@ func ReportStageHandler(secret func() string, confirm, confirmStage func(context
 // ConnectorHandler keeps private group requests on a separate verifier. An
 // ordinary private-dialog witness alone cannot authorize group connections.
 func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivateGroup func(context.Context, Assignment) error) http.Handler {
+	return ConnectorHandlerWithScheduledText(secret, confirm, confirmStage, confirmPrivateGroup, nil, nil)
+}
+
+// ConnectorHandlerWithScheduledText keeps the default cap for legacy requests.
+// Scoped enrollment preauthenticates the declared digest and length before the
+// enlarged read; the scheduled callback validates the actual protected source.
+func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmStage, confirmPrivateGroup func(context.Context, Assignment) error,
+	enroll func(context.Context, OccurrenceWitnessProof) (OccurrenceWitnessConfig, error), confirmScheduled func(context.Context, OccurrenceWitnessConfig, Assignment) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		key := secret()
@@ -40,9 +50,46 @@ func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivat
 			return
 		}
 		var a Assignment
-		d := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+		var scope OccurrenceWitnessConfig
+		scheduled := occurrenceHeadersPresent(r)
+		var input io.Reader = io.LimitReader(r.Body, 2<<20)
+		if scheduled {
+			if enroll == nil || confirmScheduled == nil || len(r.Header.Values("X-Orpheus-Witness")) != 0 {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			proof, err := ParseOccurrenceWitnessProof(r, time.Now())
+			if err != nil {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			scope, err = enroll(r.Context(), proof)
+			if err != nil || !VerifyOccurrenceWitnessProof(r, proof, scope) {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, proof.ContentLength))
+			if err != nil || int64(len(raw)) != proof.ContentLength {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			hash := sha256.Sum256(raw)
+			if !hmac.Equal([]byte(hex.EncodeToString(hash[:])), []byte(proof.BodySHA256)) {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			decoded, err := DecodeScheduleAssignment(raw)
+			if err != nil || decoded.ScheduledText == nil || decoded.ScheduledText.WorkspaceID != scope.WorkspaceID || decoded.ScheduledText.ScheduleID != proof.ScheduleID || decoded.ScheduledText.OccurrenceID != proof.OccurrenceID || decoded.Delivery.Source != scope.Source || decoded.Verify(key, time.Now()) != nil || confirmScheduled(r.Context(), scope, decoded) != nil {
+				http.Error(w, "audience unconfirmed", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(Witness{decoded.InvocationID.String(), decoded.Confirmation.Digest, time.Now().UTC()})
+			return
+		}
+		d := json.NewDecoder(input)
 		d.DisallowUnknownFields()
-		if r.Method != "POST" || d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || a.Verify(key, time.Now()) != nil {
+		if r.Method != "POST" || d.Decode(&a) != nil || a.ScheduledText != nil || d.Decode(new(any)) != io.EOF || a.Verify(key, time.Now()) != nil {
 			http.Error(w, "audience unconfirmed", http.StatusForbidden)
 			return
 		}
@@ -78,6 +125,9 @@ func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivat
 	})
 }
 func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
+	if a.ScheduledText != nil {
+		return Witness{}, occurrenceWitnessDenied
+	}
 	if a.PrivateGroup != nil {
 		return confirm(ctx, client, endpoint, secret, a, "private-group.v1")
 	}
@@ -88,7 +138,11 @@ func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, 
 func ConfirmReportStage(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
 	return confirm(ctx, client, endpoint, secret, a, "report-job.v1")
 }
-func confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment, witnessKind string) (Witness, error) {
+func ConfirmOccurrence(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment, scope OccurrenceWitnessConfig) (Witness, error) {
+	return confirm(ctx, client, endpoint, secret, a, "", &scope)
+}
+
+func confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment, witnessKind string, scoped ...*OccurrenceWitnessConfig) (Witness, error) {
 	denied := errors.New("audience confirmation unavailable")
 	var out Witness
 	if len(secret) < 32 {
@@ -104,6 +158,11 @@ func confirm(ctx context.Context, client *http.Client, endpoint, secret string, 
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("Content-Type", "application/json")
+	if a.ScheduledText != nil {
+		if len(scoped) != 1 || scoped[0] == nil || SignOccurrenceWitnessRequest(req, a, *scoped[0], time.Now()) != nil {
+			return out, denied
+		}
+	}
 	if witnessKind != "" {
 		req.Header.Set("X-Orpheus-Witness", witnessKind)
 	}

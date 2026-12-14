@@ -1,0 +1,124 @@
+package agentcontract
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const occurrenceVerifyHeader = "X-Orpheus-Occurrence-Verify-"
+const occurrenceWitnessPath = "/internal/audience/confirm"
+
+var occurrenceWitnessKeyID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var occurrenceWitnessHex = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var occurrenceWitnessDenied = errors.New("occurrence witness authentication failed")
+
+// A lookup hint and proof, not an assignment or tenant authorization.
+type OccurrenceWitnessProof struct {
+	KeyID, ScheduleID, OccurrenceID, BodySHA256, Challenge, IssuedAt, MAC string
+	ContentLength                                                         int64
+}
+
+// Selected only from trusted operator/connector enrollment.
+type OccurrenceWitnessConfig struct {
+	Source, WorkspaceID, KeyID string
+	Key                        [32]byte
+}
+
+func occurrenceHeadersPresent(r *http.Request) bool {
+	for name := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), strings.ToLower(occurrenceVerifyHeader)) {
+			return true
+		}
+	}
+	return false
+}
+
+func occurrenceWitnessRequestShape(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == occurrenceWitnessPath && r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery && len(r.TransferEncoding) == 0 && len(r.Header.Values("Content-Encoding")) == 0 && r.ContentLength > 0 && r.ContentLength <= MaxScheduledEnvelopeBytes
+}
+
+func ParseOccurrenceWitnessProof(r *http.Request, now time.Time) (OccurrenceWitnessProof, error) {
+	var p OccurrenceWitnessProof
+	if !occurrenceWitnessRequestShape(r) {
+		return p, occurrenceWitnessDenied
+	}
+	fields := []struct {
+		name  string
+		value *string
+	}{{"Key-ID", &p.KeyID}, {"Schedule", &p.ScheduleID}, {"Occurrence", &p.OccurrenceID}, {"Body-SHA256", &p.BodySHA256}, {"Challenge", &p.Challenge}, {"Issued-At", &p.IssuedAt}, {"MAC", &p.MAC}}
+	for _, field := range fields {
+		values := r.Header.Values(occurrenceVerifyHeader + field.name)
+		if len(values) != 1 {
+			return p, occurrenceWitnessDenied
+		}
+		*field.value = values[0]
+	}
+	for name := range r.Header {
+		if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(occurrenceVerifyHeader)) {
+			continue
+		}
+		known := false
+		for _, field := range fields {
+			if strings.EqualFold(name, occurrenceVerifyHeader+field.name) {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return p, occurrenceWitnessDenied
+		}
+	}
+	issued, err := strconv.ParseInt(p.IssuedAt, 10, 64)
+	if err != nil || strconv.FormatInt(issued, 10) != p.IssuedAt || issued > now.Unix() || issued < now.Unix()-10 || !occurrenceWitnessKeyID.MatchString(p.KeyID) || !scheduledUUID(p.ScheduleID) || !scheduledUUID(p.OccurrenceID) || !occurrenceWitnessHex.MatchString(p.BodySHA256) || !occurrenceWitnessHex.MatchString(p.Challenge) || p.Challenge == strings.Repeat("0", 64) || !occurrenceWitnessHex.MatchString(p.MAC) {
+		return p, occurrenceWitnessDenied
+	}
+	p.ContentLength = r.ContentLength
+	return p, nil
+}
+
+func occurrenceWitnessMAC(r *http.Request, p OccurrenceWitnessProof, c OccurrenceWitnessConfig) string {
+	payload, _ := json.Marshal([]string{r.Method, r.URL.Path, c.Source, c.WorkspaceID, p.KeyID, p.ScheduleID, p.OccurrenceID, p.BodySHA256, p.Challenge, p.IssuedAt, strconv.FormatInt(p.ContentLength, 10)})
+	mac := hmac.New(sha256.New, c.Key[:])
+	mac.Write([]byte("orpheus.telegram.occurrence-confirm.body.v1\x00"))
+	mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func VerifyOccurrenceWitnessProof(r *http.Request, p OccurrenceWitnessProof, c OccurrenceWitnessConfig) bool {
+	return occurrenceWitnessRequestShape(r) && p.ContentLength == r.ContentLength && p.KeyID == c.KeyID && c.Key != [32]byte{} && plain(c.Source) && scheduledUUID(c.WorkspaceID) && hmac.Equal([]byte(p.MAC), []byte(occurrenceWitnessMAC(r, p, c)))
+}
+
+func SignOccurrenceWitnessRequest(r *http.Request, a Assignment, c OccurrenceWitnessConfig, now time.Time) error {
+	m := a.ScheduledText
+	if m == nil || !a.validAssignmentText() || !occurrenceWitnessRequestShape(r) || m.WorkspaceID != c.WorkspaceID || a.Delivery.Source != c.Source || !occurrenceWitnessKeyID.MatchString(c.KeyID) || c.Key == [32]byte{} || r.GetBody == nil {
+		return occurrenceWitnessDenied
+	}
+	body, err := r.GetBody()
+	if err != nil {
+		return occurrenceWitnessDenied
+	}
+	defer body.Close()
+	hash := sha256.New()
+	n, err := io.Copy(hash, io.LimitReader(body, MaxScheduledEnvelopeBytes+1))
+	if err != nil || n != r.ContentLength {
+		return occurrenceWitnessDenied
+	}
+	var challenge [32]byte
+	_, _ = rand.Read(challenge[:])
+	p := OccurrenceWitnessProof{KeyID: c.KeyID, ScheduleID: m.ScheduleID, OccurrenceID: m.OccurrenceID, BodySHA256: hex.EncodeToString(hash.Sum(nil)), Challenge: hex.EncodeToString(challenge[:]), IssuedAt: strconv.FormatInt(now.Unix(), 10), ContentLength: n}
+	p.MAC = occurrenceWitnessMAC(r, p, c)
+	for h, v := range map[string]string{"Key-ID": p.KeyID, "Schedule": p.ScheduleID, "Occurrence": p.OccurrenceID, "Body-SHA256": p.BodySHA256, "Challenge": p.Challenge, "Issued-At": p.IssuedAt, "MAC": p.MAC} {
+		r.Header.Set(occurrenceVerifyHeader+h, v)
+	}
+	return nil
+}

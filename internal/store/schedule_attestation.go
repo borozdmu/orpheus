@@ -96,6 +96,9 @@ func (s *Store) validScheduleProof(state servicecredentials.State, record Sessio
 	if p.Path != "/api/v1/sessions" && p.Path != "/api/v1/sessions/"+sid.String()+"/runs" {
 		return false
 	}
+	if p.FullText != (a.ScheduledText != nil) || (p.FullText && (a.ScheduledText.WorkspaceID != p.Binding.WorkspaceID || !s.Schedule.VerifyFullTextRequest(p.Binding.KeyID, p.Path, p.Key, digest, p.Signature))) {
+		return false
+	}
 	return s.VerifyScheduleEnvelope(entry.Config, a, p.Binding, p.Path, p.Key, digest, p.Signature)
 }
 

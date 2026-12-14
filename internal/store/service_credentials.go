@@ -140,7 +140,7 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 	compatibleProvider := true
 	for code, previous := range old.Entries {
 		next, ok := state.Entries[code]
-		if !ok || !slices.Equal(previous.Config.ProjectServices, next.Config.ProjectServices) || !maps.Equal(previous.Config.AudienceConnectors, next.Config.AudienceConnectors) || previous.Config.Protocol != next.Config.Protocol || previous.Config.AudienceEndpoint != next.Config.AudienceEndpoint || previous.Config.AudienceSecretEnv != next.Config.AudienceSecretEnv || previous.Config.Endpoint != next.Config.Endpoint || previous.Config.SecretEnv != next.Config.SecretEnv || previous.Config.TokenFile != next.Config.TokenFile || !slices.Equal(slices.Sorted(slices.Values(previous.Config.ContextFields)), slices.Sorted(slices.Values(next.Config.ContextFields))) {
+		if !ok || !slices.Equal(previous.Config.ProjectServices, next.Config.ProjectServices) || !maps.Equal(previous.Config.AudienceConnectors, next.Config.AudienceConnectors) || !maps.Equal(previous.Config.ScheduleWitnesses, next.Config.ScheduleWitnesses) || previous.Config.Protocol != next.Config.Protocol || previous.Config.AudienceEndpoint != next.Config.AudienceEndpoint || previous.Config.AudienceSecretEnv != next.Config.AudienceSecretEnv || previous.Config.Endpoint != next.Config.Endpoint || previous.Config.SecretEnv != next.Config.SecretEnv || previous.Config.TokenFile != next.Config.TokenFile || !slices.Equal(slices.Sorted(slices.Values(previous.Config.ContextFields)), slices.Sorted(slices.Values(next.Config.ContextFields))) {
 			compatibleProvider = false
 		}
 	}
