@@ -140,6 +140,22 @@ func (w logEventWriter) Write(data []byte) (int, error) {
 }
 
 func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
+	listen := func() net.Listener {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	broken, neighbor := listen(), listen()
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	exerciseTenantAuthorityFailure(t, broken, neighbor, client, "http://"+broken.Addr().String(), "http://"+neighbor.Addr().String(), broken.Close)
+}
+
+func exerciseTenantAuthorityFailure(t *testing.T, broken, neighbor net.Listener, client *http.Client, brokenURL, neighborURL string, fail func() error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var ready atomic.Bool
@@ -153,15 +169,6 @@ func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
 	}, BaseContext: func(l net.Listener) context.Context { apiAddress <- l.Addr().String(); return t.Context() }}
 	system := &http.Server{Addr: "127.0.0.1:0", Handler: httpserver.SystemHandler(&ready, emptyAccountLimits),
 		BaseContext: func(l net.Listener) context.Context { systemAddress <- l.Addr().String(); return t.Context() }}
-	listen := func() net.Listener {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = l.Close() })
-		return l
-	}
-	broken, neighbor := listen(), listen()
 	entered, handlerDone := make(chan struct{}), make(chan struct{})
 	failing := &privateServer{tenant: "tenant-a", listener: broken, server: &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		close(entered)
@@ -176,10 +183,8 @@ func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { stopped <- serve(ctx, api, system, &ready, failing, healthy) }()
 	apiURL, systemURL := "http://"+<-apiAddress, "http://"+<-systemAddress
-	client := &http.Client{Timeout: 5 * time.Second}
-	defer client.CloseIdleConnections()
 	go func() {
-		if res, err := client.Get("http://" + broken.Addr().String()); err == nil {
+		if res, err := client.Get(brokenURL); err == nil {
 			_ = res.Body.Close()
 		}
 	}()
@@ -188,7 +193,7 @@ func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("private request did not start")
 	}
-	if err := broken.Close(); err != nil {
+	if err := fail(); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -220,7 +225,6 @@ func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
 		}
 	}
 	checkProbe(t, client, systemURL+"/ready", http.StatusOK)
-	neighborURL := "http://" + neighbor.Addr().String()
 	checkProbe(t, client, neighborURL, http.StatusNoContent)
 	cancel()
 	select {

@@ -53,6 +53,9 @@ func runAuthorityListener(cfg runAuthoritySettings) (net.Listener, error) {
 	if _, err := unix.Getxattr(cfg.SocketPath, "system.posix_acl_access", nil); !errors.Is(err, unix.ENODATA) {
 		return nil, invalid
 	}
+	// Getsockname compares the bound name, not the current filesystem inode.
+	// After unlink/rebind it may still match the old descriptor; TLS proves
+	// the identity of the peer reached via the current name before HTTP.
 	sock, err := unix.Getsockname(fd)
 	addr, ok := sock.(*unix.SockaddrUnix)
 	listening, listenErr := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN)

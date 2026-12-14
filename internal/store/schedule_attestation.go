@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -156,13 +157,12 @@ func (r ScheduleDeliveryRoute) GoString() string     { return r.String() }
 func (r ScheduleDeliveryRoute) LogValue() slog.Value { return slog.StringValue(r.String()) }
 
 // LocalScheduleSnapshotRequest contains assertions only, never actor authority.
-// A request carries a bearer and must not be logged or serialized.
+// A request carries sensitive proof and must not be logged or serialized.
 func (LocalScheduleSnapshotRequest) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("local schedule snapshot request must not be serialized")
 }
 
-// String and GoString reduce accidental bearer disclosure in formatted logs.
-// Aliases, reflection and memory dumps can still expose the bearer.
+// String and GoString reduce accidental proof disclosure in formatted logs.
 func (LocalScheduleSnapshotRequest) String() string   { return "[redacted schedule snapshot request]" }
 func (LocalScheduleSnapshotRequest) GoString() string { return "[redacted schedule snapshot request]" }
 
@@ -172,10 +172,16 @@ type LocalScheduleSnapshotRequest struct {
 	Purpose      string
 	InvocationID uuid.UUID
 	CredentialID string
-	// Credential is a sensitive run bearer, never a caller identity or physical presence proof.
-	// Never log or serialize the request.
-	Credential       string
+	// CredentialProof proves possession of this request’s current run token.
+	CredentialProof  [32]byte
 	AssignmentDigest string
+}
+
+func scheduleCredentialProof(req LocalScheduleSnapshotRequest, token string) [32]byte {
+	m := hmac.New(sha256.New, []byte(token))
+	_, _ = m.Write([]byte("orpheus.run-authority.credential.v1\n" + req.RequestID.String() + "\n" +
+		hex.EncodeToString(req.Challenge[:]) + "\n" + req.InvocationID.String() + "\n" + req.CredentialID + "\n" + req.AssignmentDigest))
+	return [32]byte(m.Sum(nil))
 }
 
 type ScheduleSubject struct {
@@ -216,8 +222,7 @@ var scheduleAgent = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // SnapshotLocalScheduleAssignment classifies only the persisted Core snapshot.
 // Caller authentication and challenge correlation are the transport’s duty.
-// This function checks the presented bearer against the saved
-// credential, but not Provider's active state. LocalRetained is Core state, not
+// This function checks proof of possession of the saved credential, but not Provider's active state. LocalRetained is Core state, not
 // Provider evidence.
 // The result contains personal identifiers: do not log, expose or serialize it.
 // It does not prove a transport-native destination, current identities, Provider status or permission.
@@ -228,7 +233,7 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 	if s.Pool == nil || !s.Schedule.Ready() {
 		return out, unavailable
 	}
-	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || !scheduleString(req.Credential, 8192) || !scheduleDigest.MatchString(req.AssignmentDigest) {
+	if req.RequestID == uuid.Nil || req.InvocationID == uuid.Nil || req.Challenge == [32]byte{} || req.Purpose != LocalScheduleAssignmentSnapshotPurpose || !scheduleString(req.CredentialID, 256) || req.CredentialProof == [32]byte{} || !scheduleDigest.MatchString(req.AssignmentDigest) {
 		return out, denied
 	}
 	row, err := db.New(s.Pool).InvocationRun(ctx, req.InvocationID)
@@ -275,7 +280,11 @@ func (s *Store) SnapshotLocalScheduleAssignment(ctx context.Context, req LocalSc
 			return denied
 		}
 		entry, ok := state.Entries["kord"]
-		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || subtle.ConstantTimeCompare([]byte(req.Credential), []byte(entry.Grant.AccessToken)) != 1 || entry.Grant.ScopeKey == "" {
+		if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || entry.Grant.CredentialID == "" || subtle.ConstantTimeCompare([]byte(req.CredentialID), []byte(entry.Grant.CredentialID)) != 1 || entry.Grant.AccessToken == "" || entry.Grant.ScopeKey == "" {
+			return denied
+		}
+		proof := scheduleCredentialProof(req, entry.Grant.AccessToken)
+		if !hmac.Equal(req.CredentialProof[:], proof[:]) {
 			return denied
 		}
 		a, err := agentcontract.Decode(*state.Context.Assignment)

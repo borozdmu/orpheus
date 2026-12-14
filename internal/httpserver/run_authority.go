@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -59,14 +58,15 @@ func authoritySnapshotRequest(raw []byte) (store.LocalScheduleSnapshotRequest, b
 		return id
 	}
 	out.RequestID, out.InvocationID, out.CredentialID = parseID("request_id"), parseID("invocation_id"), parseID("credential_id").String()
-	out.Purpose, out.Credential, out.AssignmentDigest = fields["purpose"], fields["credential"], fields["assignment_digest"]
+	out.Purpose, out.AssignmentDigest = fields["purpose"], fields["assignment_digest"]
+	var proofOK bool
+	out.CredentialProof, proofOK = runAuthorityHex(fields["credential_proof"])
 	var challengeOK bool
 	out.Challenge, challengeOK = runAuthorityHex(fields["challenge"])
 	_, digestOK := runAuthorityHex(out.AssignmentDigest)
 	return out, challengeOK && out.Challenge != [32]byte{} && digestOK &&
 		out.RequestID.Version() == 4 && out.RequestID.Variant() == uuid.RFC4122 && out.InvocationID != uuid.Nil && out.CredentialID != uuid.Nil.String() &&
-		out.Purpose == store.LocalScheduleAssignmentSnapshotPurpose && len(out.Credential) > 0 && len(out.Credential) <= 8192 &&
-		strings.TrimSpace(out.Credential) == out.Credential && !strings.ContainsRune(out.Credential, utf8.RuneError) && !strings.ContainsFunc(out.Credential, unicode.IsControl)
+		out.Purpose == store.LocalScheduleAssignmentSnapshotPurpose && proofOK && out.CredentialProof != [32]byte{}
 }
 
 // RunAuthorityHandler must only serve a dedicated tenant's private listener.

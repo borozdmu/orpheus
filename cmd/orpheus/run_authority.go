@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,20 +18,36 @@ import (
 
 	"github.com/orpheus-agents/orpheus/internal/httpserver"
 	"github.com/orpheus-agents/orpheus/internal/operatorfile"
+	"github.com/orpheus-agents/orpheus/internal/runauthoritytls"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 type runAuthoritySettings struct {
-	SocketPath   string `json:"socket_path"`
-	SocketGID    string `json:"socket_gid"`
-	SocketFDName string `json:"socket_fd_name"`
-	RequestKey   string `json:"request_key_hex"`
-	ResponseKey  string `json:"response_key_hex"`
+	SocketPath   string                      `json:"socket_path"`
+	SocketGID    string                      `json:"socket_gid"`
+	SocketFDName string                      `json:"socket_fd_name"`
+	RequestKey   string                      `json:"request_key_hex"`
+	ResponseKey  string                      `json:"response_key_hex"`
+	TLS          runauthoritytls.ServerFiles `json:"tls"`
+}
+
+// An invalid optional authority block disables only that endpoint, not the
+// tenant schedule verifier or public API. The protected outer document is strict.
+func (s *runAuthoritySettings) UnmarshalJSON(raw []byte) error {
+	type fields runAuthoritySettings
+	var decoded fields
+	if jsonv2.Unmarshal(raw, &decoded, jsonv2.RejectUnknownMembers(true)) == nil {
+		*s = runAuthoritySettings(decoded)
+	} else {
+		*s = runAuthoritySettings{}
+	}
+	return nil
 }
 
 type runAuthorityApproval struct {
 	settings          runAuthoritySettings
+	tls               *tls.Config
 	request, response [32]byte
 	valid             bool
 }
@@ -46,6 +64,10 @@ func authorityKey(text string) ([32]byte, bool) {
 }
 
 func inspectRunAuthority(tenants map[string]tenantSettings, schedules map[string]*tenantScheduleApproval, configGID string) map[string]*runAuthorityApproval {
+	return inspectRunAuthorityWithTLS(tenants, schedules, configGID, runauthoritytls.ReadServer)
+}
+
+func inspectRunAuthorityWithTLS(tenants map[string]tenantSettings, schedules map[string]*tenantScheduleApproval, configGID string, readTLS func(runauthoritytls.ServerFiles, int) (*tls.Config, [][32]byte, error)) map[string]*runAuthorityApproval {
 	out := make(map[string]*runAuthorityApproval)
 	reserved := make(map[[32]byte]bool)
 	reserve := func(value string) {
@@ -100,6 +122,7 @@ func inspectRunAuthority(tenants map[string]tenantSettings, schedules map[string
 			}
 		}
 	}
+	credentialGroup, credentialGroupErr := operatorfile.Group(configGID)
 	owners := make(map[string]*runAuthorityApproval)
 	claim := func(key string, a *runAuthorityApproval) {
 		if other := owners[key]; other != nil {
@@ -118,9 +141,29 @@ func inspectRunAuthority(tenants map[string]tenantSettings, schedules map[string
 		if gidErr != nil || reservedGIDs[cfg.SocketGID] || !filepath.IsAbs(cfg.SocketPath) || filepath.Clean(cfg.SocketPath) != cfg.SocketPath || !authorityFDName.MatchString(cfg.SocketFDName) {
 			a.valid = false
 		}
-		claim("socket:"+cfg.SocketPath, a)
-		claim("descriptor:"+cfg.SocketFDName, a)
-		claim("group:"+cfg.SocketGID, a)
+		for _, value := range []struct{ kind, value string }{{"path:", cfg.SocketPath}, {"descriptor:", cfg.SocketFDName}, {"group:", cfg.SocketGID}, {"tls-name:", cfg.TLS.ServerName}, {"tls-name:", cfg.TLS.ClientName}} {
+			if value.value != "" {
+				claim(value.kind+value.value, a)
+			}
+		}
+		for _, path := range cfg.TLS.Paths() {
+			if path != "" {
+				claim("path:"+path, a)
+			}
+		}
+		if !cfg.TLS.Valid() || credentialGroupErr != nil {
+			a.valid = false
+		} else {
+			config, keys, err := readTLS(cfg.TLS, credentialGroup)
+			if err != nil {
+				a.valid = false
+			} else {
+				a.tls = config
+				for _, key := range keys {
+					claim("tls-key:"+string(key[:]), a)
+				}
+			}
+		}
 		for i, value := range []string{cfg.RequestKey, cfg.ResponseKey} {
 			key, ok := authorityKey(value)
 			if !ok {
@@ -147,7 +190,7 @@ func configureRunAuthority(s *store.Store, tenant string, a *runAuthorityApprova
 	if a == nil {
 		return nil
 	}
-	if !a.valid || !s.Schedule.Ready() {
+	if !a.valid || a.tls == nil || !s.Schedule.Ready() {
 		slog.Warn("Tenant run authority unavailable: invalid operator configuration", "tenant", tenant)
 		return nil
 	}
@@ -156,12 +199,30 @@ func configureRunAuthority(s *store.Store, tenant string, a *runAuthorityApprova
 		slog.Warn("Tenant run authority unavailable: invalid or missing activated private socket", "tenant", tenant)
 		return nil
 	}
-	return newRunAuthorityServer(tenant, listener, s, a.request, a.response)
+	return newRunAuthorityServer(tenant, listener, a.tls, s, a.request, a.response)
 }
 
-func newRunAuthorityServer(tenant string, listener net.Listener, s *store.Store, request, response [32]byte) *privateServer {
-	return &privateServer{tenant: tenant, listener: listener, server: &http.Server{
-		Handler:           httpserver.RunAuthorityHandler(s, request, response),
+type authorityStatus struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *authorityStatus) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func newRunAuthorityServer(tenant string, listener net.Listener, config *tls.Config, s *store.Store, request, response [32]byte) *privateServer {
+	authority := httpserver.RunAuthorityHandler(s, request, response)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observed := &authorityStatus{ResponseWriter: w, status: http.StatusOK}
+		authority.ServeHTTP(observed, r)
+		// Diagnostics only: not a durable authorization audit, and no caller
+		// values, request/actor identifiers, proof, or snapshot data are logged.
+		slog.InfoContext(r.Context(), "Run authority lookup", "tenant", tenant, "status", observed.status)
+	})
+	return &privateServer{tenant: tenant, listener: tls.NewListener(listener, config), server: &http.Server{
+		Handler:           handler,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,
 	}}

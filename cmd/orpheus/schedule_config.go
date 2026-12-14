@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -259,9 +258,7 @@ func readTenantScheduleSettings(path, gid, tenant string) (*tenantScheduleSettin
 		return nil, err
 	}
 	var settings tenantScheduleSettings
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&settings) != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) || settings.TenantID != tenant {
+	if jsonv2.Unmarshal(raw, &settings, jsonv2.RejectUnknownMembers(true)) != nil || settings.TenantID != tenant {
 		return nil, invalid
 	}
 	return &settings, nil

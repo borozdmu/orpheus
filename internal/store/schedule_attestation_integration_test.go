@@ -36,7 +36,9 @@ func scheduleAttestationFixture(t *testing.T, private bool) (*Store, LocalSchedu
 	s.RunAuthority.AgentProfiles = map[string]string{"mark": "default"}
 	var challenge [32]byte
 	challenge[0] = 1
-	return s, LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: grant.CredentialID, Credential: grant.AccessToken, AssignmentDigest: a.Confirmation.Digest}
+	req := LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: challenge, Purpose: LocalScheduleAssignmentSnapshotPurpose, InvocationID: a.InvocationID, CredentialID: grant.CredentialID, AssignmentDigest: a.Confirmation.Digest}
+	req.CredentialProof = scheduleCredentialProof(req, grant.AccessToken)
+	return s, req
 }
 
 func TestScheduleAttestationLegacyWithoutProofDenied(t *testing.T) {
@@ -51,7 +53,7 @@ func TestScheduleAttestationLegacyWithoutProofDenied(t *testing.T) {
 }
 
 func TestScheduleAttestationRejectsAssertionsAndRevocation(t *testing.T) {
-	for _, tc := range []string{"no-config", "wrong-profile", "wrong-agent", "zero-challenge", "purpose", "invocation", "credential", "wrong-token", "empty-token", "oversized-token", "digest", "cancel", "revoke", "lost-grant", "expired-grant", "actor-swap", "forged-signature", "stale-signature"} {
+	for _, tc := range []string{"no-config", "wrong-profile", "wrong-agent", "zero-challenge", "purpose", "invocation", "credential", "wrong-proof", "empty-proof", "digest", "cancel", "revoke", "lost-grant", "expired-grant", "actor-swap", "forged-signature", "stale-signature"} {
 		t.Run(tc, func(t *testing.T) {
 			s, req := scheduleAttestationFixture(t, false)
 			row, err := db.New(s.Pool).InvocationRun(t.Context(), req.InvocationID)
@@ -73,12 +75,10 @@ func TestScheduleAttestationRejectsAssertionsAndRevocation(t *testing.T) {
 				req.InvocationID = uuid.New()
 			case "credential":
 				req.CredentialID = "other"
-			case "wrong-token":
-				req.Credential = "other-valid-looking-token"
-			case "empty-token":
-				req.Credential = ""
-			case "oversized-token":
-				req.Credential = strings.Repeat("x", 8193)
+			case "wrong-proof":
+				req.CredentialProof[0] ^= 1
+			case "empty-proof":
+				req.CredentialProof = [32]byte{}
 			case "digest":
 				req.AssignmentDigest = strings.Repeat("0", 64)
 			case "cancel":
