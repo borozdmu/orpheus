@@ -197,6 +197,30 @@ printf '%040d' 0 | tr 0 z | put api-private-tls.key "$api_credential_gid"
 check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-hmac.key"
 check_connector 58623 "$worker_gid" "$dir/worker-verification.json" "$dir/api-private-tls.key"
 check_connector 58624 "$api_credential_gid" "$dir/api-private-hmac.key" "$dir/worker-verification.json"
+stage=check-actual-api-key-bootstrap
+preflight="$dir/check-worker-api-keys.py"
+sudo install -o root -g root -m 0555 -- scripts/check-schedule-worker-key-isolation.py "$preflight"
+sudo chmod 0440 "$dir/api-private-tls.key"
+printf '{"run_authority":{"request_key_hex":"%064x","response_key_hex":"%064x","tls":{"key_path":"%s/api-private-tls.key"}}}' 1 2 "$dir" | put actual-api.json "$api_credential_gid"
+printf '{"api_credential_gid":"%s"}' "$api_credential_gid" | put actual-worker.json "$worker_gid"
+sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" -
+# A worker manifest cannot make an invented API GID authoritative.
+printf '{"api_credential_gid":"58626"}' | put wrong-worker-group.json "$worker_gid"
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/wrong-worker-group.json" 58623 "$worker_gid" -; then
+  echo 'wrong worker-declared credential group accepted' >&2; exit 1
+fi
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" "$api_credential_gid"; then
+  echo 'actual worker API-group membership accepted' >&2; exit 1
+fi
+# Extended ACL giving the worker read access without changing the POSIX mode.
+sudo python3 -I - "$dir/api-private-tls.key" <<'PYACL'
+import os, struct, sys
+entries = [(1, 4, 0xFFFFFFFF), (2, 4, 58623), (4, 4, 0xFFFFFFFF), (16, 4, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF)]
+os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *e) for e in entries))
+PYACL
+if sudo python3 -I "$preflight" "$dir/actual-api.json" "$dir/actual-worker.json" 58623 "$worker_gid" -; then
+  echo 'extended API TLS key ACL accepted' >&2; exit 1
+fi
 stage=publish-fixture-environment
 {
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'

@@ -789,6 +789,55 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if issueCalls.Load() != beforePrivate {
 		t.Fatal("private actor/route change triggered issuance")
 	}
+	// Native PrivateGroup remains one-shot for the SAME human, as before.
+	// The same human can start another independently signed dedicated session.
+	privateChange = a
+	privateChange.InvocationID = uuid.New()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding.InvocationID, privateChangeBinding.AssignmentDigest = privateChange.InvocationID.String(), privateChange.Confirmation.Digest
+	samePrivateRaw, err := json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if denial := send(privateContinue(samePrivateRaw), 403); !bytes.Contains(denial, []byte(`"private_request_unconfirmed"`)) {
+		t.Fatal("legacy private continuation no longer enforces one-shot")
+	}
+	if issueCalls.Load() != beforePrivate {
+		t.Fatal("same-author private continuation attempted issue")
+	}
+	privateChange.Delivery.Thread = uuid.NewString()
+	if err := privateChange.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	privateChangeBinding.AssignmentDigest = privateChange.Confirmation.Digest
+	samePrivateRaw, err = json.Marshal(privateChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body["access_context"] = session.AccessContext{Assignment: new(json.RawMessage(samePrivateRaw)), InvocationID: privateChange.InvocationID, Subject: session.AccessSubject{Namespace: privateChange.Author.Namespace, ID: privateChange.Author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: privateChange.Confirmation.ObservedAt}
+	body["schedule_agent_binding"], body["external_key"] = privateChangeBinding, privateChange.Delivery.Thread
+	freshPrivateRaw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshPrivate := mk(freshPrivateRaw, uuid.NewString())
+	if err := agentcontract.SignScheduleRequest(freshPrivate, strings.Repeat("g", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcontract.SignAssignmentRequest(freshPrivate, secret); err != nil {
+		t.Fatal(err)
+	}
+	var independentPrivate session.Acceptance
+	if json.Unmarshal(send(freshPrivate, 202), &independentPrivate) != nil || independentPrivate.SessionID == generic.SessionID {
+		t.Fatal("independent same-author one-shot did not create its own session")
+	}
+	select {
+	case <-issuedGeneric:
+	default:
+		t.Fatal("fresh private session not granted by issuer")
+	}
 	if err := db.New(s.Pool).MarkCredentialsRevoked(t.Context(), generic.RunID); err != nil {
 		t.Fatal(err)
 	}

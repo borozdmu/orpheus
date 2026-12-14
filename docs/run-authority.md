@@ -103,7 +103,8 @@ these enrollments; unsigned historical sessions do not acquire a receipt.
 For a generic retained ordinary assignment, other independently scoped services
 keep their existing live audience admission and renewal. They do not receive the
 Kord-specific assertion. The preexisting single-run, Kord-only private-group
-constraint remains: do not infer another issuer's right to see the policy group.
+constraint remains: even the same human starts a new signed one-shot session
+for another private-group task; don't expose the policy group to another issuer.
 
 Generic retained workers must independently verify current enrollment before
 confirm and renew. Provision only the matching worker's protected schedule
@@ -117,8 +118,20 @@ credentials in their dedicated group, named by `api_credential_gid`, and the
 worker file in a different group. Ensure the worker's primary and supplementary
 GIDs do not include any API credential group. Reuse the protected purpose-key
 and anchor rules; never mount those files into AgentBox or export their bytes.
-Workers do not open the Provider-facing Unix listener or load its TLS keys. If enrollment is missing or
-changes, an opted-in lease fails closed, independent of Provider renewal.
+Workers do not open the Provider-facing Unix listener or load its TLS keys. If
+an enrollment is missing or changes, an opted-in lease fails closed.
+
+Before dropping worker privileges, run
+[`check-schedule-worker-key-isolation.py`](../scripts/check-schedule-worker-key-isolation.py)
+in the same Linux mount view as the worker. Use the actual API `schedule.json`,
+the actual verification-only worker file, the worker UID, its primary GID, and
+its supplementary GIDs (comma-separated, or `-` for none). The root supervisor
+must repeat this check after changes to mounts, groups or key provisioning. It
+checks the actual root-owned API JSON and its configured TLS private key, refuses
+ACLs and false group declarations, then checks kernel open denial as the exact
+worker identity without reading secret contents in the probe. Do not mount the
+API files into the worker: use this preflight in the trusted launch view and
+start the worker with permissions no broader than those tested.
 
 ### Operator provisioning
 
