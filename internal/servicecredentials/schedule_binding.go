@@ -103,6 +103,66 @@ func (p *ScheduleAdmissionProof) retention(profile string) scheduleRetention {
 	return scheduleRetention{Schema: "schedule-retention.v1", WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID, PolicyAgent: b.PolicyAgent, InvocationID: b.InvocationID, AssignmentDigest: b.AssignmentDigest, Connector: p.Connector, Source: p.Source, SessionProfile: profile}
 }
 
+// A server-generated marker for a full planned assignment. It carries no
+// text. The binding fields mirror proof.retention(profile) in the same request;
+// when that retention object is absent (non-retained ordinary group/direct),
+// they identify the operator enrollment used for the current policy check.
+type scheduleOccurrence struct {
+	ScheduleID        string `json:"schedule_id"`
+	Mode              string `json:"mode"`
+	WorkspaceID       string `json:"workspace_id"`
+	InstanceID        string `json:"instance_id"`
+	GenerationID      string `json:"generation_id"`
+	DeploymentID      string `json:"deployment_id"`
+	OperatorBindingID string `json:"operator_binding_id"`
+	PolicyAgent       string `json:"policy_agent"`
+	InvocationID      string `json:"invocation_id"`
+	AssignmentDigest  string `json:"assignment_digest"`
+	Connector         string `json:"connector"`
+	Source            string `json:"source"`
+	SessionProfile    string `json:"session_profile"`
+}
+
+var positiveChat = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+var negativeGroupChat = regexp.MustCompile(`^-[1-9][0-9]{0,18}$`)
+
+func (p *ScheduleAdmissionProof) occurrence(a agentcontract.Assignment, profile string) (scheduleOccurrence, bool) {
+	var out scheduleOccurrence
+	m := a.ScheduledText
+	if p == nil || p.Version != 2 || !p.FullText || !p.Binding.Valid() || !validSelector(profile) || m == nil ||
+		m.OccurrenceID != a.InvocationID.String() || m.OccurrenceID != p.Binding.InvocationID ||
+		m.WorkspaceID != p.Binding.WorkspaceID || !validID(m.ScheduleID, false) || m.ScheduleID == m.OccurrenceID ||
+		a.Agent != p.Agent || p.Agent != p.Binding.PolicyAgent || p.Connector != "telegram" ||
+		a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source ||
+		a.Confirmation.Digest != p.Binding.AssignmentDigest || !positiveChat.MatchString(a.Author.ID) {
+		return out, false
+	}
+	mode := ""
+	if a.PrivateGroup != nil {
+		g := a.PrivateGroup
+		if g.UpdateID != 0 || g.Author.ID != a.Author.ID || g.Author.PrincipalID != a.Author.PrincipalID ||
+			!positiveChat.MatchString(g.Author.ID) || a.Delivery.Chat != a.Author.ID ||
+			g.Audience.Kind != "exact" || g.Audience.ChannelType != "telegram-managed" ||
+			!negativeGroupChat.MatchString(g.Audience.ChannelID) {
+			return out, false
+		}
+		mode = "private-group"
+	} else if a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-private" &&
+		a.Audience.ChannelID == a.Author.ID && a.Delivery.Chat == a.Author.ID {
+		mode = "direct"
+	} else if a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-managed" &&
+		a.Audience.ChannelID == a.Delivery.Chat && negativeGroupChat.MatchString(a.Audience.ChannelID) {
+		mode = "group"
+	} else {
+		return out, false
+	}
+	b := p.Binding
+	return scheduleOccurrence{ScheduleID: m.ScheduleID, Mode: mode, WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID,
+		GenerationID: b.GenerationID, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID,
+		PolicyAgent: b.PolicyAgent, InvocationID: b.InvocationID, AssignmentDigest: b.AssignmentDigest,
+		Connector: p.Connector, Source: p.Source, SessionProfile: profile}, true
+}
+
 var scheduleKeyID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 func ValidScheduleKeyID(id string) bool { return scheduleKeyID.MatchString(id) }

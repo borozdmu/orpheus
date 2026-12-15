@@ -103,6 +103,14 @@ the exact issuer/placement and enforce the stored grant, current policy and live
 connector witness. Unsupported issuance cannot fall back to ordinary/legacy
 retention. Deploy compatible Core API and workers plus Provider before enabling
 these enrollments; unsigned historical sessions do not acquire a receipt.
+
+For verified full-text planned issuance, `issue_assignment` can include a
+server-generated `schedule_occurrence`. It carries `schedule_id`, `mode`
+(`direct`, `group` or `private-group`), and the binding, invocation, digest,
+connector, source and session profile. It does not carry assignment text.
+`schedule_occurrence` is distinct from `schedule_retention` and can be present
+without it.
+
 For a generic retained ordinary assignment, other independently scoped services
 keep their existing live audience admission and renewal. They do not receive the
 Kord-specific assertion. The preexisting single-run, Kord-only private-group

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 )
 
@@ -114,5 +115,73 @@ func TestScheduleAnchorAllowsSameRouteDifferentSignedPlacement(t *testing.T) {
 	first.WorkspaceID = second.WorkspaceID
 	if match(first) {
 		t.Fatal("mixed placement fields accepted")
+	}
+}
+
+func occurrenceFixture(mode string) (ScheduleAdmissionProof, agentcontract.Assignment) {
+	b := bindingFixture()
+	b.PolicyAgent = "demo-agent"
+	author := agentcontract.Principal{Namespace: "telegram:dm", ID: "101", PrincipalID: "1"}
+	assignment := agentcontract.Assignment{Schema: agentcontract.Version, Agent: b.PolicyAgent, Author: author, Readers: []agentcontract.Principal{author}, Text: "brief", Confirmation: agentcontract.Confirmation{Digest: b.AssignmentDigest}, Delivery: agentcontract.Route{Connector: "telegram", Source: "bot", Chat: "101"}}
+	assignment.InvocationID = uuid.MustParse(b.InvocationID)
+	assignment.ScheduledText = &agentcontract.ScheduledText{Schema: agentcontract.ScheduledFullTextSchema, WorkspaceID: b.WorkspaceID, ScheduleID: "12121212-1212-4121-8121-121212121212", OccurrenceID: b.InvocationID, PrefixBytes: 0, BriefSHA256: scheduleHashPattern}
+	assignment.Audience = agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelID: "101", ChannelType: "telegram-private", Complete: true}
+	switch mode {
+	case "private-group":
+		groupAuthor := author
+		groupAuthor.Namespace = "telegram:group"
+		assignment.PrivateGroup = &agentcontract.PrivateGroup{Author: groupAuthor, Readers: []agentcontract.Principal{groupAuthor}, Audience: agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelID: "-101", ChannelType: "telegram-managed", Complete: true}}
+	case "group":
+		assignment.Audience = agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelID: "-101", ChannelType: "telegram-managed", Complete: true}
+		assignment.Delivery.Chat = "-101"
+	}
+	return ScheduleAdmissionProof{Version: 2, FullText: true, Binding: b, Connector: "telegram", Source: "bot", Agent: b.PolicyAgent}, assignment
+}
+
+var scheduleHashPattern = strings.Repeat("a", 64)
+
+func TestScheduleOccurrenceUsesOnlyTrustedFullPlannedProjection(t *testing.T) {
+	for _, mode := range []string{"direct", "group", "private-group"} {
+		proof, assignment := occurrenceFixture(mode)
+		got, ok := proof.occurrence(assignment, "reports")
+		if !ok || got.Mode != mode || got.ScheduleID != assignment.ScheduledText.ScheduleID || got.WorkspaceID != proof.Binding.WorkspaceID || got.InvocationID != proof.Binding.InvocationID || got.AssignmentDigest != proof.Binding.AssignmentDigest || got.PolicyAgent != proof.Binding.PolicyAgent || got.Connector != "telegram" || got.Source != "bot" || got.SessionProfile != "reports" {
+			t.Fatalf("valid %s occurrence rejected: %+v", mode, got)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil || strings.Contains(string(raw), assignment.Text) {
+			t.Fatalf("occurrence leaked text or failed to encode: %s", raw)
+		}
+		proof.FullText = false
+		if _, ok := proof.occurrence(assignment, "reports"); ok {
+			t.Fatalf("%s accepted non-full proof", mode)
+		}
+	}
+	proof, assignment := occurrenceFixture("private-group")
+	assignment.Delivery.Chat = "999"
+	if _, ok := proof.occurrence(assignment, "reports"); ok {
+		t.Fatal("private-group with delivery chat different from personal author id accepted")
+	}
+	proof, assignment = occurrenceFixture("private-group")
+	assignment.PrivateGroup.Audience.ChannelID = "101"
+	if _, ok := proof.occurrence(assignment, "reports"); ok {
+		t.Fatal("private-group without negative policy group accepted")
+	}
+	proof, assignment = occurrenceFixture("direct")
+	assignment.ScheduledText.OccurrenceID = "13131313-1313-4131-8131-131313131313"
+	if _, ok := proof.occurrence(assignment, "reports"); ok {
+		t.Fatal("occurrence different from invocation accepted")
+	}
+}
+
+func TestScheduleOccurrenceNeedsExactWorkspaceAndAgent(t *testing.T) {
+	proof, assignment := occurrenceFixture("group")
+	assignment.ScheduledText.WorkspaceID = "00000000-0000-4000-8000-000000000099"
+	if _, ok := proof.occurrence(assignment, "reports"); ok {
+		t.Fatal("wrong workspace accepted")
+	}
+	proof, assignment = occurrenceFixture("group")
+	proof.Binding.PolicyAgent = "other"
+	if _, ok := proof.occurrence(assignment, "reports"); ok {
+		t.Fatal("wrong policy agent accepted")
 	}
 }

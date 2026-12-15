@@ -292,6 +292,13 @@ func (c Client) issueForRequest(ctx context.Context, cfg Config, service string,
 		}
 		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": author, "readers": readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
 		body["context_observed_at"] = witness.ObservedAt
+		if service == "kord" && proof != nil && proof.FullText {
+			occurrence, ok := proof.occurrence(a, profile)
+			if !ok {
+				return Grant{}, session.Problem(403, "schedule_admission_unconfirmed", "Schedule occurrence could not be confirmed.")
+			}
+			body["schedule_occurrence"] = occurrence
+		}
 		if a.ReportJob != nil && service == "kord" {
 			if !c.VerifyReportAssignment(cfg, a) {
 				return Grant{}, session.Problem(403, "report_job_unconfirmed", "Report assignment could not be confirmed.")

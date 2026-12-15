@@ -65,8 +65,8 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		retained := state.RetainedForService(code)
 		var grant servicecredentials.Grant
 		var err error
-		if code == "kord" && retained && a.ScheduleProof != nil {
-			grant, err = s.CredentialClient.IssueForScheduleRequest(ctx, *cfg, code, *a.AccessContext, true, a.ScheduleProof, s.Schedule.Profile(a.ScheduleProof.Agent), slices.Concat(codes, a.Services)...)
+		if code == "kord" && a.ScheduleProof != nil && (retained || a.ScheduleProof.FullText) {
+			grant, err = s.CredentialClient.IssueForScheduleRequest(ctx, *cfg, code, *a.AccessContext, retained, a.ScheduleProof, s.Schedule.Profile(a.ScheduleProof.Agent), slices.Concat(codes, a.Services)...)
 		} else {
 			grant, err = s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, retained, slices.Concat(codes, a.Services)...)
 		}
