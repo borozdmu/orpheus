@@ -110,10 +110,13 @@ const maxProviderClockSkew = 5 * time.Second
 // Leave room for its internal RPC deadline; caller cancellation still wins.
 const providerRequestTimeout = 60 * time.Second
 
-func (g Grant) validLifetime(now time.Time) bool {
+func (g Grant) validLifetime(now, deadline time.Time) bool {
+	if deadline.IsZero() {
+		deadline = now.Add(1200*time.Second + maxProviderClockSkew)
+	}
 	return now.Before(g.ExpiresAt) && !g.ExpiresAt.After(g.RunExpiresAt) &&
 		!g.ExpiresAt.After(now.Add(300*time.Second+maxProviderClockSkew)) &&
-		!g.RunExpiresAt.After(now.Add(1200*time.Second+maxProviderClockSkew))
+		!g.RunExpiresAt.After(deadline)
 }
 
 type Entry struct {
@@ -187,7 +190,7 @@ func (c Client) request(ctx context.Context, cfg Config, body any) ([]byte, erro
 	}
 	return raw, nil
 }
-func (c Client) call(ctx context.Context, cfg Config, body any) (Grant, error) {
+func (c Client) call(ctx context.Context, cfg Config, body any, deadline time.Time) (Grant, error) {
 	var out Grant
 	raw, err := c.request(ctx, cfg, body)
 	if err != nil {
@@ -205,7 +208,7 @@ func (c Client) call(ctx context.Context, cfg Config, body any) (Grant, error) {
 		return fail()
 	}
 	now := time.Now()
-	if len(out.CredentialID) == 0 || len(out.CredentialID) > 256 || len(out.ScopeKey) == 0 || len(out.ScopeKey) > 1024 || len(out.AccessToken) == 0 || len(out.AccessToken) > 8192 || strings.ContainsAny(out.AccessToken, "\x00\r\n") || !out.validLifetime(now) {
+	if len(out.CredentialID) == 0 || len(out.CredentialID) > 256 || len(out.ScopeKey) == 0 || len(out.ScopeKey) > 1024 || len(out.AccessToken) == 0 || len(out.AccessToken) > 8192 || strings.ContainsAny(out.AccessToken, "\x00\r\n") || !out.validLifetime(now, deadline) {
 		return fail()
 	}
 	return out, nil
@@ -231,6 +234,14 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 		if err != nil {
 			return Grant{}, err
 		}
+		var deadline time.Time
+		if a.RunWindowSeconds != 0 {
+			if !retained || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+				return Grant{}, session.Problem(403, "assignment_request_unconfirmed", "A run window requires a fresh signed assignment.")
+			}
+			body["run_window_seconds"] = a.RunWindowSeconds
+			deadline = a.Confirmation.ObservedAt.Add(time.Duration(a.RunWindowSeconds) * time.Second)
+		}
 		if retained {
 			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest); err != nil {
 				return Grant{}, err
@@ -254,7 +265,7 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			body["report_job"] = map[string]any{"job_id": a.ReportJob.JobID, "binding_sha256": a.ReportJob.BindingSHA256,
 				"previous_invocation_id": a.ReportJob.PreviousInvocationID}
 		}
-		return c.call(ctx, cfg, body)
+		return c.call(ctx, cfg, body, deadline)
 	}
 	// Keep the provider's projection separate from core-only run authority.
 	// In particular, allowed_input_subjects never leaves Orpheus.
@@ -268,7 +279,7 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			body[field] = access.ContextObservedAt
 		}
 	}
-	return c.call(ctx, cfg, body)
+	return c.call(ctx, cfg, body, time.Time{})
 }
 func (c Client) Renew(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant) (Grant, error) {
 	// Derived from the persisted lease: a lost response retries the same operation.
@@ -279,7 +290,7 @@ func (c Client) Renew(ctx context.Context, cfg Config, service string, invocatio
 		Service      string    `json:"service"`
 		InvocationID uuid.UUID `json:"invocation_id"`
 		CredentialID string    `json:"credential_id"`
-	}{"renew", requestID, service, invocation, previous.CredentialID})
+	}{"renew", requestID, service, invocation, previous.CredentialID}, previous.RunExpiresAt)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -337,6 +348,9 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 		}
 	}
 	witnessFn := agentcontract.Confirm
+	if !issuing && a.RunWindowSeconds != 0 {
+		witnessFn = agentcontract.ConfirmActive
+	}
 	if service == "kord" && a.ReportJob != nil && (!issuing || a.ReportJob.PreviousInvocationID != nil) {
 		witnessFn = agentcontract.ConfirmReportStage
 	}
@@ -372,7 +386,7 @@ func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext
 	a, err := agentcontract.Decode(*access.Assignment)
 	if err != nil || !a.RetainsPermissions() || a.InvocationID != access.InvocationID ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID ||
-		a.Confirmation.Digest != digest || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+		a.Confirmation.Digest != digest || a.VerifyActive(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
 		return denied
 	}
 	return nil
@@ -382,6 +396,17 @@ func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, 
 	if cfg.Protocol == agentcontract.Version {
 		if err := c.ConfirmLease(ctx, cfg, service, access, retained); err != nil {
 			return Grant{}, err
+		}
+		if retained {
+			a, err := agentcontract.Decode(*access.Assignment)
+			if err != nil {
+				return Grant{}, err
+			}
+			if a.RunWindowSeconds != 0 {
+				if err = c.Confirm(ctx, cfg, service, access); err != nil {
+					return Grant{}, err
+				}
+			}
 		}
 	}
 	return c.Renew(ctx, cfg, service, access.InvocationID, previous)
