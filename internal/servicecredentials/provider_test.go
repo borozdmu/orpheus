@@ -263,8 +263,8 @@ func TestProviderClockSkewLimits(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			g := Grant{ExpiresAt: now.Add(test.lease), RunExpiresAt: now.Add(test.deadline)}
-			if g.validLifetime(now) != test.valid {
-				t.Fatalf("validLifetime = %v, want %v", g.validLifetime(now), test.valid)
+			if g.validLifetime(now, time.Time{}) != test.valid {
+				t.Fatalf("validLifetime = %v, want %v", g.validLifetime(now, time.Time{}), test.valid)
 			}
 			state := State{Entries: map[string]Entry{"kord": {Grant: g}}}
 			if !state.Expired(g.ExpiresAt) || !state.Expired(g.RunExpiresAt) {

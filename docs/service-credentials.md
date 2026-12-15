@@ -158,7 +158,19 @@ replacement, old metadata is removed before the new token becomes visible.
 Renewal starts 60 seconds before expiry and preserves the bearer,
 credential ID, scope and absolute deadline. Its operation key derives from the
 saved lease, so a lost response can be retried. The lease is at most 300 seconds;
-the absolute run lifetime is at most 1200 seconds.
+the default provider lifetime is at most 1200 seconds.
+
+An ordinary retained Mark Telegram assignment can instead sign `run_window_seconds`
+(1201–7200). This is an upper bound from the **original** observation, not a
+new lease or a rolling timeout. The connector selects it from the approved role
+and chat binding. A new admission still requires a fresh assignment (at most
+20 minutes old), the signed request and a current audience witness. The provider
+receives the window alongside `retain_assignment` for each selected connection.
+Only the admitted assignment can use `active-run.v1` for revalidation after the
+admission window. Renewals check the live roster and current rights without
+moving the deadline. No extension applies to reports, private group delegation,
+parent reads, other roles or unsigned requests. Upgrade the provider, API and
+workers before enabling the connector; drain such runs before rolling back.
 
 At the first model dispatch, the worker fixes the execution deadline to the
 earlier of the configured run timeout and the earliest provider absolute deadline
