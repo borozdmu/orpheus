@@ -13,9 +13,23 @@ import (
 )
 
 type privateServer struct {
-	tenant   string
-	server   *http.Server
-	listener net.Listener
+	tenant    string
+	kind      string
+	serving   atomic.Bool
+	server    *http.Server
+	listener  net.Listener
+	authority *runAuthorityRuntime
+}
+
+// Mark the actual accept loop, not merely a configured server or open FD.
+type servingListener struct {
+	net.Listener
+	serving *atomic.Bool
+}
+
+func (l servingListener) Accept() (net.Conn, error) {
+	l.serving.Store(true)
+	return l.Listener.Accept()
 }
 
 func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, private ...*privateServer) error {
@@ -54,13 +68,22 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 	// the critical API/system error channel or change shared readiness.
 	var optional sync.WaitGroup
 	for _, internal := range private {
-		internal.server.ErrorLog = httpErrorLogger("run authority")
+		kind := internal.kind
+		if kind == "" {
+			kind = "run authority"
+		}
+		internal.server.ErrorLog = httpErrorLogger(kind)
 		optional.Go(func() {
-			_ = internal.server.Serve(internal.listener)
+			_ = internal.server.Serve(servingListener{internal.listener, &internal.serving})
+			internal.serving.Store(false)
 			// Serve only closes the listener. End its existing connections too.
 			_ = internal.server.Close()
 			if ready.Load() && ctx.Err() == nil {
-				slog.WarnContext(ctx, "Tenant run authority unavailable", "tenant", internal.tenant, "reason", "listener_stopped")
+				if internal.kind == "" {
+					slog.WarnContext(ctx, "Tenant run authority unavailable", "tenant", internal.tenant, "reason", "listener_stopped")
+				} else {
+					slog.WarnContext(ctx, "Tenant schedule consumer unavailable", "tenant", internal.tenant, "reason", "listener_stopped")
+				}
 			}
 		})
 	}
@@ -78,6 +101,7 @@ func serve(ctx context.Context, api, system *http.Server, ready *atomic.Bool, pr
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, internal := range private {
+		internal.serving.Store(false)
 		_ = internal.server.Close()
 	}
 	if err := api.Shutdown(shutdown); err != nil {

@@ -55,7 +55,7 @@ func ConnectorHandlerWithScheduledText(secret func() string, confirm, confirmSta
 		var a Assignment
 		var scope OccurrenceWitnessConfig
 		scheduled := occurrenceHeadersPresent(r)
-		var input io.Reader = io.LimitReader(r.Body, 2<<20)
+		input := io.LimitReader(r.Body, 2<<20)
 		if scheduled {
 			if enroll == nil || confirmScheduled == nil || len(r.Header.Values("X-Orpheus-Witness")) != 0 {
 				http.Error(w, "audience unconfirmed", http.StatusForbidden)
@@ -147,7 +147,7 @@ func lookupOccurrenceEnrollment(ctx context.Context, slots chan struct{}, lookup
 	select {
 	case slots <- struct{}{}:
 	default:
-		return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+		return OccurrenceWitnessConfig{}, errOccurrenceWitnessDenied
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -160,7 +160,7 @@ func lookupOccurrenceEnrollment(ctx context.Context, slots chan struct{}, lookup
 		var out result
 		defer func() {
 			if recover() != nil {
-				out = result{err: occurrenceWitnessDenied}
+				out = result{err: errOccurrenceWitnessDenied}
 			}
 			<-slots
 			done <- out
@@ -169,10 +169,10 @@ func lookupOccurrenceEnrollment(ctx context.Context, slots chan struct{}, lookup
 	}()
 	select {
 	case <-lookupCtx.Done():
-		return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+		return OccurrenceWitnessConfig{}, errOccurrenceWitnessDenied
 	case out := <-done:
 		if lookupCtx.Err() != nil {
-			return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+			return OccurrenceWitnessConfig{}, errOccurrenceWitnessDenied
 		}
 		return out.scope, out.err
 	}
@@ -180,7 +180,7 @@ func lookupOccurrenceEnrollment(ctx context.Context, slots chan struct{}, lookup
 
 func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
 	if a.ScheduledText != nil {
-		return Witness{}, occurrenceWitnessDenied
+		return Witness{}, errOccurrenceWitnessDenied
 	}
 	if a.PrivateGroup != nil {
 		return confirm(ctx, client, endpoint, secret, a, "private-group.v1")

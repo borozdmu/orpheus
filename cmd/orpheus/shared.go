@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -157,6 +158,8 @@ func serveShared(ctx context.Context, root string) error {
 	approved := inspectTenantSchedules(tenants, scheduleGID)
 	authorities := inspectRunAuthority(tenants, approved, scheduleGID)
 	var private []*privateServer
+	var ready atomic.Bool
+	consumers := inspectScheduleConsumers(tenants, approved, authorities, scheduleGID)
 	routes := tenantRoutes{}
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
@@ -208,13 +211,24 @@ func serveShared(ctx context.Context, root string) error {
 		}
 		storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher, CredentialClient: issuer}
 		configureSchedule(storage, entry.Name(), t.Schedule, approved[entry.Name()])
-		if endpoint := configureRunAuthority(storage, entry.Name(), authorities[entry.Name()]); endpoint != nil {
+		authority := configureRunAuthority(storage, entry.Name(), authorities[entry.Name()])
+		if endpoint := authority; endpoint != nil {
 			defer func() { _ = endpoint.listener.Close() }()
 			private = append(private, endpoint)
 		}
 		handler, err := httpserver.Handler(storage, streams)
 		if err != nil {
 			return fmt.Errorf("%s: API initialization failed", entry.Name())
+		}
+		if endpoint := configureScheduleConsumer(storage, entry.Name(), consumers[entry.Name()], authority, handler, func() bool {
+			if !ready.Load() {
+				return false
+			}
+			current, err := readSharedScheduleSettings(scheduleRoot, scheduleGID, entry.Name())
+			return err == nil && reflect.DeepEqual(current, t.Schedule)
+		}); endpoint != nil {
+			defer func() { _ = endpoint.listener.Close() }()
+			private = append(private, endpoint)
 		}
 		for _, key := range slices.Concat(t.APIKeys, t.ReadOnlyAPIKeys) {
 			hash := sha256.Sum256([]byte(key))
@@ -229,7 +243,6 @@ func serveShared(ctx context.Context, root string) error {
 	}
 	api := &http.Server{Addr: ":8000", Handler: routes, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	api.RegisterOnShutdown(stop)
-	var ready atomic.Bool
 	system := http.NewServeMux()
 	probe := func(w http.ResponseWriter, _ *http.Request) {
 		if !ready.Load() {

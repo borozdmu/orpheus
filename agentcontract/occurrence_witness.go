@@ -21,7 +21,7 @@ const occurrenceWitnessPath = "/internal/audience/confirm"
 
 var occurrenceWitnessKeyID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 var occurrenceWitnessHex = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var occurrenceWitnessDenied = errors.New("occurrence witness authentication failed")
+var errOccurrenceWitnessDenied = errors.New("occurrence witness authentication failed")
 
 // A lookup hint and proof, not an assignment or tenant authorization.
 type OccurrenceWitnessProof struct {
@@ -51,7 +51,7 @@ func occurrenceWitnessRequestShape(r *http.Request) bool {
 func ParseOccurrenceWitnessProof(r *http.Request, now time.Time) (OccurrenceWitnessProof, error) {
 	var p OccurrenceWitnessProof
 	if !occurrenceWitnessRequestShape(r) {
-		return p, occurrenceWitnessDenied
+		return p, errOccurrenceWitnessDenied
 	}
 	fields := []struct {
 		name  string
@@ -60,7 +60,7 @@ func ParseOccurrenceWitnessProof(r *http.Request, now time.Time) (OccurrenceWitn
 	for _, field := range fields {
 		values := r.Header.Values(occurrenceVerifyHeader + field.name)
 		if len(values) != 1 {
-			return p, occurrenceWitnessDenied
+			return p, errOccurrenceWitnessDenied
 		}
 		*field.value = values[0]
 	}
@@ -76,11 +76,11 @@ func ParseOccurrenceWitnessProof(r *http.Request, now time.Time) (OccurrenceWitn
 			}
 		}
 		if !known {
-			return p, occurrenceWitnessDenied
+			return p, errOccurrenceWitnessDenied
 		}
 	}
 	if !p.fresh(now) || !occurrenceWitnessKeyID.MatchString(p.KeyID) || !scheduledUUID(p.ScheduleID) || !scheduledUUID(p.OccurrenceID) || !occurrenceWitnessHex.MatchString(p.BodySHA256) || !occurrenceWitnessHex.MatchString(p.Challenge) || p.Challenge == strings.Repeat("0", 64) || !occurrenceWitnessHex.MatchString(p.MAC) {
-		return p, occurrenceWitnessDenied
+		return p, errOccurrenceWitnessDenied
 	}
 	p.ContentLength = r.ContentLength
 	return p, nil
@@ -106,17 +106,17 @@ func VerifyOccurrenceWitnessProof(r *http.Request, p OccurrenceWitnessProof, c O
 func SignOccurrenceWitnessRequest(r *http.Request, a Assignment, c OccurrenceWitnessConfig, now time.Time) error {
 	m := a.ScheduledText
 	if m == nil || !a.validAssignmentText() || !occurrenceWitnessRequestShape(r) || m.WorkspaceID != c.WorkspaceID || a.Delivery.Source != c.Source || !occurrenceWitnessKeyID.MatchString(c.KeyID) || c.Key == [32]byte{} || r.GetBody == nil {
-		return occurrenceWitnessDenied
+		return errOccurrenceWitnessDenied
 	}
 	body, err := r.GetBody()
 	if err != nil {
-		return occurrenceWitnessDenied
+		return errOccurrenceWitnessDenied
 	}
-	defer body.Close()
 	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(body, MaxScheduledEnvelopeBytes+1))
-	if err != nil || n != r.ContentLength {
-		return occurrenceWitnessDenied
+	n, copyErr := io.Copy(hash, io.LimitReader(body, MaxScheduledEnvelopeBytes+1))
+	closeErr := body.Close()
+	if copyErr != nil || closeErr != nil || n != r.ContentLength {
+		return errOccurrenceWitnessDenied
 	}
 	var challenge [32]byte
 	_, _ = rand.Read(challenge[:])

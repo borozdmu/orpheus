@@ -49,6 +49,8 @@ type runAuthorityApproval struct {
 	settings          runAuthoritySettings
 	tls               *tls.Config
 	request, response [32]byte
+	tlsMaterial       [32]byte
+	tlsGroup          int
 	valid             bool
 }
 
@@ -64,10 +66,10 @@ func authorityKey(text string) ([32]byte, bool) {
 }
 
 func inspectRunAuthority(tenants map[string]tenantSettings, schedules map[string]*tenantScheduleApproval, configGID string) map[string]*runAuthorityApproval {
-	return inspectRunAuthorityWithTLS(tenants, schedules, configGID, runauthoritytls.ReadServer)
+	return inspectRunAuthorityWithTLS(tenants, schedules, configGID, runauthoritytls.ReadServerWithMaterial)
 }
 
-func inspectRunAuthorityWithTLS(tenants map[string]tenantSettings, schedules map[string]*tenantScheduleApproval, configGID string, readTLS func(runauthoritytls.ServerFiles, int) (*tls.Config, [][32]byte, error)) map[string]*runAuthorityApproval {
+func inspectRunAuthorityWithTLS(tenants map[string]tenantSettings, schedules map[string]*tenantScheduleApproval, configGID string, readTLS func(runauthoritytls.ServerFiles, int) (*tls.Config, [][32]byte, [32]byte, error)) map[string]*runAuthorityApproval {
 	out := make(map[string]*runAuthorityApproval)
 	reserved := make(map[[32]byte]bool)
 	reserve := func(value string) {
@@ -154,11 +156,11 @@ func inspectRunAuthorityWithTLS(tenants map[string]tenantSettings, schedules map
 		if !cfg.TLS.Valid() || credentialGroupErr != nil {
 			a.valid = false
 		} else {
-			config, keys, err := readTLS(cfg.TLS, credentialGroup)
+			config, keys, material, err := readTLS(cfg.TLS, credentialGroup)
 			if err != nil {
 				a.valid = false
 			} else {
-				a.tls = config
+				a.tls, a.tlsMaterial, a.tlsGroup = config, material, credentialGroup
 				for _, key := range keys {
 					claim("tls-key:"+string(key[:]), a)
 				}
@@ -199,7 +201,18 @@ func configureRunAuthority(s *store.Store, tenant string, a *runAuthorityApprova
 		slog.Warn("Tenant run authority unavailable: invalid or missing activated private socket", "tenant", tenant)
 		return nil
 	}
-	return newRunAuthorityServer(tenant, listener, a.tls, s, a.request, a.response)
+	endpoint := newRunAuthorityServer(tenant, listener, a.tls, s, a.request, a.response)
+	endpoint.authority = &runAuthorityRuntime{store: s, verifier: s.Schedule, socket: listener, approval: a}
+	return endpoint
+}
+
+// runAuthorityRuntime is recorded only when the real TLS handler is installed.
+// Its socket is the underlying listener of that exact server and tenant.
+type runAuthorityRuntime struct {
+	store    *store.Store
+	verifier *servicecredentials.ScheduleVerifier
+	socket   net.Listener
+	approval *runAuthorityApproval
 }
 
 type authorityStatus struct {

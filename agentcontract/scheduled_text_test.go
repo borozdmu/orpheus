@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,13 +43,13 @@ func TestOccurrenceWitnessPreservesFullRenderedBrief(t *testing.T) {
 			handler := ConnectorHandlerWithScheduledText(func() string { return secret }, nil, nil, nil,
 				func(_ context.Context, p OccurrenceWitnessProof) (OccurrenceWitnessConfig, error) {
 					if p.ScheduleID != a.ScheduledText.ScheduleID || p.OccurrenceID != a.ScheduledText.OccurrenceID {
-						return OccurrenceWitnessConfig{}, occurrenceWitnessDenied
+						return OccurrenceWitnessConfig{}, errOccurrenceWitnessDenied
 					}
 					return scope, nil
 				}, func(_ context.Context, _ OccurrenceWitnessConfig, got Assignment) error {
 					confirmed.Add(1)
 					if got.Text != prefix+brief || got.ScheduledText.BriefSHA256 != a.ScheduledText.BriefSHA256 {
-						return occurrenceWitnessDenied
+						return errOccurrenceWitnessDenied
 					}
 					return nil
 				})
@@ -89,6 +91,36 @@ func TestOccurrenceWitnessPreservesFullRenderedBrief(t *testing.T) {
 			}
 		})
 	}
+	a := makeAssignment("brief")
+	if err := a.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name              string
+		readErr, closeErr error
+	}{
+		{"close after copy", nil, context.Canceled},
+		{"close after copy error", context.Canceled, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &occurrenceCloseBody{Reader: bytes.NewReader(raw), readErr: tc.readErr, closeErr: tc.closeErr}
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://core.invalid"+occurrenceWitnessPath, bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.GetBody = func() (io.ReadCloser, error) { return body, nil }
+			if err := SignOccurrenceWitnessRequest(r, a, scope, time.Now()); !errors.Is(err, errOccurrenceWitnessDenied) {
+				t.Fatalf("body close failure err=%v", err)
+			}
+			if body.closes != 1 || occurrenceHeadersPresent(r) {
+				t.Fatalf("body close failure closes=%d headers=%v", body.closes, occurrenceHeadersPresent(r))
+			}
+		})
+	}
 	for _, brief := range []string{"A\x00B", strings.Repeat("x", MaxScheduledBriefBytes+1)} {
 		a := makeAssignment(brief)
 		if err := a.Seal(secret); err == nil {
@@ -125,4 +157,22 @@ func TestScheduledPrivateGroupDoesNotInventHumanUpdate(t *testing.T) {
 	if err := forged.Seal(secret); err == nil {
 		t.Fatal("scheduled policy group redirected the delivery DM")
 	}
+}
+
+type occurrenceCloseBody struct {
+	*bytes.Reader
+	readErr, closeErr error
+	closes            int
+}
+
+func (b *occurrenceCloseBody) Read(p []byte) (int, error) {
+	if b.readErr != nil {
+		return 0, b.readErr
+	}
+	return b.Reader.Read(p)
+}
+
+func (b *occurrenceCloseBody) Close() error {
+	b.closes++
+	return b.closeErr
 }

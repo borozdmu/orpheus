@@ -47,13 +47,13 @@ func TestRunAuthorityInventoryIsolatesTenantCredentials(t *testing.T) {
 				tc.alter(&a, &b, &foreign)
 			}
 			settings := map[string]tenantSettings{"a": {Schedule: &tenantScheduleSettings{RunAuthority: &a}}, "b": foreign, "unconfigured": {}}
-			got := inspectRunAuthorityWithTLS(settings, nil, "5555", func(f runauthoritytls.ServerFiles, gid int) (*tls.Config, [][32]byte, error) {
+			got := inspectRunAuthorityWithTLS(settings, nil, "5555", func(f runauthoritytls.ServerFiles, gid int) (*tls.Config, [][32]byte, [32]byte, error) {
 				if gid != 5555 {
 					t.Fatal("TLS keys must be readable by the trusted Core config group")
 				}
 				// Simulate key material read from differently named files; the
 				// mandatory Linux fixture exercises actual root-owned credentials.
-				return &tls.Config{}, [][32]byte{{f.CAPath[len(f.CAPath)-4]}, {f.ServerName[0], 1}, {f.ServerName[0], 2}}, nil
+				return &tls.Config{}, [][32]byte{{f.CAPath[len(f.CAPath)-4]}, {f.ServerName[0], 1}, {f.ServerName[0], 2}}, [32]byte{}, nil
 			})
 			if got["a"].valid != tc.a || got["b"].valid != tc.b || got["unconfigured"] != nil {
 				t.Fatal("unexpected tenant approval")

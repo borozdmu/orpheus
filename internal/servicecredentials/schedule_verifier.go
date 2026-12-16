@@ -192,3 +192,18 @@ func (v *ScheduleVerifier) VerifyFullTextRead(r *http.Request, p agentcontract.S
 	secret, ok := v.fullTextKey(p.KeyID)
 	return ok && agentcontract.VerifyScheduleRequest(secret, r.URL.Path, key, digest, signature) && agentcontract.VerifyScheduleBodyProof(r, p, secret)
 }
+
+// InstallationRouteCurrent checks the live full-text admission enrollment
+// without constructing an invocation or accepting a caller-provided selector.
+func (v *ScheduleVerifier) InstallationRouteCurrent(b ScheduleBinding, key, connector, source, instance, channelType, channelID string) bool {
+	anchor, ok := v.currentAnchor()
+	if !ok || !b.ValidOperatorTuple() || !v.keys[key].location.AllowFullText {
+		return false
+	}
+	for _, e := range anchor.Bindings {
+		if e.Connector == connector && e.Source == source && e.Agent == b.PolicyAgent && e.PolicyInstance == instance && e.PolicyChannelType == channelType && e.PolicyChannelID == channelID && e.ScheduleKeyID == key && e.WorkspaceID == b.WorkspaceID && e.InstanceID == b.InstanceID && e.GenerationID == b.GenerationID && e.DeploymentID == b.DeploymentID && e.OperatorBindingID == b.OperatorBindingID && e.PolicyAgent == b.PolicyAgent {
+			return true
+		}
+	}
+	return false
+}

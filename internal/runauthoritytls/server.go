@@ -66,27 +66,43 @@ func (f ServerFiles) Valid() bool {
 // coordinated cert rotation) takes effect on restart. The digests allow the
 // caller to reject accidental reuse across tenants and certificate roles.
 func ReadServer(f ServerFiles, gid int) (*tls.Config, [][32]byte, error) {
+	cfg, identities, _, err := ReadServerWithMaterial(f, gid)
+	return cfg, identities, err
+}
+
+// ReadServerWithMaterial also identifies the exact protected bytes from which
+// the server config was built. The stamp is internal and must not be logged.
+func ReadServerWithMaterial(f ServerFiles, gid int) (*tls.Config, [][32]byte, [32]byte, error) {
 	if !f.Valid() {
-		return nil, nil, errInvalid
+		return nil, nil, [32]byte{}, errInvalid
 	}
 	ca, err := operatorfile.ReadCredential(f.CAPath, gid, true)
 	if err != nil {
-		return nil, nil, errInvalid
+		return nil, nil, [32]byte{}, errInvalid
 	}
 	cert, err := operatorfile.ReadCredential(f.CertPath, gid, true)
 	if err != nil {
-		return nil, nil, errInvalid
+		return nil, nil, [32]byte{}, errInvalid
 	}
 	key, err := operatorfile.ReadCredential(f.KeyPath, gid, false)
 	if err != nil {
-		return nil, nil, errInvalid
+		return nil, nil, [32]byte{}, errInvalid
 	}
 	defer clear(key)
 	client, err := operatorfile.ReadCredential(f.ClientCertFile, gid, true)
 	if err != nil {
-		return nil, nil, errInvalid
+		return nil, nil, [32]byte{}, errInvalid
 	}
-	return serverConfig(f.ServerName, f.ClientName, ca, cert, key, client)
+	cfg, identities, err := serverConfig(f.ServerName, f.ClientName, ca, cert, key, client)
+	if err != nil {
+		return nil, nil, [32]byte{}, err
+	}
+	digest := sha256.New()
+	for _, pem := range [][]byte{ca, cert, key, client} {
+		sum := sha256.Sum256(pem)
+		_, _ = digest.Write(sum[:])
+	}
+	return cfg, identities, [32]byte(digest.Sum(nil)), nil
 }
 
 func serverConfig(serverName, clientName string, caPEM, serverPEM, keyPEM, clientPEM []byte) (*tls.Config, [][32]byte, error) {

@@ -23,6 +23,7 @@ import (
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/browserauth"
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
@@ -58,6 +59,38 @@ func writeError(w http.ResponseWriter, err error) {
 		Error session.Error `json:"error"`
 	}{problem.Problem})
 }
+
+// admissionMux records the generated registrations on the mux that actually
+// serves the tenant. It does not install a second handler or send requests.
+type admissionMux struct {
+	*http.ServeMux
+	createSession, createRun bool
+}
+
+func (m *admissionMux) HandleFunc(pattern string, fn func(http.ResponseWriter, *http.Request)) {
+	m.ServeMux.HandleFunc(pattern, fn)
+	switch pattern {
+	case "POST /api/v1/sessions":
+		m.createSession = true
+	case "POST /api/v1/sessions/{sid}/runs":
+		m.createRun = true
+	}
+}
+
+type tenantHTTPHandler struct {
+	http.Handler
+	store             *store.Store
+	verifier          *servicecredentials.ScheduleVerifier
+	scheduleAdmission bool
+}
+
+// ScheduleAdmissionRegistered reports whether this active handler registered
+// both admission routes against the same tenant store and verifier.
+func ScheduleAdmissionRegistered(h http.Handler, s *store.Store) bool {
+	tenant, ok := h.(*tenantHTTPHandler)
+	return ok && s != nil && tenant.store == s && tenant.verifier != nil && tenant.verifier == s.Schedule && tenant.scheduleAdmission
+}
+
 func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 	auth, err := browserauth.New(s.Settings.BrowserAuth, s.Pool)
 	if err != nil {
@@ -76,10 +109,15 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 		writeError(w, validationProblem(err))
 	}
 	strict := api.NewStrictHandlerWithOptions(&Server{Store: s, streams: streams, auth: auth}, []api.StrictMiddlewareFunc{browserRequestMiddleware}, api.StrictHTTPServerOptions{RequestErrorHandlerFunc: validationError, ResponseErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) { writeError(w, err) }})
-	generated := api.HandlerWithOptions(strict, api.StdHTTPServerOptions{ErrorHandlerFunc: validationError})
+	mux := &admissionMux{ServeMux: http.NewServeMux()}
+	generated := api.HandlerWithOptions(strict, api.StdHTTPServerOptions{BaseRouter: mux, ErrorHandlerFunc: validationError})
+	sessionSpec := spec.Paths.Find("/api/v1/sessions")
+	runSpec := spec.Paths.Find("/api/v1/sessions/{sid}/runs")
+	registered := mux.createSession && mux.createRun && sessionSpec != nil && sessionSpec.Post != nil && sessionSpec.Post.OperationID == "CreateSession" &&
+		runSpec != nil && runSpec.Post != nil && runSpec.Post.OperationID == "CreateRun"
 	largeReads := make(chan struct{}, 2)
 	var replay scheduleReadReplay
-	return http.HandlerFunc(func(base http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(base http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		w := &responseWriter{ResponseWriter: base}
 		if strings.HasPrefix(r.URL.Path, "/api/v1") || strings.HasPrefix(r.URL.Path, "/auth/") || r.URL.Path == "/saml/metadata" {
@@ -218,7 +256,8 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 			}
 		}
 		generated.ServeHTTP(w, r)
-	}), nil
+	})
+	return &tenantHTTPHandler{Handler: handler, store: s, verifier: s.Schedule, scheduleAdmission: registered}, nil
 }
 
 type scheduleReadKey struct{}

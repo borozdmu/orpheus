@@ -138,7 +138,8 @@ func (p *ScheduleAdmissionProof) occurrence(a agentcontract.Assignment, profile 
 		return out, false
 	}
 	mode := ""
-	if a.PrivateGroup != nil {
+	switch {
+	case a.PrivateGroup != nil:
 		g := a.PrivateGroup
 		if g.UpdateID != 0 || g.Author.ID != a.Author.ID || g.Author.PrincipalID != a.Author.PrincipalID ||
 			!positiveChat.MatchString(g.Author.ID) || a.Delivery.Chat != a.Author.ID ||
@@ -147,13 +148,13 @@ func (p *ScheduleAdmissionProof) occurrence(a agentcontract.Assignment, profile 
 			return out, false
 		}
 		mode = "private-group"
-	} else if a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-private" &&
-		a.Audience.ChannelID == a.Author.ID && a.Delivery.Chat == a.Author.ID {
+	case a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-private" &&
+		a.Audience.ChannelID == a.Author.ID && a.Delivery.Chat == a.Author.ID:
 		mode = "direct"
-	} else if a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-managed" &&
-		a.Audience.ChannelID == a.Delivery.Chat && negativeGroupChat.MatchString(a.Audience.ChannelID) {
+	case a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-managed" &&
+		a.Audience.ChannelID == a.Delivery.Chat && negativeGroupChat.MatchString(a.Audience.ChannelID):
 		mode = "group"
-	} else {
+	default:
 		return out, false
 	}
 	b := p.Binding

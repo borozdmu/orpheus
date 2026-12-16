@@ -53,8 +53,10 @@ func TestOccurrenceWitnessRejectsExpiredPostLookupReservation(t *testing.T) {
 		t.Fatal("fixture did not start with live proof")
 	}
 	afterLookup := start.Add(11 * time.Second)
-	if replay.reserve(p, cfg, afterLookup) || replay.reserve(p, cfg, afterLookup) {
-		t.Fatal("expired post-lookup challenge was reserved or replayed")
+	for range 2 {
+		if replay.reserve(p, cfg, afterLookup) {
+			t.Fatal("expired post-lookup challenge was reserved or replayed")
+		}
 	}
 	p.IssuedAt, p.Challenge = strconv.FormatInt(afterLookup.Unix(), 10), "new challenge"
 	if !replay.reserve(p, cfg, afterLookup) || replay.reserve(p, cfg, afterLookup) {
