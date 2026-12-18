@@ -54,8 +54,14 @@ const AssignmentRequestHeader = "X-Orpheus-Assignment-Request"
 // RetainsPermissions identifies ordinary Telegram assignments eligible to use a signed
 // request envelope. A parent witness or report carries its own authorization lifecycle.
 func (a Assignment) RetainsPermissions() bool {
+	return a.ScheduledText == nil && a.Agent == "mark" && a.RetainedTelegramShape()
+}
+
+// RetainedTelegramShape is structural only. Non-legacy callers must prove
+// explicit schedule enrollment and both final-body signatures separately.
+func (a Assignment) RetainedTelegramShape() bool {
 	_, parent := a.ProviderContext["mcp_parent"]
-	return !parent && a.ReportJob == nil && a.Agent == "mark" &&
+	return !parent && a.ReportJob == nil &&
 		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" &&
 		(a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
 }

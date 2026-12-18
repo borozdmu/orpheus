@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|worker|migrate|healthcheck|accept-run-publication|release-run-publication>\nAll application configuration is supplied through environment variables.")
+		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|serve-shared|worker|migrate|healthcheck|accept-run-publication|release-run-publication|generate-schedule-key>")
 		return err
 	}
 	if args[0] == "accept-run-publication" || args[0] == "release-run-publication" {
@@ -106,6 +106,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New("service is not ready")
 		}
 		return nil
+	}
+	if args[0] == "generate-schedule-key" {
+		if len(args) != 5 {
+			return errors.New("generate-schedule-key requires absolute file path, numeric gid, key_id and epoch")
+		}
+		return generateScheduleKey(args[1], args[2], args[3], args[4], out)
 	}
 	if args[0] == "serve-shared" {
 		if len(args) != 2 {
@@ -180,6 +186,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	defer pool.Close()
 	storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher}
 	if args[0] == "worker" {
+		configureWorkerSchedule(storage)
 		platform, err := agentbox.New()
 		if err != nil {
 			return errors.New("invalid AgentBox configuration")
@@ -188,6 +195,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("worker stopped: storage ownership or connectivity failed (%s)", diagnostic.Describe(err))
 		}
 		return nil
+	}
+	var private []*privateServer
+	if endpoint := configureSingleTenantSchedule(storage); endpoint != nil {
+		defer func() { _ = endpoint.listener.Close() }()
+		private = append(private, endpoint)
 	}
 	streams, stopStreams := context.WithCancel(context.Background())
 	defer stopStreams()
@@ -199,7 +211,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	server.RegisterOnShutdown(stopStreams)
 	var ready atomic.Bool
 	system := &http.Server{Addr: net.JoinHostPort(systemHost, systemPort), Handler: httpserver.SystemHandler(&ready, storage.AccountLimits), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 12}
-	if err := serve(ctx, server, system, &ready); err != nil {
+	if err := serve(ctx, server, system, &ready, private...); err != nil {
 		return fmt.Errorf("HTTP server failed (%s)", diagnostic.Describe(err))
 	}
 	return nil

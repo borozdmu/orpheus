@@ -15,19 +15,56 @@ INSERT INTO run_input_subjects (message_id, subject) VALUES ($1, $2);
 SELECT EXISTS(SELECT 1 FROM run_service_credentials WHERE invocation_id = $1);
 
 -- name: PendingCredentialRevocations :many
-SELECT r.session_id, c.run_id FROM run_service_credentials c
-JOIN runs r ON r.id=c.run_id
+SELECT r.session_id, c.run_id,
+       (r.status = 'completed' AND r.cancel_requested_at IS NULL
+        AND r.stop_reason IS NULL AND r.stop_method IS NULL) AS natural_completion
+FROM run_service_credentials c JOIN runs r ON r.id=c.run_id
 WHERE c.revoked_at IS NULL
+AND (c.revocation_retry_at IS NULL OR c.revocation_retry_at <= now())
 AND (r.status IN ('completed','failed','cancelled') OR r.cancel_requested_at IS NOT NULL)
-ORDER BY r.created_at, c.run_id LIMIT 100;
+-- Route the queue by an already persisted hint only; never grant authority here.
+AND (r.status = 'completed' AND r.cancel_requested_at IS NULL
+     AND r.stop_reason IS NULL AND r.stop_method IS NULL
+     AND COALESCE(c.access_context->'assignment'->'schedule_text' <> 'null'::jsonb, false)) = sqlc.arg(schedule_lane)::boolean
+ORDER BY COALESCE(c.revocation_retry_at, r.created_at), c.run_id LIMIT 100;
+
+-- name: DeferCredentialRevocation :exec
+UPDATE run_service_credentials SET revocation_retry_at = now() + interval '30 seconds'
+WHERE run_id = $1 AND revoked_at IS NULL;
 
 -- name: MarkCredentialsRevoked :exec
-UPDATE run_service_credentials SET revoked_at=now() WHERE run_id=$1;
+UPDATE run_service_credentials SET revoked_at=now(), revocation_retry_at=NULL WHERE run_id=$1;
+
+-- name: MarkScheduleCleanupPending :execrows
+UPDATE run_service_credentials
+SET revoked_at = now(), revocation_retry_at = NULL, schedule_cleanup_retry_at = now()
+WHERE run_id = $1 AND invocation_id = $2 AND revoked_at IS NULL;
+
+-- name: PendingScheduleCleanup :many
+SELECT r.session_id, c.run_id
+FROM run_service_credentials c JOIN runs r ON r.id = c.run_id
+WHERE c.schedule_cleanup_retry_at <= now()
+ORDER BY c.schedule_cleanup_retry_at, c.run_id LIMIT 100;
+
+-- name: DeferScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = now() + interval '15 seconds'
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL;
+
+-- name: ClearScheduleCleanup :exec
+UPDATE run_service_credentials SET schedule_cleanup_retry_at = NULL
+WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL;
 
 -- name: InvocationRun :one
 SELECT r.session_id, r.id, r.status, r.cancel_requested_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1 AND c.revoked_at IS NULL;
+
+-- name: LockScheduleInvocationRun :one
+-- Called after locking the session; hold the credential row against local revocation.
+SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
+WHERE c.invocation_id=$1 AND c.revoked_at IS NULL
+FOR SHARE OF c;
 
 -- name: ReportInvocationRun :one
 -- Report receipts can outlive the short token of a completed stage.

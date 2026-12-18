@@ -53,6 +53,7 @@ type PrivateGroup struct {
 }
 
 type Assignment struct {
+	ScheduledText   *ScheduledText             `json:"schedule_text,omitzero"`
 	PrivateGroup    *PrivateGroup              `json:"private_group,omitzero"`
 	Audience        Audience                   `json:"audience"`
 	ProviderContext map[string]json.RawMessage `json:"provider_context"`
@@ -79,7 +80,7 @@ func (a Assignment) Validate() error {
 	if a.ReportJob != nil && (!a.ReportJob.valid(a.InvocationID) || (a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost")) {
 		return fail
 	}
-	if a.Schema != Version || a.InvocationID == uuid.Nil || !plain(a.Agent) || !plain(a.Author.PrincipalID) || !plain(a.Author.ID) || !plain(a.Author.Namespace) || a.Confirmation.ObservedAt.IsZero() || len(a.Readers) == 0 || len(a.Readers) > 4096 || len(a.Text) > 1<<20 || len(a.Attachments) > 128 {
+	if a.Schema != Version || a.InvocationID == uuid.Nil || !plain(a.Agent) || !plain(a.Author.PrincipalID) || !plain(a.Author.ID) || !plain(a.Author.Namespace) || a.Confirmation.ObservedAt.IsZero() || len(a.Readers) == 0 || len(a.Readers) > 4096 || !a.validAssignmentText() || len(a.Attachments) > 128 {
 		return fail
 	}
 	if a.Delivery.Connector == "skillum" || a.Audience.ChannelType == "skillum-private" {
@@ -129,11 +130,12 @@ func (a Assignment) validPrivateGroup() bool {
 	group, err := strconv.ParseInt(g.Audience.ChannelID, 10, 64)
 	owner, errOwner := strconv.ParseInt(a.Author.ID, 10, 64)
 	message, errMessage := strconv.ParseInt(a.Delivery.Message, 10, 64)
+	interactive := a.ScheduledText == nil && errMessage == nil && message > 0 && strconv.FormatInt(message, 10) == a.Delivery.Message && g.UpdateID > 0 && canonicalID(a.Delivery.Thread)
+	scheduled := a.ScheduledText != nil && g.UpdateID == 0 && a.InvocationID.String() == a.ScheduledText.OccurrenceID && a.Delivery.Thread == "space-schedule:"+a.ScheduledText.ScheduleID && a.Delivery.Message == "space-occurrence:"+a.ScheduledText.OccurrenceID
 	return !parent && a.ReportJob == nil && len(a.Attachments) == 0 && a.Author.BotID == "" &&
 		err == nil && group < 0 && strconv.FormatInt(group, 10) == g.Audience.ChannelID &&
 		errOwner == nil && owner > 0 && strconv.FormatInt(owner, 10) == a.Author.ID &&
-		errMessage == nil && message > 0 && strconv.FormatInt(message, 10) == a.Delivery.Message &&
-		g.UpdateID > 0 && a.Delivery.Chat == a.Author.ID && canonicalID(a.Delivery.Thread) &&
+		(interactive || scheduled) && a.Delivery.Chat == a.Author.ID &&
 		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" && a.Audience.ChannelType == "telegram-private" &&
 		len(a.Readers) == 1 && a.Readers[0] == a.Author && g.Audience.Validate() == nil &&
 		g.Audience.Instance == a.Audience.Instance && g.Audience.Kind == "exact" && g.Audience.ChannelType == "telegram-managed" &&
