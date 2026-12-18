@@ -46,7 +46,7 @@ jobs:
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd 'pg_isready -U orpheus -d orpheus_test'
+          --health-cmd "pg_isready -U orpheus -d orpheus_test"
           --health-interval 2s --health-timeout 2s --health-retries 15
     steps:
       - uses: actions/checkout@v7

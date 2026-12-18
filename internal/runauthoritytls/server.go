@@ -62,16 +62,11 @@ func (f ServerFiles) Valid() bool {
 	return true
 }
 
-// ReadServer pins the validated files in memory. Root enrollment (including
-// coordinated cert rotation) takes effect on restart. The digests allow the
-// caller to reject accidental reuse across tenants and certificate roles.
-func ReadServer(f ServerFiles, gid int) (*tls.Config, [][32]byte, error) {
-	cfg, identities, _, err := ReadServerWithMaterial(f, gid)
-	return cfg, identities, err
-}
-
-// ReadServerWithMaterial also identifies the exact protected bytes from which
-// the server config was built. The stamp is internal and must not be logged.
+// ReadServerWithMaterial pins the validated files in memory and identifies the
+// exact protected bytes from which the server config was built. Root enrollment
+// (including coordinated cert rotation) takes effect on restart. The digests
+// allow the caller to reject accidental reuse across tenants and certificate
+// roles. The stamp is internal and must not be logged.
 func ReadServerWithMaterial(f ServerFiles, gid int) (*tls.Config, [][32]byte, [32]byte, error) {
 	if !f.Valid() {
 		return nil, nil, [32]byte{}, errInvalid

@@ -1367,7 +1367,7 @@ func fixtureAuthority(t *testing.T, fd uintptr, path, tenant string, s *store.St
 		_ = listener.Close()
 		t.Fatal("fixture did not inherit the validated Unix descriptor")
 	}
-	config, _, err := runauthoritytls.ReadServer(testfixture.ServerFiles(filepath.Dir(path), tenant), os.Getegid())
+	config, _, _, err := runauthoritytls.ReadServerWithMaterial(testfixture.ServerFiles(filepath.Dir(path), tenant), os.Getegid())
 	if err != nil {
 		_ = listener.Close()
 		t.Fatal(err)
