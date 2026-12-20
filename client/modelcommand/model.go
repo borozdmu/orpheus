@@ -2,7 +2,9 @@
 package modelcommand
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	api "github.com/orpheus-agents/orpheus/client"
@@ -47,4 +49,26 @@ func Select(items []api.Profile, base, current string, args []string) (profile, 
 		hint = "Такого сочетания нет. " + hint
 	}
 	return "", hint
+}
+
+var gptVersion = regexp.MustCompile(`^gpt-([1-9][0-9]*)(?:[.][0-9]+)?(?:-[a-zA-Z0-9][a-zA-Z0-9._-]*)?$`)
+
+// SelectGPT applies the same major-version floor to the current label, choices
+// and direct selection. It never rewrites an existing conversation's profile.
+func SelectGPT(items []api.Profile, base, current string, args []string, minimumMajor int) (string, string) {
+	available := make([]api.Profile, 0, len(items))
+	for _, p := range items {
+		if p.Model == nil {
+			continue
+		}
+		version := gptVersion.FindStringSubmatch(*p.Model)
+		if version == nil {
+			continue
+		}
+		major, err := strconv.Atoi(version[1])
+		if err == nil && major >= minimumMajor {
+			available = append(available, p)
+		}
+	}
+	return Select(available, base, current, args)
 }
