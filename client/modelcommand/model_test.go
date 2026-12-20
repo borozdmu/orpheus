@@ -43,3 +43,31 @@ func TestDuplicatePairUsesBaseAndAppearsOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestGPTVersionFloorForDisplayAndSelection(t *testing.T) {
+	items := []api.Profile{
+		{Name: "bot", Model: new("gpt-5.99-old")},
+		{Name: "bot--six", Model: new("gpt-6.0")},
+		{Name: "bot--new", Model: new("gpt-6.2-sol")},
+		{Name: "bot--later", Model: new("gpt-10")},
+		{Name: "bot--bad", Model: new("gpt-6bad")},
+		{Name: "another", Model: new("gpt-7")},
+		{Name: "bot--unknown"},
+	}
+	_, hint := SelectGPT(items, "bot", "bot", nil, 6)
+	for _, old := range []string{"gpt-5.99-old", "gpt-7", "gpt-6bad"} {
+		name, reply := SelectGPT(items, "bot", "bot", []string{old, "default"}, 6)
+		if name != "" || strings.Contains(hint, old) || strings.Contains(reply, old) {
+			t.Fatal(name, hint, reply)
+		}
+	}
+	for _, p := range items[1:4] {
+		name, _ := SelectGPT(items, "bot", "bot", []string{*p.Model, "default"}, 6)
+		if name != p.Name || !strings.Contains(hint, *p.Model) {
+			t.Fatal(p.Name, name, hint)
+		}
+	}
+	if *items[0].Model != "gpt-5.99-old" {
+		t.Fatal("modified original profile")
+	}
+}
