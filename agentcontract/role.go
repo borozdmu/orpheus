@@ -13,17 +13,18 @@ import (
 
 // Role is the single, transport-independent description shipped by Box.
 type Role struct {
-	Schema            string          `json:"schema"`
-	ID                string          `json:"id"`
-	Revision          string          `json:"revision"`
-	Profile           string          `json:"profile"`
-	SandboxTemplate   string          `json:"sandbox_template"`
-	Instructions      string          `json:"instructions"`
-	Services          []string        `json:"services"`
-	RunTimeoutSeconds int             `json:"run_timeout_seconds"`
-	MaxSessionTokens  int64           `json:"max_session_tokens"`
-	MaxConcurrentRuns int             `json:"max_concurrent_runs"`
-	Memory            json.RawMessage `json:"memory"`
+	Schema               string          `json:"schema"`
+	ID                   string          `json:"id"`
+	Revision             string          `json:"revision"`
+	Profile              string          `json:"profile"`
+	SandboxTemplate      string          `json:"sandbox_template"`
+	Instructions         string          `json:"instructions"`
+	Services             []string        `json:"services"`
+	RunTimeoutSeconds    int             `json:"run_timeout_seconds"`
+	ContinuousRunSeconds int             `json:"continuous_run_seconds,omitzero"`
+	MaxSessionTokens     int64           `json:"max_session_tokens"`
+	MaxConcurrentRuns    int             `json:"max_concurrent_runs"`
+	Memory               json.RawMessage `json:"memory"`
 }
 
 // ResolveRole resolves one trusted reference at load time. Bindings cannot
@@ -57,7 +58,7 @@ func ResolveRole(raw []byte, directory string) ([]byte, error) {
 	if json.Unmarshal(data, &role) != nil || role.Schema != "corporate-agent.v1" || !plain(role.ID) || role.Instructions == "" || role.Profile == "" || role.SandboxTemplate == "" || len(role.Services) == 0 || role.RunTimeoutSeconds < 1 || role.MaxSessionTokens < 1 || role.MaxConcurrentRuns < 1 {
 		return nil, errors.New("invalid shared role")
 	}
-	for _, key := range []string{"agent_id", "profile", "sandbox_template", "run_timeout_seconds", "max_session_tokens", "max_concurrent_runs"} {
+	for _, key := range []string{"agent_id", "profile", "sandbox_template", "run_timeout_seconds", "continuous_run_seconds", "continuous_run", "max_session_tokens", "max_concurrent_runs"} {
 		if _, present := front[key]; present {
 			return nil, errors.New("binding cannot override shared role")
 		}
@@ -81,6 +82,12 @@ func ResolveRole(raw []byte, directory string) ([]byte, error) {
 	front["profile"] = role.Profile
 	front["sandbox_template"] = role.SandboxTemplate
 	front["run_timeout_seconds"] = role.RunTimeoutSeconds
+	if role.ContinuousRunSeconds != 0 && front["telegram"] != nil {
+		if !SupportsRunWindow(role.ID, role.ContinuousRunSeconds) {
+			return nil, errors.New("invalid continuous run limit")
+		}
+		front["continuous_run_seconds"] = role.ContinuousRunSeconds
+	}
 	front["max_session_tokens"] = role.MaxSessionTokens
 	front["max_concurrent_runs"] = role.MaxConcurrentRuns
 	front["revision"] = role.Revision

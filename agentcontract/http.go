@@ -42,12 +42,26 @@ func ConnectorHandler(secret func() string, confirm, confirmStage, confirmPrivat
 		var a Assignment
 		d := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
 		d.DisallowUnknownFields()
-		if r.Method != "POST" || d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || a.Verify(key, time.Now()) != nil {
+		kind := r.Header.Get("X-Orpheus-Witness")
+		if r.Method != "POST" || d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF {
+			http.Error(w, "audience unconfirmed", http.StatusForbidden)
+			return
+		}
+		verifySignature := a.Verify
+		if kind == activeRunWitness {
+			verifySignature = a.VerifyActive
+		}
+		if verifySignature(key, time.Now()) != nil {
 			http.Error(w, "audience unconfirmed", http.StatusForbidden)
 			return
 		}
 		verify := confirm
-		switch r.Header.Get("X-Orpheus-Witness") {
+		switch kind {
+		case activeRunWitness:
+			if a.RunWindowSeconds == 0 {
+				http.Error(w, "active run unavailable", http.StatusForbidden)
+				return
+			}
 		case "":
 			if a.PrivateGroup != nil {
 				http.Error(w, "private request witness required", http.StatusForbidden)
@@ -82,6 +96,13 @@ func Confirm(ctx context.Context, client *http.Client, endpoint, secret string, 
 		return confirm(ctx, client, endpoint, secret, a, "private-group.v1")
 	}
 	return confirm(ctx, client, endpoint, secret, a, "")
+}
+
+const activeRunWitness = "active-run.v1"
+
+// ConfirmActive rechecks an admitted long run with the normal, full roster check.
+func ConfirmActive(ctx context.Context, client *http.Client, endpoint, secret string, a Assignment) (Witness, error) {
+	return confirm(ctx, client, endpoint, secret, a, activeRunWitness)
 }
 
 // ConfirmReportStage asks the owner to verify the registered job and current stage.
