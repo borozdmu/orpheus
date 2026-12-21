@@ -36,7 +36,16 @@ func (a Assignment) validAssignmentText() bool {
 		return len(a.Text) <= MaxScheduledBriefBytes
 	}
 	_, parent := a.ProviderContext["mcp_parent"]
-	if a.ReportJob != nil || parent || a.Delivery.Connector != "telegram" {
+	if a.ReportJob != nil || parent || (a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost") {
+		return false
+	}
+	if a.ContinuousRun || a.Delivery.Connector == "mattermost" {
+		if !a.ContinuousRun || m.OccurrenceID != a.InvocationID.String() || m.OccurrenceID == m.ScheduleID ||
+			a.Delivery.Thread != "space-schedule:"+m.ScheduleID || a.Delivery.Message != "space-occurrence:"+m.OccurrenceID {
+			return false
+		}
+	}
+	if a.Delivery.Connector == "mattermost" && a.PrivateGroup != nil {
 		return false
 	}
 	if m.Schema != ScheduledFullTextSchema || !scheduledUUID(m.WorkspaceID) || !scheduledUUID(m.ScheduleID) || !scheduledUUID(m.OccurrenceID) || m.PrefixBytes < 0 || m.PrefixBytes > MaxScheduledPrefixBytes || m.PrefixBytes > len(a.Text) || strings.ContainsRune(a.Text, 0) {

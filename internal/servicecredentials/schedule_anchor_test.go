@@ -8,6 +8,78 @@ import (
 	"github.com/orpheus-agents/orpheus/agentcontract"
 )
 
+func TestScheduleAnchorParticipantRouting(t *testing.T) {
+	b := bindingFixture()
+	e := scheduleAnchorEntry{ScheduleKeyID: b.KeyID, Connector: "telegram", Source: "owner", Agent: b.PolicyAgent, PolicyInstance: "telegram", WorkspaceID: b.WorkspaceID, InstanceID: b.InstanceID, GenerationID: b.GenerationID, PolicyAgent: b.PolicyAgent, DeploymentID: b.DeploymentID, OperatorBindingID: b.OperatorBindingID}
+	match := func(version int, policy agentcontract.Audience, bind ScheduleBinding) bool {
+		t.Helper()
+		raw, err := json.Marshal(scheduleAnchor{Version: version, Bindings: []scheduleAnchorEntry{e}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return matchScheduleAnchor(raw, e.Connector, e.Source, e.Agent, policy, bind)
+	}
+	policy := agentcontract.Audience{Kind: "exact", Complete: true, Instance: e.PolicyInstance, ChannelType: "telegram-private", ChannelID: "17"}
+	if !match(2, policy, b) || match(1, policy, b) {
+		t.Fatal("participant routing requires explicit enrollment")
+	}
+	policy.ChannelType, policy.ChannelID = "telegram-managed", "-308"
+	if !match(2, policy, b) {
+		t.Fatal("complete new Telegram group refused")
+	}
+	e.PolicyChannelID = "-308"
+	if match(2, policy, b) {
+		t.Fatal("mixed selector formats")
+	}
+	e.PolicyChannelID = ""
+	e.Connector, e.PolicyInstance = "mattermost", "https://mattermost.example"
+	if match(2, policy, b) {
+		t.Fatal("wrong network accepted")
+	}
+	policy.Instance, policy.ChannelID = e.PolicyInstance, strings.Repeat("x", 26)
+	if match(2, policy, b) {
+		t.Fatal("wrong transport accepted")
+	}
+	for _, kind := range []string{"G", "D", "P", "O"} {
+		policy.ChannelType = kind
+		if kind == "O" {
+			if match(2, policy, b) {
+				t.Fatal("missing public channel coverage")
+			}
+			policy.Kind = "team-current"
+			policy.Groups = []agentcontract.AudienceGroup{{Instance: e.PolicyInstance, TeamID: "team", Revision: "1"}}
+		}
+		if !match(2, policy, b) {
+			t.Fatal("complete audience refused", kind)
+		}
+		policy.Complete = false
+		if match(2, policy, b) {
+			t.Fatal("incomplete audience admitted", kind)
+		}
+		policy.Complete = true
+	}
+	b.WorkspaceID = "10000000-0000-4000-8000-000000000022"
+	if match(2, policy, b) {
+		t.Fatal("cross-workspace admission")
+	}
+}
+
+func TestScheduleWitnessUsesExactTransport(t *testing.T) {
+	w := bindingFixture().WorkspaceID
+	cfg := Config{ScheduleWitnesses: map[string]ScheduleWitnessPeer{
+		w:                     {Source: "one", KeyID: "tg"},
+		w + "/mattermost/one": {Source: "one", KeyID: "mm"},
+	}}
+	for _, x := range []struct{ transport, source, key string }{
+		{"telegram", "one", "tg"}, {"mattermost", "one", "mm"}, {"mattermost", "other", ""}, {"unknown", "one", ""},
+	} {
+		p, ok := cfg.ScheduleWitness(w, x.transport, x.source)
+		if ok != (x.key != "") || ok && p.KeyID != x.key {
+			t.Fatal("cross-route witness", x)
+		}
+	}
+}
+
 func TestScheduleAnchorExactBinding(t *testing.T) {
 	b := bindingFixture()
 	policy := agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelType: "telegram-private", ChannelID: "10", Complete: true}

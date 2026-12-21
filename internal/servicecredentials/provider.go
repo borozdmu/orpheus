@@ -59,6 +59,16 @@ var tokenPath = regexp.MustCompile(`^~/\.[a-z][a-z0-9_-]*/run\.token$`)
 var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var projection = []string{"subject", "scope_context", "context_observed_at"}
 
+// ScheduleWitness resolves the protected workspace and the exact transport.
+// The original bare workspace key is valid only on its Telegram source.
+func (c Config) ScheduleWitness(workspace, connector, source string) (ScheduleWitnessPeer, bool) {
+	p, ok := c.ScheduleWitnesses[workspace+"/"+connector+"/"+source]
+	if !ok && connector == "telegram" {
+		p, ok = c.ScheduleWitnesses[workspace]
+	}
+	return p, ok && p.Source == source
+}
+
 func (c Config) Validate() error {
 	if c.ScheduleCompletionIssuer != "" && (c.Protocol != agentcontract.Version || len(c.ScheduleCompletionIssuer) > 128 || !validSelector(c.ScheduleCompletionIssuer)) {
 		return errors.New("invalid schedule completion issuer")
@@ -106,9 +116,19 @@ func (c Config) Validate() error {
 		return errors.New("invalid schedule witness enrollment")
 	}
 	ids, paths := map[string]bool{}, map[string]bool{}
-	for workspace, p := range c.ScheduleWitnesses {
+	for selector, p := range c.ScheduleWitnesses {
+		workspace, route, qualified := strings.Cut(selector, "/")
+		if !qualified {
+			route = "telegram/" + p.Source
+			if _, duplicate := c.ScheduleWitnesses[workspace+"/"+route]; duplicate {
+				return errors.New("overlapping schedule witness enrollment")
+			}
+		}
 		_, gidErr := operatorfile.Group(p.KeyGID)
-		_, connector := c.AudienceConnectors["telegram/"+p.Source]
+		_, connector := c.AudienceConnectors[route]
+		if route != "telegram/"+p.Source && route != "mattermost/"+p.Source {
+			return errors.New("invalid schedule witness route")
+		}
 		if !validID(workspace, false) || !connector || !ValidScheduleKeyID(p.KeyID) || !validSelector(p.Source) || !filepath.IsAbs(p.KeyFile) || filepath.Clean(p.KeyFile) != p.KeyFile || gidErr != nil || ids[p.KeyID] || paths[p.KeyFile] {
 			return errors.New("invalid schedule witness enrollment")
 		}
@@ -439,8 +459,8 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 	}
 	var witness agentcontract.Witness
 	if m := a.ScheduledText; m != nil {
-		p, ok := cfg.ScheduleWitnesses[m.WorkspaceID]
-		if !ok || p.Source != a.Delivery.Source || a.Delivery.Connector != "telegram" {
+		p, ok := cfg.ScheduleWitness(m.WorkspaceID, a.Delivery.Connector, a.Delivery.Source)
+		if !ok {
 			return a, witness, denied
 		}
 		gid, err := operatorfile.Group(p.KeyGID)

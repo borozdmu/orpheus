@@ -149,6 +149,11 @@ submit post text, file contents, credentials or remote error details.
 
 ## Release compatibility
 
+The [schedule admission guide](docs/schedule-consumer-readiness.md) describes
+how to bind an agent to a receiver and a workspace without pinning a chat.
+Each protected occurrence requires a separate schedule signature and its
+own confirmed destination. Public sessions do not gain scheduling rights.
+
 After merging into `main`, wait for this project's exact SHA to appear in the
 [latest verified manifest](https://github.com/borozdmu/ai-agents-releases-ci/blob/latest-verified/latest.json)
 before releasing. If it is absent, inspect the

@@ -116,7 +116,7 @@ def _side(value):
     if type(raw['kind']) is not str or type(raw['channel_type']) is not str or raw['complete'] is not True or type(raw['groups']) is not list or len(raw['groups']) > 1000:
         raise ValueError('invalid snapshot')
     if raw['kind'] == 'exact':
-        if raw['channel_type'] not in ('P', 'D', 'telegram-managed', 'telegram-private', 'skillum-private') or raw['groups']:
+        if raw['channel_type'] not in ('P', 'D', 'G', 'telegram-managed', 'telegram-private', 'skillum-private') or raw['groups']:
             raise ValueError('invalid snapshot')
     elif raw['kind'] == 'team-current':
         if raw['channel_type'] != 'O' or not raw['groups']:

@@ -144,7 +144,7 @@ func TestScheduledPrivateGroupDoesNotInventHumanUpdate(t *testing.T) {
 	a := Assignment{Schema: Version, InvocationID: occurrence, Agent: "Проект α", Author: dm, Readers: []Principal{dm}, Delivery: Route{Connector: "telegram", Source: "bot", Chat: dm.ID, Thread: "space-schedule:" + schedule.String(), Message: "space-occurrence:" + occurrence.String()}, Audience: Audience{Kind: "exact", Instance: "telegram", ChannelID: dm.ID, ChannelType: "telegram-private", Complete: true}, Confirmation: Confirmation{ObservedAt: time.Now().UTC()}, Text: "brief",
 		PrivateGroup:  &PrivateGroup{Author: policy, Readers: []Principal{policy}, Audience: Audience{Kind: "exact", Instance: "telegram", ChannelID: "-10", ChannelType: "telegram-managed", Complete: true}},
 		ScheduledText: &ScheduledText{Schema: ScheduledFullTextSchema, WorkspaceID: uuid.NewString(), ScheduleID: schedule.String(), OccurrenceID: occurrence.String(), BriefSHA256: hex.EncodeToString(sum[:])}}
-	if err := a.Seal(secret); err != nil || a.RetainsPermissions() || !a.RetainedTelegramShape() {
+	if err := a.Seal(secret); err != nil || a.RetainsPermissions() || !a.RetainedScheduleShape() {
 		t.Fatal("incorrect scheduling-specific private shape", err)
 	}
 	without := a
@@ -156,6 +156,33 @@ func TestScheduledPrivateGroupDoesNotInventHumanUpdate(t *testing.T) {
 	forged.Delivery.Chat = "11"
 	if err := forged.Seal(secret); err == nil {
 		t.Fatal("scheduled policy group redirected the delivery DM")
+	}
+}
+
+func TestContinuousOccurrenceNeedsSignedSchedule(t *testing.T) {
+	for _, transport := range []string{"telegram", "mattermost"} {
+		t.Run(transport, func(t *testing.T) {
+			author := Principal{Namespace: transport + ":agent", ID: "17", PrincipalID: "17"}
+			chat, kind := "-17", "telegram-managed"
+			if transport == "mattermost" {
+				author.ID = strings.Repeat("a", 26)
+				chat, kind = strings.Repeat("c", 26), "G"
+			}
+			occurrence, schedule := uuid.New(), uuid.New()
+			sum := sha256.Sum256([]byte("brief"))
+			a := Assignment{Schema: Version, Agent: "mark", ContinuousRun: true, InvocationID: occurrence,
+				Author: author, Readers: []Principal{author}, Text: "brief", Confirmation: Confirmation{ObservedAt: time.Now().UTC()},
+				Delivery:      Route{Connector: transport, Source: "bot", Chat: chat, Thread: "space-schedule:" + schedule.String(), Message: "space-occurrence:" + occurrence.String()},
+				Audience:      Audience{Kind: "exact", Instance: "chat", ChannelType: kind, ChannelID: chat, Complete: true},
+				ScheduledText: &ScheduledText{Schema: ScheduledFullTextSchema, WorkspaceID: uuid.NewString(), ScheduleID: schedule.String(), OccurrenceID: occurrence.String(), BriefSHA256: hex.EncodeToString(sum[:])}}
+			if err := a.Seal(strings.Repeat("s", 40)); err != nil || a.RetainsPermissions() || !a.RetainedScheduleShape() {
+				t.Fatal("scheduled work requires its own admission proof", err)
+			}
+			a.Delivery.Message = "space-occurrence:" + uuid.NewString()
+			if a.Validate() == nil {
+				t.Fatal("mismatched occurrence accepted")
+			}
+		})
 	}
 }
 

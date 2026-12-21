@@ -84,7 +84,7 @@ func plain(s string) bool {
 }
 func (a Assignment) Validate() error {
 	fail := errors.New("invalid corporate assignment")
-	if a.ContinuousRun && !a.RetainsPermissions() || a.Audience.ChannelType == "G" && !a.ContinuousRun {
+	if a.ContinuousRun && !a.RetainedScheduleShape() || a.Audience.ChannelType == "G" && !a.ContinuousRun {
 		return fail
 	}
 	if a.RunWindowSeconds != 0 {

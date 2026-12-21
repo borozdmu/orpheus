@@ -71,7 +71,7 @@ type ScheduleAdmissionProof struct {
 // verified by Core admission (or read from the encrypted accepted run state).
 // It does not itself verify the selector or invent issuer/tenant authority.
 func (p *ScheduleAdmissionProof) AllowsGenericRetention(cfg Config, a agentcontract.Assignment) bool {
-	if p == nil || p.Version != 2 || !p.Binding.Valid() || !a.RetainedTelegramShape() ||
+	if p == nil || p.Version != 2 || !p.Binding.Valid() || !a.RetainedScheduleShape() ||
 		p.Key == uuid.Nil || !scheduleHash.MatchString(p.RequestSHA256) || !scheduleHash.MatchString(p.Signature) ||
 		p.Agent != a.Agent || p.Binding.PolicyAgent != a.Agent || p.Connector != a.Delivery.Connector || p.Source != a.Delivery.Source ||
 		p.Binding.InvocationID != a.InvocationID.String() || p.Binding.AssignmentDigest != a.Confirmation.Digest {
@@ -125,6 +125,7 @@ type scheduleOccurrence struct {
 
 var positiveChat = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 var negativeGroupChat = regexp.MustCompile(`^-[1-9][0-9]{0,18}$`)
+var mattermostID = regexp.MustCompile(`^[a-z0-9]{26}$`)
 
 func (p *ScheduleAdmissionProof) occurrence(a agentcontract.Assignment, profile string) (scheduleOccurrence, bool) {
 	var out scheduleOccurrence
@@ -132,13 +133,25 @@ func (p *ScheduleAdmissionProof) occurrence(a agentcontract.Assignment, profile 
 	if p == nil || p.Version != 2 || !p.FullText || !p.Binding.Valid() || !validSelector(profile) || m == nil ||
 		m.OccurrenceID != a.InvocationID.String() || m.OccurrenceID != p.Binding.InvocationID ||
 		m.WorkspaceID != p.Binding.WorkspaceID || !validID(m.ScheduleID, false) || m.ScheduleID == m.OccurrenceID ||
-		a.Agent != p.Agent || p.Agent != p.Binding.PolicyAgent || p.Connector != "telegram" ||
+		a.Agent != p.Agent || p.Agent != p.Binding.PolicyAgent ||
 		a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source ||
-		a.Confirmation.Digest != p.Binding.AssignmentDigest || !positiveChat.MatchString(a.Author.ID) {
+		a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Audience.Validate() != nil ||
+		a.Audience.ChannelID != a.Delivery.Chat {
 		return out, false
 	}
 	mode := ""
 	switch {
+	case p.Connector == "mattermost":
+		if !a.ContinuousRun || a.PrivateGroup != nil || !mattermostID.MatchString(a.Author.ID) ||
+			!mattermostID.MatchString(a.Delivery.Chat) || !a.RetainedScheduleShape() {
+			return out, false
+		}
+		mode = "group"
+		if a.Audience.ChannelType == "D" {
+			mode = "direct"
+		}
+	case p.Connector != "telegram" || !positiveChat.MatchString(a.Author.ID):
+		return out, false
 	case a.PrivateGroup != nil:
 		g := a.PrivateGroup
 		if g.UpdateID != 0 || g.Author.ID != a.Author.ID || g.Author.PrincipalID != a.Author.PrincipalID ||
@@ -223,16 +236,35 @@ func (e scheduleAnchorEntry) selector() scheduleAnchorSelector {
 }
 
 func (a scheduleAnchor) matches(connector, source, agent string, policy agentcontract.Audience, binding ScheduleBinding) bool {
-	if !binding.Valid() || policy.Kind != "exact" || policy.Validate() != nil {
+	if !binding.Valid() || policy.Validate() != nil {
 		return false
 	}
 	selector := scheduleAnchorSelector{connector, source, agent, policy.Instance, policy.ChannelType, policy.ChannelID, binding.WorkspaceID, binding.InstanceID, binding.GenerationID}
+	if a.Version == 2 {
+		if !participantRoute(connector, policy.ChannelType) {
+			return false
+		}
+		selector.channelType, selector.channelID = "", ""
+	} else if policy.Kind != "exact" {
+		return false
+	}
 	for _, e := range a.Bindings {
 		if e.selector() == selector {
 			return e.binding(binding.InvocationID, binding.AssignmentDigest) == binding
 		}
 	}
 	return false
+}
+
+func participantRoute(connector, kind string) bool {
+	switch connector {
+	case "telegram":
+		return kind == "telegram-private" || kind == "telegram-managed"
+	case "mattermost":
+		return kind == "D" || kind == "P" || kind == "G" || kind == "O"
+	default:
+		return false
+	}
 }
 
 func matchScheduleAnchor(raw []byte, connector, source, agent string, policy agentcontract.Audience, binding ScheduleBinding) bool {
@@ -242,7 +274,7 @@ func matchScheduleAnchor(raw []byte, connector, source, agent string, policy age
 
 func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
 	var anchor scheduleAnchor
-	if !strictObject(raw, &anchor) || anchor.Version != 1 || len(anchor.Bindings) == 0 {
+	if !strictObject(raw, &anchor) || (anchor.Version != 1 && anchor.Version != 2) || len(anchor.Bindings) == 0 {
 		return scheduleAnchor{}, false
 	}
 	seen := map[scheduleAnchorSelector]bool{}
@@ -254,7 +286,12 @@ func parseScheduleAnchor(raw []byte) (scheduleAnchor, bool) {
 		probe := e.binding("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", strings.Repeat("a", 64))
 		key := e.selector()
 		// Check each selector and full operator identity independently of any request.
-		if !validSelector(e.Connector) || !validSelector(e.Source) || !agentcontract.ValidPolicyAgent(e.Agent) || !validSelector(e.PolicyInstance) || !validSelector(e.PolicyChannelType) || !validSelector(e.PolicyChannelID) || !probe.Valid() || keyIDs[e.ScheduleKeyID] || seen[key] {
+		validRoute := validSelector(e.PolicyChannelType) && validSelector(e.PolicyChannelID)
+		if anchor.Version == 2 {
+			validRoute = (e.Connector == "telegram" || e.Connector == "mattermost") &&
+				e.PolicyChannelType == "" && e.PolicyChannelID == "" && e.Agent == e.PolicyAgent
+		}
+		if !validSelector(e.Connector) || !validSelector(e.Source) || !agentcontract.ValidPolicyAgent(e.Agent) || !validSelector(e.PolicyInstance) || !validRoute || !probe.Valid() || keyIDs[e.ScheduleKeyID] || seen[key] {
 			return scheduleAnchor{}, false
 		}
 		identity := probe

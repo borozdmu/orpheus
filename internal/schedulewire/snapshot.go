@@ -136,7 +136,7 @@ func (a Audience) valid() bool {
 	}
 	switch a.Kind {
 	case "exact":
-		if len(a.Groups) != 0 || !contains([]string{"P", "D", "telegram-managed", "telegram-private", "skillum-private"}, a.ChannelType) {
+		if len(a.Groups) != 0 || !contains([]string{"P", "D", "G", "telegram-managed", "telegram-private", "skillum-private"}, a.ChannelType) {
 			return false
 		}
 	case "team-current":

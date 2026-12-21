@@ -1,5 +1,17 @@
 # Private schedule consumer readiness
 
+Version 2 of the schedule anchor binds the workspace, instance, generation,
+agent, connector, source, policy server and signing key. Omit
+`policy_channel_id` and `policy_channel_type` from the anchor and readiness
+route. The connector signs the actual destination and full audience on
+each new run. Core checks that assignment and Kord Provider authorizes
+the readers. Omitting either field in a version 1 anchor remains invalid.
+
+Use the `<workspace UUID>/<connector>/<source>` key under `schedule_witnesses`
+to select a distinct confirmation key for each Telegram and Mattermost
+receiver. An existing bare workspace key is Telegram-only. The same
+source cannot have both forms.
+
 `serve-shared` accepts `POST /internal/v1/schedule-consumer/readiness` only on a dedicated Linux activated Unix stream listener. Without an operator installation file, nothing changes. The launcher must call `listen` as the non-root identity pinned by the client; the socket path is root-owned, mode 0660. Neither public HTTP nor the existing mTLS authority serves this protocol.
 
 Set `ORPHEUS_SHARED_SCHEDULE_CONSUMER_ROOT` and provision `<root>/<tenant>/installation.json` under `ORPHEUS_SHARED_SCHEDULE_CONFIG_GID`, with the same protection as the schedule anchor. Pin `tenant_id`, UUIDv4 `installation_id`, `socket_path`, `socket_gid` (decimal string), `socket_fd_name` (`schedule-consumer-…`), and non-root `caller_uid` and `caller_gid` (numbers). Provision distinct 32-byte binary keys in `request_key_file` and `response_key_file`. Use a separate listener and key pair for each tenant. A bad installation does not disable public routes or run authority.

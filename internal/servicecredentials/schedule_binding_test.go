@@ -140,6 +140,31 @@ func occurrenceFixture(mode string) (ScheduleAdmissionProof, agentcontract.Assig
 
 var scheduleHashPattern = strings.Repeat("a", 64)
 
+func TestScheduleOccurrenceMattermostAudience(t *testing.T) {
+	proof, a := occurrenceFixture("direct")
+	a.Agent, proof.Agent, proof.Binding.PolicyAgent = "mark", "mark", "mark"
+	a.Delivery.Connector, proof.Connector, a.ContinuousRun = "mattermost", "mattermost", true
+	a.Author.ID, a.Audience.Instance = strings.Repeat("a", 26), "https://mattermost.example"
+	a.Audience.ChannelID = strings.Repeat("c", 26)
+	a.Delivery.Chat = a.Audience.ChannelID
+	for _, kind := range []string{"D", "G", "P", "O"} {
+		a.Audience.ChannelType = kind
+		if kind == "O" {
+			a.Audience.Kind = "team-current"
+			a.Audience.Groups = []agentcontract.AudienceGroup{{Instance: a.Audience.Instance, TeamID: "team", Revision: "1"}}
+		}
+		got, ok := proof.occurrence(a, "reports")
+		if !ok || (got.Mode == "direct") != (kind == "D") {
+			t.Fatal("wrong occurrence mode", kind)
+		}
+		a.Audience.Complete = false
+		if _, ok := proof.occurrence(a, "reports"); ok {
+			t.Fatal("incomplete audience", kind)
+		}
+		a.Audience.Complete = true
+	}
+}
+
 func TestScheduleOccurrenceUsesOnlyTrustedFullPlannedProjection(t *testing.T) {
 	for _, mode := range []string{"direct", "group", "private-group"} {
 		proof, assignment := occurrenceFixture(mode)

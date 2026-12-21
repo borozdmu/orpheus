@@ -417,8 +417,8 @@ func configureScheduleConsumer(s *store.Store, tenant string, a *consumerApprova
 		if !ok || len(s.CredentialClient.LookupSecret(selected.SecretEnv)) < 32 || len(s.CredentialClient.LookupSecret(audience.SecretEnv)) < 32 {
 			return false
 		}
-		witness, ok := selected.ScheduleWitnesses[p.Binding.Workspace]
-		if !ok || witness.Source != r.Source {
+		witness, ok := selected.ScheduleWitness(p.Binding.Workspace, r.Connector, r.Source)
+		if !ok {
 			return false
 		}
 		gid, err := operatorfile.Group(witness.KeyGID)

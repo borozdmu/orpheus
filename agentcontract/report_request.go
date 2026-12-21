@@ -54,12 +54,12 @@ const AssignmentRequestHeader = "X-Orpheus-Assignment-Request"
 // RetainsPermissions identifies corporate assignments eligible to use a signed
 // request envelope. A parent witness or report carries its own authorization lifecycle.
 func (a Assignment) RetainsPermissions() bool {
-	return a.ScheduledText == nil && (a.ContinuousRun || a.Agent == "mark") && a.RetainedTelegramShape()
+	return a.ScheduledText == nil && (a.ContinuousRun || a.Agent == "mark") && a.RetainedScheduleShape()
 }
 
-// RetainedTelegramShape is structural only. Non-legacy callers must prove
+// RetainedScheduleShape is structural only. Non-legacy callers must prove
 // explicit schedule enrollment and both final-body signatures separately.
-func (a Assignment) RetainedTelegramShape() bool {
+func (a Assignment) RetainedScheduleShape() bool {
 	_, parent := a.ProviderContext["mcp_parent"]
 	if a.ContinuousRun {
 		if parent || a.ReportJob != nil || a.PrivateGroup != nil || a.RunWindowSeconds != 0 || a.Author.BotID != "" {
