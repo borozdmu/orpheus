@@ -190,6 +190,105 @@ func (e CodexProfileSummary) Valid() bool {
 	}
 }
 
+// Defines values for DeliveryAttemptReason.
+const (
+	DeliveryAttemptReasonAttachmentMissing    DeliveryAttemptReason = "attachment_missing"
+	DeliveryAttemptReasonOutputBindingInvalid DeliveryAttemptReason = "output_binding_invalid"
+	DeliveryAttemptReasonPreSendCheck         DeliveryAttemptReason = "pre_send_check"
+	DeliveryAttemptReasonReceiptConflict      DeliveryAttemptReason = "receipt_conflict"
+	DeliveryAttemptReasonReceiptVerified      DeliveryAttemptReason = "receipt_verified"
+	DeliveryAttemptReasonSendRateLimited      DeliveryAttemptReason = "send_rate_limited"
+	DeliveryAttemptReasonSendRejected         DeliveryAttemptReason = "send_rejected"
+	DeliveryAttemptReasonSendUnconfirmed      DeliveryAttemptReason = "send_unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the DeliveryAttemptReason enum.
+func (e DeliveryAttemptReason) Valid() bool {
+	switch e {
+	case DeliveryAttemptReasonAttachmentMissing:
+		return true
+	case DeliveryAttemptReasonOutputBindingInvalid:
+		return true
+	case DeliveryAttemptReasonPreSendCheck:
+		return true
+	case DeliveryAttemptReasonReceiptConflict:
+		return true
+	case DeliveryAttemptReasonReceiptVerified:
+		return true
+	case DeliveryAttemptReasonSendRateLimited:
+		return true
+	case DeliveryAttemptReasonSendRejected:
+		return true
+	case DeliveryAttemptReasonSendUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeliveryAttemptStatus.
+const (
+	DeliveryAttemptStatusConfirmed DeliveryAttemptStatus = "confirmed"
+	DeliveryAttemptStatusFailed    DeliveryAttemptStatus = "failed"
+	DeliveryAttemptStatusSending   DeliveryAttemptStatus = "sending"
+	DeliveryAttemptStatusUncertain DeliveryAttemptStatus = "uncertain"
+)
+
+// Valid indicates whether the value is a known member of the DeliveryAttemptStatus enum.
+func (e DeliveryAttemptStatus) Valid() bool {
+	switch e {
+	case DeliveryAttemptStatusConfirmed:
+		return true
+	case DeliveryAttemptStatusFailed:
+		return true
+	case DeliveryAttemptStatusSending:
+		return true
+	case DeliveryAttemptStatusUncertain:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DeliveryUpdateAction.
+const (
+	DeliveryUpdateActionAttachmentMissing    DeliveryUpdateAction = "attachment_missing"
+	DeliveryUpdateActionClaim                DeliveryUpdateAction = "claim"
+	DeliveryUpdateActionOutputBindingInvalid DeliveryUpdateAction = "output_binding_invalid"
+	DeliveryUpdateActionPreSendCheck         DeliveryUpdateAction = "pre_send_check"
+	DeliveryUpdateActionReceiptConflict      DeliveryUpdateAction = "receipt_conflict"
+	DeliveryUpdateActionReceiptVerified      DeliveryUpdateAction = "receipt_verified"
+	DeliveryUpdateActionSendRateLimited      DeliveryUpdateAction = "send_rate_limited"
+	DeliveryUpdateActionSendRejected         DeliveryUpdateAction = "send_rejected"
+	DeliveryUpdateActionSendUnconfirmed      DeliveryUpdateAction = "send_unconfirmed"
+)
+
+// Valid indicates whether the value is a known member of the DeliveryUpdateAction enum.
+func (e DeliveryUpdateAction) Valid() bool {
+	switch e {
+	case DeliveryUpdateActionAttachmentMissing:
+		return true
+	case DeliveryUpdateActionClaim:
+		return true
+	case DeliveryUpdateActionOutputBindingInvalid:
+		return true
+	case DeliveryUpdateActionPreSendCheck:
+		return true
+	case DeliveryUpdateActionReceiptConflict:
+		return true
+	case DeliveryUpdateActionReceiptVerified:
+		return true
+	case DeliveryUpdateActionSendRateLimited:
+		return true
+	case DeliveryUpdateActionSendRejected:
+		return true
+	case DeliveryUpdateActionSendUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ErrorPhase.
 const (
 	ErrorPhaseExecution    ErrorPhase = "execution"
@@ -1289,6 +1388,44 @@ type CreateSession struct {
 	Services *ServiceCodes `json:"services,omitempty"`
 }
 
+// DeliveryAttempt Latest native delivery attempt for one immutable response part. A sending or uncertain result is not permission to retry.
+type DeliveryAttempt struct {
+	AttemptID openapi_types.UUID    `json:"attempt_id"`
+	Part      int                   `json:"part"`
+	PartID    string                `json:"part_id"`
+	Parts     int                   `json:"parts"`
+	Reason    DeliveryAttemptReason `json:"reason"`
+	ReplyID   *string               `json:"reply_id,omitempty"`
+	Status    DeliveryAttemptStatus `json:"status"`
+}
+
+// DeliveryAttemptReason defines model for DeliveryAttempt.Reason.
+type DeliveryAttemptReason string
+
+// DeliveryAttemptStatus defines model for DeliveryAttempt.Status.
+type DeliveryAttemptStatus string
+
+// DeliveryDecision defines model for DeliveryDecision.
+type DeliveryDecision struct {
+	// Attempt Latest native delivery attempt for one immutable response part. A sending or uncertain result is not permission to retry.
+	Attempt DeliveryAttempt `json:"attempt"`
+
+	// Send True only for the transaction that first claimed this delivery. A replay always returns false.
+	Send bool `json:"send"`
+}
+
+// DeliveryUpdate Claim one part or reconcile an existing claim. Never include a message body or a remote error.
+type DeliveryUpdate struct {
+	Action  DeliveryUpdateAction `json:"action"`
+	Part    int                  `json:"part"`
+	PartID  string               `json:"part_id"`
+	Parts   int                  `json:"parts"`
+	ReplyID *string              `json:"reply_id,omitempty"`
+}
+
+// DeliveryUpdateAction defines model for DeliveryUpdate.Action.
+type DeliveryUpdateAction string
+
 // Error defines model for Error.
 type Error struct {
 	Code    string        `json:"code"`
@@ -1527,7 +1664,8 @@ type Run struct {
 	CreatedAt         time.Time       `json:"created_at"`
 
 	// DeadlineAt Fixed at the first dispatch. Protected services can shorten the configured execution timeout to leave the configured cancellation grace and worker polling interval before their earliest absolute credential deadline. Renewal and worker recovery do not extend it.
-	DeadlineAt *time.Time `json:"deadline_at"`
+	DeadlineAt *time.Time         `json:"deadline_at"`
+	Deliveries *[]DeliveryAttempt `json:"deliveries,omitempty"`
 
 	// EnvFrom Sorted orchestrator environment variable names for this run, including expanded services.
 	EnvFrom []string `json:"env_from"`
@@ -1994,6 +2132,15 @@ type CreateRunParams struct {
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
 }
 
+// RecordDeliveryParams defines parameters for RecordDelivery.
+type RecordDeliveryParams struct {
+	// IdempotencyKey New UUID for a claim or the claimed attempt ID for its outcome.
+	IdempotencyKey openapi_types.UUID `json:"Idempotency-Key"`
+
+	// XOrpheusAssignmentRequest Connector signature over the request key, target and body.
+	XOrpheusAssignmentRequest string `json:"X-Orpheus-Assignment-Request"`
+}
+
 // SendMessageParams defines parameters for SendMessage.
 type SendMessageParams struct {
 	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
@@ -2018,6 +2165,9 @@ type CreateSessionJSONRequestBody = CreateSession
 
 // CreateRunJSONRequestBody defines body for CreateRun for application/json ContentType.
 type CreateRunJSONRequestBody = CreateRun
+
+// RecordDeliveryJSONRequestBody defines body for RecordDelivery for application/json ContentType.
+type RecordDeliveryJSONRequestBody = DeliveryUpdate
 
 // SendMessageJSONRequestBody defines body for SendMessage for application/json ContentType.
 type SendMessageJSONRequestBody = SendMessage
@@ -2785,6 +2935,24 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/cancel (the `CancelRun` operationId).
 	CancelRun(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// RecordDeliveryWithBody Record a native delivery
+	//
+	// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+	RecordDeliveryWithBody(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RecordDelivery Record a native delivery
+	//
+	// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+	RecordDelivery(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, body RecordDeliveryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SendMessageWithBody Send Message
 	//
 	// Takes any type of body and a specified content type.
@@ -3217,6 +3385,44 @@ func (c *Client) GetRun(ctx context.Context, sid openapi_types.UUID, rid openapi
 // Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/cancel (the `CancelRun` operationId).
 func (c *Client) CancelRun(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCancelRunRequest(c.Server, sid, rid)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RecordDeliveryWithBody Record a native delivery
+//
+// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+func (c *Client) RecordDeliveryWithBody(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRecordDeliveryRequestWithBody(c.Server, sid, rid, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RecordDelivery Record a native delivery
+//
+// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+func (c *Client) RecordDelivery(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, body RecordDeliveryJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRecordDeliveryRequest(c.Server, sid, rid, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -4595,6 +4801,82 @@ func NewCancelRunRequest(server string, sid openapi_types.UUID, rid openapi_type
 	return req, nil
 }
 
+// NewRecordDeliveryRequest calls the generic RecordDelivery builder with application/json body
+func NewRecordDeliveryRequest(server string, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, body RecordDeliveryJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRecordDeliveryRequestWithBody(server, sid, rid, params, "application/json", bodyReader)
+}
+
+// NewRecordDeliveryRequestWithBody constructs an http.Request for the RecordDelivery method, with any body, and a specified content type
+func NewRecordDeliveryRequestWithBody(server string, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "sid", sid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "rid", rid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/sessions/%s/runs/%s/deliveries", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uuid"})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		var headerParam1 string
+
+		headerParam1, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Assignment-Request", params.XOrpheusAssignmentRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
+
+	}
+
+	return req, nil
+}
+
 // NewSendMessageRequest calls the generic SendMessage builder with application/json body
 func NewSendMessageRequest(server string, sid openapi_types.UUID, rid openapi_types.UUID, params *SendMessageParams, body SendMessageJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -5051,6 +5333,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/cancel (the `CancelRun` operationId).
 	CancelRunWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, reqEditors ...RequestEditorFn) (*CancelRunHTTPResponse, error)
+
+	// RecordDeliveryWithBodyWithResponse Record a native delivery
+	//
+	// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+	RecordDeliveryWithBodyWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RecordDeliveryHTTPResponse, error)
+
+	// RecordDeliveryWithResponse Record a native delivery
+	//
+	// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+	RecordDeliveryWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, body RecordDeliveryJSONRequestBody, reqEditors ...RequestEditorFn) (*RecordDeliveryHTTPResponse, error)
 
 	// SendMessageWithBodyWithResponse Send Message
 	//
@@ -6661,6 +6961,110 @@ func (r CancelRunHTTPResponse) ContentType() string {
 	return ""
 }
 
+type RecordDeliveryHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DeliveryDecision
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *ErrorResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *ErrorResponse
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *ErrorResponse
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *ErrorResponse
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *ErrorResponse
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *ErrorResponse
+	// JSON415 the response for an HTTP 415 `application/json` response
+	JSON415 *ErrorResponse
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *ErrorResponse
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON200() *DeliveryDecision {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON400() *ErrorResponse {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON401() *ErrorResponse {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON403() *ErrorResponse {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON404() *ErrorResponse {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON409() *ErrorResponse {
+	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON413() *ErrorResponse {
+	return r.JSON413
+}
+
+// GetJSON415 returns the response for an HTTP 415 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON415() *ErrorResponse {
+	return r.JSON415
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON422() *ErrorResponse {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r RecordDeliveryHTTPResponse) GetJSON503() *ErrorResponse {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r RecordDeliveryHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RecordDeliveryHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RecordDeliveryHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RecordDeliveryHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // SendMessageHTTPResponse202Headers the declared response headers of an HTTP 202 response for SendMessage
 type SendMessageHTTPResponse202Headers struct {
 	Location string
@@ -7329,6 +7733,36 @@ func (c *ClientWithResponses) CancelRunWithResponse(ctx context.Context, sid ope
 		return nil, err
 	}
 	return ParseCancelRunHTTPResponse(rsp)
+}
+
+// RecordDeliveryWithBodyWithResponse Record a native delivery
+//
+// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+func (c *ClientWithResponses) RecordDeliveryWithBodyWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RecordDeliveryHTTPResponse, error) {
+	rsp, err := c.RecordDeliveryWithBody(ctx, sid, rid, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRecordDeliveryHTTPResponse(rsp)
+}
+
+// RecordDeliveryWithResponse Record a native delivery
+//
+// Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sessions/{sid}/runs/{rid}/deliveries (the `RecordDelivery` operationId).
+func (c *ClientWithResponses) RecordDeliveryWithResponse(ctx context.Context, sid openapi_types.UUID, rid openapi_types.UUID, params *RecordDeliveryParams, body RecordDeliveryJSONRequestBody, reqEditors ...RequestEditorFn) (*RecordDeliveryHTTPResponse, error) {
+	rsp, err := c.RecordDelivery(ctx, sid, rid, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRecordDeliveryHTTPResponse(rsp)
 }
 
 // SendMessageWithBodyWithResponse Send Message
@@ -8624,6 +9058,95 @@ func ParseCancelRunHTTPResponse(rsp *http.Response) (*CancelRunHTTPResponse, err
 			return nil, err
 		}
 		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRecordDeliveryHTTPResponse parses an HTTP response from a RecordDeliveryWithResponse call
+func ParseRecordDeliveryHTTPResponse(rsp *http.Response) (*RecordDeliveryHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RecordDeliveryHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DeliveryDecision
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
 		var dest ErrorResponse

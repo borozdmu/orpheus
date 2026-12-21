@@ -231,30 +231,44 @@ type HookResult struct {
 	TruncationReason   *string         `json:"truncation_reason"`
 	Error              *Error          `json:"error"`
 }
+type DeliveryAttempt struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	PartID    string    `json:"part_id"`
+	Part      int       `json:"part"`
+	Parts     int       `json:"parts"`
+	Status    string    `json:"status"`
+	Reason    string    `json:"reason"`
+	ReplyID   string    `json:"reply_id,omitempty"`
+}
+type DeliveryDecision struct {
+	Attempt DeliveryAttempt `json:"attempt"`
+	Send    bool            `json:"send"`
+}
 type Run struct {
-	Services           []Service    `json:"services"`
-	Usage              Usage        `json:"usage"`
-	InputFingerprint   *string      `json:"input_fingerprint"`
-	EnvNames           []string     `json:"env_names"`
-	EnvFrom            []string     `json:"env_from"`
-	ID                 uuid.UUID    `json:"id"`
-	SessionID          uuid.UUID    `json:"session_id"`
-	Number             int          `json:"number"`
-	Status             Status       `json:"status"`
-	Phase              *string      `json:"phase"`
-	AgentStatus        *Status      `json:"agent_status"`
-	AgentError         *Error       `json:"agent_error"`
-	Hooks              []HookResult `json:"hooks"`
-	Observation        *string      `json:"observation"`
-	CreatedAt          time.Time    `json:"created_at"`
-	ExecutionStartedAt *time.Time   `json:"execution_started_at"`
-	DeadlineAt         *time.Time   `json:"deadline_at"`
-	FinishedAt         *time.Time   `json:"finished_at"`
-	CancelRequestedAt  *time.Time   `json:"cancel_requested_at"`
-	StopReason         *string      `json:"stop_reason"`
-	StopMethod         *string      `json:"stop_method"`
-	FinalMessage       *Message     `json:"final_message"`
-	Error              *Error       `json:"error"`
+	Deliveries         []DeliveryAttempt `json:"deliveries,omitempty"`
+	Services           []Service         `json:"services"`
+	Usage              Usage             `json:"usage"`
+	InputFingerprint   *string           `json:"input_fingerprint"`
+	EnvNames           []string          `json:"env_names"`
+	EnvFrom            []string          `json:"env_from"`
+	ID                 uuid.UUID         `json:"id"`
+	SessionID          uuid.UUID         `json:"session_id"`
+	Number             int               `json:"number"`
+	Status             Status            `json:"status"`
+	Phase              *string           `json:"phase"`
+	AgentStatus        *Status           `json:"agent_status"`
+	AgentError         *Error            `json:"agent_error"`
+	Hooks              []HookResult      `json:"hooks"`
+	Observation        *string           `json:"observation"`
+	CreatedAt          time.Time         `json:"created_at"`
+	ExecutionStartedAt *time.Time        `json:"execution_started_at"`
+	DeadlineAt         *time.Time        `json:"deadline_at"`
+	FinishedAt         *time.Time        `json:"finished_at"`
+	CancelRequestedAt  *time.Time        `json:"cancel_requested_at"`
+	StopReason         *string           `json:"stop_reason"`
+	StopMethod         *string           `json:"stop_method"`
+	FinalMessage       *Message          `json:"final_message"`
+	Error              *Error            `json:"error"`
 }
 type SandboxState struct {
 	State          string  `json:"state"`

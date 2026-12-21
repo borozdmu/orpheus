@@ -83,8 +83,12 @@ func (s *Store) Run(ctx context.Context, sid, rid uuid.UUID) (session.Run, error
 		if err != nil {
 			return err
 		}
-		out, err = RunView(ctx, tx, r)
-		return err
+		views, err := publicRuns(ctx, tx, []RunRecord{r})
+		if err != nil {
+			return err
+		}
+		out = views[0]
+		return nil
 	})
 	return out, err
 }
@@ -178,7 +182,7 @@ func (s *Store) ListAllRuns(ctx context.Context, limit int, cursor string, filte
 		if err != nil {
 			return err
 		}
-		out.Items, err = RunViews(ctx, tx, records[:min(limit, len(records))])
+		out.Items, err = publicRuns(ctx, tx, records[:min(limit, len(records))])
 		if err != nil {
 			return err
 		}
@@ -223,7 +227,7 @@ func (s *Store) ListRuns(ctx context.Context, sid uuid.UUID, limit int, cursor s
 		if err != nil {
 			return err
 		}
-		out.Items, err = RunViews(ctx, tx, records[:min(limit, len(records))])
+		out.Items, err = publicRuns(ctx, tx, records[:min(limit, len(records))])
 		if err != nil {
 			return err
 		}
