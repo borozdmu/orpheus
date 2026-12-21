@@ -124,6 +124,23 @@ registry upload is unnecessary. Generation happens before committing; CI rejects
 stale output instead of silently generating a different release.
 [Go module publishing](https://go.dev/doc/modules/publishing).
 
+## Mattermost delivery attempts
+
+An accepted corporate run and a posted answer have different outcomes.
+The owning connector signs each POST to
+`/api/v1/sessions/{sid}/runs/{rid}/deliveries` with the original connector key.
+It must claim each immutable part before creating a post. Only the transaction
+returning `send: true` may create it. A repeated claim, including a replay
+after a restart, cannot grant a second send. A verified native receipt settles
+the same attempt even after the execution credential expires.
+
+Read `deliveries` on the run for the latest result per part. Treat both
+`sending` and `uncertain` as unconfirmed. Keep later parts pending until a receipt
+matches. Only a proven rate limit or a failed check before sending allows
+a fresh claim. An independent part has its own identity. The session operation
+journal records technical IDs, part positions and fixed status codes. Never
+submit post text, file contents, credentials or remote error details.
+
 ## Release compatibility
 
 After merging into `main`, wait for this project's exact SHA to appear in the

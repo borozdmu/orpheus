@@ -83,6 +83,23 @@ func SignAssignmentRequest(req *http.Request, secret string) error {
 			return errors.New("invalid assignment request route")
 		}
 	}
+	return signAssignmentBody(req, secret, path)
+}
+
+func DeliveryPath(sid, rid uuid.UUID) string {
+	return "/api/v1/sessions/" + sid.String() + "/runs/" + rid.String() + "/deliveries"
+}
+
+// SignDeliveryRequest authenticates a connector's attempt for this run only.
+func SignDeliveryRequest(req *http.Request, secret string, sid, rid uuid.UUID) error {
+	path := DeliveryPath(sid, rid)
+	if sid == uuid.Nil || rid == uuid.Nil || req.URL.Path != path {
+		return errors.New("invalid delivery route")
+	}
+	return signAssignmentBody(req, secret, path)
+}
+
+func signAssignmentBody(req *http.Request, secret, path string) error {
 	key, err := uuid.Parse(req.Header.Get("Idempotency-Key"))
 	if err != nil || key == uuid.Nil || len(secret) < 32 || req.Method != http.MethodPost ||
 		req.URL.RawPath != "" || req.URL.RawQuery != "" || req.GetBody == nil {
