@@ -52,20 +52,29 @@ type PrivateGroup struct {
 	Readers  []Principal `json:"readers"`
 }
 
+// MaxRunWindowSeconds bounds one signed invocation, not the age of a new request.
+const MaxRunWindowSeconds = 7200
+
+// SupportsRunWindow keeps the capability limited to the supported role.
+func SupportsRunWindow(agent string, seconds int) bool {
+	return agent == "mark" && seconds > 1200 && seconds <= MaxRunWindowSeconds
+}
+
 type Assignment struct {
-	PrivateGroup    *PrivateGroup              `json:"private_group,omitzero"`
-	Audience        Audience                   `json:"audience"`
-	ProviderContext map[string]json.RawMessage `json:"provider_context"`
-	Schema          string                     `json:"schema"`
-	InvocationID    uuid.UUID                  `json:"invocation_id"`
-	Agent           string                     `json:"agent"`
-	Author          Principal                  `json:"author"`
-	Readers         []Principal                `json:"readers"`
-	Text            string                     `json:"text"`
-	Attachments     []Attachment               `json:"attachments"`
-	Delivery        Route                      `json:"delivery"`
-	Confirmation    Confirmation               `json:"confirmation"`
-	ReportJob       *ReportJob                 `json:"report_job,omitzero"`
+	RunWindowSeconds int                        `json:"run_window_seconds,omitzero"`
+	PrivateGroup     *PrivateGroup              `json:"private_group,omitzero"`
+	Audience         Audience                   `json:"audience"`
+	ProviderContext  map[string]json.RawMessage `json:"provider_context"`
+	Schema           string                     `json:"schema"`
+	InvocationID     uuid.UUID                  `json:"invocation_id"`
+	Agent            string                     `json:"agent"`
+	Author           Principal                  `json:"author"`
+	Readers          []Principal                `json:"readers"`
+	Text             string                     `json:"text"`
+	Attachments      []Attachment               `json:"attachments"`
+	Delivery         Route                      `json:"delivery"`
+	Confirmation     Confirmation               `json:"confirmation"`
+	ReportJob        *ReportJob                 `json:"report_job,omitzero"`
 }
 
 func plain(s string) bool {
@@ -73,6 +82,12 @@ func plain(s string) bool {
 }
 func (a Assignment) Validate() error {
 	fail := errors.New("invalid corporate assignment")
+	if a.RunWindowSeconds != 0 {
+		message, err := strconv.ParseInt(a.Delivery.Message, 10, 64)
+		if !SupportsRunWindow(a.Agent, a.RunWindowSeconds) || !a.RetainsPermissions() || a.PrivateGroup != nil || a.Author.BotID != "" || !canonicalID(a.Delivery.Thread) || err != nil || message <= 0 || strconv.FormatInt(message, 10) != a.Delivery.Message {
+			return fail
+		}
+	}
 	if a.Audience.Validate() != nil || a.Audience.ChannelID != a.Delivery.Chat {
 		return fail
 	}
@@ -162,9 +177,24 @@ func (a *Assignment) Seal(secret string) error {
 	a.Confirmation.Receipt = hex.EncodeToString(mac.Sum(nil))
 	return nil
 }
+
+// Verify always uses the original freshness bound for a new admission.
 func (a Assignment) Verify(secret string, now time.Time) error {
+	return a.verifyWithin(secret, now, 20*time.Minute)
+}
+
+// VerifyActive verifies a saved assignment, never a new admission. Callers must
+// also confirm the live invocation, its lease and the current audience.
+func (a Assignment) VerifyActive(secret string, now time.Time) error {
+	if a.RunWindowSeconds == 0 {
+		return a.Verify(secret, now)
+	}
+	return a.verifyWithin(secret, now, time.Duration(a.RunWindowSeconds)*time.Second)
+}
+
+func (a Assignment) verifyWithin(secret string, now time.Time, window time.Duration) error {
 	copy := a
-	if a.Validate() != nil || now.Before(a.Confirmation.ObservedAt) || now.Sub(a.Confirmation.ObservedAt) > 20*time.Minute || copy.Seal(secret) != nil || !hmac.Equal([]byte(a.Confirmation.Digest), []byte(copy.Confirmation.Digest)) || !hmac.Equal([]byte(a.Confirmation.Receipt), []byte(copy.Confirmation.Receipt)) {
+	if a.Validate() != nil || now.Before(a.Confirmation.ObservedAt) || now.Sub(a.Confirmation.ObservedAt) > window || copy.Seal(secret) != nil || !hmac.Equal([]byte(a.Confirmation.Digest), []byte(copy.Confirmation.Digest)) || !hmac.Equal([]byte(a.Confirmation.Receipt), []byte(copy.Confirmation.Receipt)) {
 		return errors.New("audience witness rejected")
 	}
 	return nil

@@ -24,6 +24,8 @@ func TestExecutionDeadline(t *testing.T) {
 		{"long preparation", 10 * time.Minute, 1200, []time.Duration{1200 * time.Second}, 1169 * time.Second},
 		{"short configured limit", 4 * time.Second, 60, []time.Duration{1200 * time.Second}, 64 * time.Second},
 		{"maximum configured limit", 4 * time.Second, 2147483647, []time.Duration{1200 * time.Second}, 1169 * time.Second},
+		{"three continuous grants", time.Minute, 7200, []time.Duration{2 * time.Hour, 2 * time.Hour, 2 * time.Hour}, 7169 * time.Second},
+		{"one legacy grant still bounds continuous run", time.Minute, 7200, []time.Duration{2 * time.Hour, 20 * time.Minute}, 1169 * time.Second},
 		{"earliest service wins", 4 * time.Second, 1200, []time.Duration{1200 * time.Second, 500 * time.Second}, 469 * time.Second},
 		{"inside stop window", 1180 * time.Second, 1200, []time.Duration{1200 * time.Second}, 1169 * time.Second},
 	} {

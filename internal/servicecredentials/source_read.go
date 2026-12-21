@@ -89,7 +89,7 @@ func (c Client) CheckSourceRead(ctx context.Context, entry Entry, access session
 		return false, denied
 	}
 	key := c.connectorKey(entry.Config, a.Delivery)
-	if len(key) < 32 || a.Verify(key, time.Now()) != nil {
+	if len(key) < 32 || a.VerifyActive(key, time.Now()) != nil {
 		return false, denied
 	}
 	mac := hmac.New(sha256.New, []byte(key))
