@@ -766,6 +766,21 @@ func (e SandboxStateState) Valid() bool {
 	}
 }
 
+// Defines values for ScheduleAgentBindingSchema.
+const (
+	ScheduleAgentBindingV2 ScheduleAgentBindingSchema = "schedule-agent-binding.v2"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleAgentBindingSchema enum.
+func (e ScheduleAgentBindingSchema) Valid() bool {
+	switch e {
+	case ScheduleAgentBindingV2:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SessionPhase.
 const (
 	SessionPhaseAfterCreate SessionPhase = "after_create"
@@ -1353,6 +1368,9 @@ type CreateRun struct {
 	// ModelProfile Select the model and reasoning effort of a compatible variant of the session profile for this run. The native thread and its authority are preserved.
 	ModelProfile *string `json:"model_profile,omitempty"`
 
+	// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+	ScheduleAgentBinding *ScheduleAgentBinding `json:"schedule_agent_binding,omitempty"`
+
 	// Services Services available only to this run's before_run and after_run hooks, as with run env_from. Never passed to the harness, after_create, or before_remove.
 	Services *ServiceCodes `json:"services,omitempty"`
 }
@@ -1383,6 +1401,9 @@ type CreateSession struct {
 
 	// Namespace Logical integration or workflow name. Opaque identifier, 1–128 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
 	Namespace *string `json:"namespace,omitempty"`
+
+	// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+	ScheduleAgentBinding *ScheduleAgentBinding `json:"schedule_agent_binding,omitempty"`
 
 	// Services Services available only to this run's before_run and after_run hooks, as with run env_from. Never passed to the harness, after_create, or before_remove.
 	Services *ServiceCodes `json:"services,omitempty"`
@@ -1783,6 +1804,23 @@ type SandboxState struct {
 // SandboxStateState defines model for SandboxState.State.
 type SandboxStateState string
 
+// ScheduleAgentBinding Operator binding asserted by the connector and authenticated as part of the raw signed request.
+type ScheduleAgentBinding struct {
+	AssignmentDigest  string                     `json:"assignment_digest"`
+	DeploymentID      string                     `json:"deployment_id"`
+	GenerationID      string                     `json:"generation_id"`
+	InstanceID        string                     `json:"instance_id"`
+	InvocationID      string                     `json:"invocation_id"`
+	KeyID             string                     `json:"key_id"`
+	OperatorBindingID string                     `json:"operator_binding_id"`
+	PolicyAgent       string                     `json:"policy_agent"`
+	Schema            ScheduleAgentBindingSchema `json:"schema"`
+	WorkspaceID       string                     `json:"workspace_id"`
+}
+
+// ScheduleAgentBindingSchema defines model for ScheduleAgentBinding.Schema.
+type ScheduleAgentBindingSchema string
+
 // SendMessage defines model for SendMessage.
 type SendMessage struct {
 	// AccessContext Confirmed authors of every message in order, checked against the active run's allowed_input_subjects without issuing another credential.
@@ -2090,6 +2128,24 @@ type CreateSessionParams struct {
 
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+
+	// XOrpheusScheduleBodyIssuedAt Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+	XOrpheusScheduleBodyIssuedAt *string `json:"X-Orpheus-Schedule-Body-Issued-At,omitempty"`
+
+	// XOrpheusScheduleBodyNonce Fresh lowercase-hex 32-byte nonce for every protected attempt.
+	XOrpheusScheduleBodyNonce *string `json:"X-Orpheus-Schedule-Body-Nonce,omitempty"`
+
+	// XOrpheusScheduleBodyMAC Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+	XOrpheusScheduleBodyMAC *string `json:"X-Orpheus-Schedule-Body-MAC,omitempty"`
+
+	// XOrpheusScheduleBodyKeyID Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+	XOrpheusScheduleBodyKeyID *string `json:"X-Orpheus-Schedule-Body-Key-ID,omitempty"`
+
+	// XOrpheusScheduleBodySHA256 Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+	XOrpheusScheduleBodySHA256 *string `json:"X-Orpheus-Schedule-Body-SHA256,omitempty"`
+
+	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
 }
 
 // GetEventsParams defines parameters for GetEvents.
@@ -2130,6 +2186,24 @@ type CreateRunParams struct {
 
 	// XOrpheusAssignmentRequest Origin connector signature over the full ordinary assignment request and target path.
 	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+
+	// XOrpheusScheduleBodyIssuedAt Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+	XOrpheusScheduleBodyIssuedAt *string `json:"X-Orpheus-Schedule-Body-Issued-At,omitempty"`
+
+	// XOrpheusScheduleBodyNonce Fresh lowercase-hex 32-byte nonce for every protected attempt.
+	XOrpheusScheduleBodyNonce *string `json:"X-Orpheus-Schedule-Body-Nonce,omitempty"`
+
+	// XOrpheusScheduleBodyMAC Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+	XOrpheusScheduleBodyMAC *string `json:"X-Orpheus-Schedule-Body-MAC,omitempty"`
+
+	// XOrpheusScheduleBodyKeyID Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+	XOrpheusScheduleBodyKeyID *string `json:"X-Orpheus-Schedule-Body-Key-ID,omitempty"`
+
+	// XOrpheusScheduleBodySHA256 Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+	XOrpheusScheduleBodySHA256 *string `json:"X-Orpheus-Schedule-Body-SHA256,omitempty"`
+
+	// XOrpheusScheduleRequest Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+	XOrpheusScheduleRequest *string `json:"X-Orpheus-Schedule-Request,omitempty"`
 }
 
 // RecordDeliveryParams defines parameters for RecordDelivery.
@@ -4252,6 +4326,72 @@ func NewCreateSessionRequestWithBody(server string, params *CreateSessionParams,
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam2)
 		}
 
+		if params.XOrpheusScheduleBodyIssuedAt != nil {
+			var headerParam3 string
+
+			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Issued-At", *params.XOrpheusScheduleBodyIssuedAt, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Issued-At", headerParam3)
+		}
+
+		if params.XOrpheusScheduleBodyNonce != nil {
+			var headerParam4 string
+
+			headerParam4, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Nonce", *params.XOrpheusScheduleBodyNonce, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Nonce", headerParam4)
+		}
+
+		if params.XOrpheusScheduleBodyMAC != nil {
+			var headerParam5 string
+
+			headerParam5, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-MAC", *params.XOrpheusScheduleBodyMAC, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-MAC", headerParam5)
+		}
+
+		if params.XOrpheusScheduleBodyKeyID != nil {
+			var headerParam6 string
+
+			headerParam6, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Key-ID", *params.XOrpheusScheduleBodyKeyID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Key-ID", headerParam6)
+		}
+
+		if params.XOrpheusScheduleBodySHA256 != nil {
+			var headerParam7 string
+
+			headerParam7, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-SHA256", *params.XOrpheusScheduleBodySHA256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-SHA256", headerParam7)
+		}
+
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam8 string
+
+			headerParam8, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam8)
+		}
+
 	}
 
 	return req, nil
@@ -4712,6 +4852,72 @@ func NewCreateRunRequestWithBody(server string, sid openapi_types.UUID, params *
 			}
 
 			req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
+		}
+
+		if params.XOrpheusScheduleBodyIssuedAt != nil {
+			var headerParam2 string
+
+			headerParam2, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Issued-At", *params.XOrpheusScheduleBodyIssuedAt, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Issued-At", headerParam2)
+		}
+
+		if params.XOrpheusScheduleBodyNonce != nil {
+			var headerParam3 string
+
+			headerParam3, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Nonce", *params.XOrpheusScheduleBodyNonce, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Nonce", headerParam3)
+		}
+
+		if params.XOrpheusScheduleBodyMAC != nil {
+			var headerParam4 string
+
+			headerParam4, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-MAC", *params.XOrpheusScheduleBodyMAC, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-MAC", headerParam4)
+		}
+
+		if params.XOrpheusScheduleBodyKeyID != nil {
+			var headerParam5 string
+
+			headerParam5, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-Key-ID", *params.XOrpheusScheduleBodyKeyID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-Key-ID", headerParam5)
+		}
+
+		if params.XOrpheusScheduleBodySHA256 != nil {
+			var headerParam6 string
+
+			headerParam6, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Body-SHA256", *params.XOrpheusScheduleBodySHA256, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Body-SHA256", headerParam6)
+		}
+
+		if params.XOrpheusScheduleRequest != nil {
+			var headerParam7 string
+
+			headerParam7, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Schedule-Request", *params.XOrpheusScheduleRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Schedule-Request", headerParam7)
 		}
 
 	}

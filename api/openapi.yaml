@@ -402,9 +402,27 @@ components:
                     maxItems: 256
                     items:
                         $ref: '#/components/schemas/AccessSubject'
+        ScheduleAgentBinding:
+            description: Operator binding asserted by the connector and authenticated as part of the raw signed request.
+            type: object
+            additionalProperties: false
+            required: [schema, key_id, workspace_id, instance_id, generation_id, policy_agent, deployment_id, operator_binding_id, invocation_id, assignment_digest]
+            properties:
+                schema: {type: string, enum: [schedule-agent-binding.v2]}
+                key_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'}
+                workspace_id: {type: string}
+                instance_id: {type: string}
+                generation_id: {type: string}
+                policy_agent: {type: string}
+                deployment_id: {type: string}
+                operator_binding_id: {type: string}
+                invocation_id: {type: string}
+                assignment_digest: {type: string}
         CreateSession:
             additionalProperties: false
             properties:
+                schedule_agent_binding:
+                    $ref: '#/components/schemas/ScheduleAgentBinding'
                 access_context:
                     $ref: '#/components/schemas/AccessContext'
                 allow_multiple_runs:
@@ -1249,6 +1267,8 @@ components:
         CreateRun:
             additionalProperties: false
             properties:
+                schedule_agent_binding:
+                    $ref: '#/components/schemas/ScheduleAgentBinding'
                 model_profile:
                     type: string
                     minLength: 1
@@ -2254,6 +2274,31 @@ paths:
                   description: Origin connector signature over the full ordinary assignment request and target path.
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Issued-At
+                  description: Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+                  schema: {type: string, pattern: '^[0-9]{1,19}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Nonce
+                  description: Fresh lowercase-hex 32-byte nonce for every protected attempt.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-MAC
+                  description: Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Key-ID
+                  description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+                  schema: {type: string, maxLength: 128}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-SHA256
+                  description: Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Request
+                  description: Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+                  required: false
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
             requestBody:
                 content:
                     application/json:
@@ -2286,7 +2331,7 @@ paths:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Unauthorized
                 "403":
-                    description: Browser sessions allow reading only (read_only_access).
+                    description: Access denied, including unconfirmed schedule admission (schedule_admission_unconfirmed).
                     content:
                         application/json:
                             schema:
@@ -2818,6 +2863,31 @@ paths:
                   description: Origin connector signature over the full ordinary assignment request and target path.
                   required: false
                   schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Issued-At
+                  description: Canonical Unix seconds for this protected pre-body attempt; at most ten seconds old.
+                  schema: {type: string, pattern: '^[0-9]{1,19}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Nonce
+                  description: Fresh lowercase-hex 32-byte nonce for every protected attempt.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-MAC
+                  description: Independent full-text pre-body MAC binding exact Content-Length, purpose key, digest and retry freshness.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-Key-ID
+                  description: Enrolled purpose key ID for exact full-text preauthentication. Send with the digest and schedule MAC.
+                  schema: {type: string, maxLength: 128}
+                - in: header
+                  name: X-Orpheus-Schedule-Body-SHA256
+                  description: Lowercase SHA-256 of exact raw protected full-text request bytes. Checked before any enlarged read and again against the actual body.
+                  schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+                - in: header
+                  name: X-Orpheus-Schedule-Request
+                  description: Purpose-key HMAC over the raw body, canonical path and canonical Idempotency-Key UUID. Required with schedule_agent_binding.
+                  required: false
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
             requestBody:
                 content:
                     application/json:
@@ -2850,7 +2920,7 @@ paths:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Unauthorized
                 "403":
-                    description: Browser sessions allow reading only (read_only_access).
+                    description: Access denied, including unconfirmed schedule admission (schedule_admission_unconfirmed).
                     content:
                         application/json:
                             schema:
@@ -2866,7 +2936,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
-                    description: Conflict
+                    description: Conflict. For schedule_session_stale, start a new signed session with the current assignment; the existing session keeps its ordinary authority.
                 "413":
                     content:
                         application/json:

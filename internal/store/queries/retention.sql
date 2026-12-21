@@ -38,6 +38,9 @@ WITH candidates AS (
 )
 SELECT id FROM candidates ORDER BY overdue, id LIMIT sqlc.arg(batch_size)::int;
 
+-- name: FirstSessionRun :one
+SELECT * FROM runs WHERE session_id = $1 ORDER BY number ASC LIMIT 1;
+
 -- name: LastSessionRun :one
 SELECT * FROM runs WHERE session_id = $1 ORDER BY number DESC LIMIT 1;
 

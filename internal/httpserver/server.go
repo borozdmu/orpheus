@@ -92,12 +92,16 @@ func (s *Server) CreateSession(ctx context.Context, r api.CreateSessionRequestOb
 	if err = s.verifyReportEnvelope(ctx, in.AccessContext, id, value(r.Params.XOrpheusReportRequest, "")); err != nil {
 		return nil, err
 	}
-	retained, err := s.verifyAssignmentEnvelope(ctx, in.AccessContext, id, "/api/v1/sessions", r.Params.XOrpheusAssignmentRequest)
+	proof, err := s.scheduleAdmissionProof(ctx, in.AccessContext, id, "/api/v1/sessions")
+	if err != nil {
+		return nil, err
+	}
+	retained, err := s.verifyAssignmentEnvelope(ctx, in.AccessContext, id, "/api/v1/sessions", r.Params.XOrpheusAssignmentRequest, proof)
 	if err != nil {
 		return nil, err
 	}
 	in.Messages = inputMessages(r.Body.Messages)
-	a, err := s.Store.Admit(ctx, store.Admission{Create: &in, Key: id, RetainAssignment: retained})
+	a, err := s.Store.Admit(ctx, store.Admission{Create: &in, Key: id, RetainAssignment: retained, ScheduleProof: proof})
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +120,15 @@ func (s *Server) CreateRun(ctx context.Context, r api.CreateRunRequestObject) (a
 		return nil, session.Problem(422, "validation_error", "Request body is required.")
 	}
 	access := accessContext(r.Body.AccessContext)
-	retained, err := s.verifyAssignmentEnvelope(ctx, access, id, "/api/v1/sessions/"+r.Sid.String()+"/runs", r.Params.XOrpheusAssignmentRequest)
+	proof, err := s.scheduleAdmissionProof(ctx, access, id, "/api/v1/sessions/"+r.Sid.String()+"/runs")
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.Store.Admit(ctx, store.Admission{AccessContext: access, RetainAssignment: retained, ModelProfile: r.Body.ModelProfile, SessionID: r.Sid, Messages: inputMessages(r.Body.Messages), InputFingerprint: r.Body.InputFingerprint, Env: value(r.Body.Env, nil), EnvFrom: value(r.Body.EnvFrom, nil), Services: value(r.Body.Services, nil), Key: id})
+	retained, err := s.verifyAssignmentEnvelope(ctx, access, id, "/api/v1/sessions/"+r.Sid.String()+"/runs", r.Params.XOrpheusAssignmentRequest, proof)
+	if err != nil {
+		return nil, err
+	}
+	a, err := s.Store.Admit(ctx, store.Admission{AccessContext: access, RetainAssignment: retained, ScheduleProof: proof, ModelProfile: r.Body.ModelProfile, SessionID: r.Sid, Messages: inputMessages(r.Body.Messages), InputFingerprint: r.Body.InputFingerprint, Env: value(r.Body.Env, nil), EnvFrom: value(r.Body.EnvFrom, nil), Services: value(r.Body.Services, nil), Key: id})
 	if err != nil {
 		return nil, err
 	}
