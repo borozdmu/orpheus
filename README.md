@@ -226,3 +226,9 @@ Private Skillum workers use a role-specific HTTPS Work issuer configured with
 workers without the shared AgentBox project key. The SDK sends the verified
 session owner and role credential to the issuer on every control-plane request.
 Work checks its sandbox registry before it uses the project credential.
+
+### Chat model catalog
+
+The shared `/model` selector lists the workflow's provisioned profiles. A GPT
+version floor applies to display only. Other model families remain visible.
+An explicit model and effort must match a profile in the same workflow.

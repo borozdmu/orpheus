@@ -18,7 +18,18 @@ func InFamily(base, name string) bool {
 
 // Select returns the selected profile and reply, or an empty profile and a catalog hint.
 func Select(items []api.Profile, base, current string, args []string) (profile, message string) {
+	return selectProfile(items, base, current, args, 0)
+}
+
+// SelectGPT limits the displayed GPT versions. Manual choices are still
+// matched against all provisioned profiles for this workflow.
+func SelectGPT(items []api.Profile, base, current string, args []string, minimumMajor int) (string, string) {
+	return selectProfile(items, base, current, args, minimumMajor)
+}
+
+func selectProfile(items []api.Profile, base, current string, args []string, minimumMajor int) (profile, message string) {
 	var options []string
+	var hiddenChoice bool
 	active := "не настроена"
 	for _, p := range items {
 		if !InFamily(base, p.Name) || p.Model == nil || *p.Model == "" {
@@ -29,19 +40,40 @@ func Select(items []api.Profile, base, current string, args []string) (profile, 
 			effort = string(*p.Codex.Effort)
 		}
 		choice := *p.Model + " " + effort
-		options = append(options, choice)
+		hidden := false
+		model := strings.ToLower(*p.Model)
+		if minimumMajor > 0 && strings.HasPrefix(model, "gpt-") {
+			version := gptVersion.FindStringSubmatch(model)
+			if version == nil {
+				continue
+			}
+			major, err := strconv.Atoi(version[1])
+			if err != nil {
+				continue
+			}
+			hidden = major < minimumMajor
+		}
+		if !hidden {
+			options = append(options, choice)
+		}
 		if p.Name == current {
 			active = choice
+			if hidden {
+				active = "скрыта"
+			}
 		}
 		if len(args) == 2 && args[0] == *p.Model && args[1] == effort && (profile == "" || p.Name == base) {
-			profile = p.Name
+			profile, hiddenChoice = p.Name, hidden
 		}
+	}
+	if hiddenChoice {
+		return profile, "Настройка модели для новых разговоров сохранена."
 	}
 	if profile != "" {
 		return profile, "Для новых разговоров в этом чате установлено: " + strings.Join(args, " ")
 	}
 	if len(options) == 0 {
-		return "", "Ядро не вернуло доступных моделей для этого бота."
+		return "", "В списке нет моделей для отображения."
 	}
 	slices.Sort(options)
 	hint := "Текущая настройка: " + active + ". Доступные сочетания модели и усилия:\n" + strings.Join(slices.Compact(options), "\n") + "\nФормат: /model <модель> <усилие>."
@@ -52,23 +84,3 @@ func Select(items []api.Profile, base, current string, args []string) (profile, 
 }
 
 var gptVersion = regexp.MustCompile(`^gpt-([1-9][0-9]*)(?:[.][0-9]+)?(?:-[a-zA-Z0-9][a-zA-Z0-9._-]*)?$`)
-
-// SelectGPT applies the same major-version floor to the current label, choices
-// and direct selection. It never rewrites an existing conversation's profile.
-func SelectGPT(items []api.Profile, base, current string, args []string, minimumMajor int) (string, string) {
-	available := make([]api.Profile, 0, len(items))
-	for _, p := range items {
-		if p.Model == nil {
-			continue
-		}
-		version := gptVersion.FindStringSubmatch(*p.Model)
-		if version == nil {
-			continue
-		}
-		major, err := strconv.Atoi(version[1])
-		if err == nil && major >= minimumMajor {
-			available = append(available, p)
-		}
-	}
-	return Select(available, base, current, args)
-}
