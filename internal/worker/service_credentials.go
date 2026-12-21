@@ -106,9 +106,10 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	return false, nil
 }
 
-// credentialMetadata contains only the confirmed deadline and opaque run IDs.
+// credentialMetadata describes the run and its confirmed scheduling horizon.
 // The short renewable lease remains enforced by the provider and worker.
 type credentialMetadata struct {
+	ContinuousRun  bool      `json:"continuous_run,omitzero"`
 	AccessProtocol string    `json:"access_protocol,omitzero"`
 	Schema         int       `json:"schema"`
 	RunID          uuid.UUID `json:"run_id"`
@@ -124,7 +125,10 @@ func (e *Executor) publishCredential(ctx context.Context, runID, invocationID uu
 	if entry.Config.Validate() != nil || runID == uuid.Nil || invocationID == uuid.Nil || entry.Grant.RunExpiresAt.IsZero() {
 		return harness.Failure("service_credentials_unavailable", "Invalid stored provider configuration.")
 	}
-	metadata, err := json.Marshal(credentialMetadata{AccessProtocol: entry.Config.Protocol, Schema: 1, RunID: runID, InvocationID: invocationID, RunExpiresAt: entry.Grant.RunExpiresAt.UTC()})
+	metadata, err := json.Marshal(credentialMetadata{
+		ContinuousRun: entry.Grant.ContinuousRun, AccessProtocol: entry.Config.Protocol,
+		Schema: 1, RunID: runID, InvocationID: invocationID, RunExpiresAt: entry.Grant.RunExpiresAt.UTC(),
+	})
 	if err != nil {
 		return err
 	}

@@ -310,6 +310,11 @@ active invocation and assignment digest with Core. It checks the short lease,
 revocation and technical connection. It does not poll the room for a different
 membership. The next request receives its own current access decision.
 
+The worker publishes `continuous_run: true` in the matching `run.json` only
+for this mode. This lets tools distinguish a rolling horizon at the start of
+the run. Check the run and invocation IDs before reading the deadline. The
+marker never grants access or authorizes retrying an external action.
+
 The provider keeps a 300-second lease and a 1,200-second planning horizon,
 measured from issue or the latest successful renewal. The worker saves the
 renewed credential state before atomically updating `run.json`. A lost response

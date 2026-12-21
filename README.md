@@ -65,7 +65,8 @@ The metadata contains no token or access scope; cleanup removes it with the toke
 Ordinary corporate assignments can request a [continuous run](docs/service-credentials.md#continuous-corporate-runs).
 The connector signs the initial request. Every issuer must confirm the mode.
 While that same run is active, the worker renews short leases and refreshes
-`run.json`. A renewal never starts a new turn or adds a new reader.
+`run.json`. Only these runs have `continuous_run: true` in that file. A renewal
+never starts a new turn or adds a new reader.
 
 Run and hook deadlines are independent of the sandbox timeout. The worker creates
 and reconnects sandboxes with a five-minute lease and renews it once per minute

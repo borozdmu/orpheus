@@ -101,6 +101,9 @@ func TestContinuousWorkerKeepsOneTurnAndPublishesRenewals(t *testing.T) {
 		if err := json.Unmarshal(data, &metadata); err != nil {
 			return err
 		}
+		if !metadata.ContinuousRun {
+			return errors.New("missing confirmed renewal mode")
+		}
 		deadlines = append(deadlines, metadata.RunExpiresAt)
 		return nil
 	}
