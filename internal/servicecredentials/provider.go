@@ -95,11 +95,12 @@ func (c Config) Validate() error {
 }
 
 type Grant struct {
-	CredentialID string    `json:"credential_id"`
-	AccessToken  string    `json:"access_token"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	RunExpiresAt time.Time `json:"run_expires_at"`
-	ScopeKey     string    `json:"scope_key"`
+	ContinuousRun bool      `json:"continuous_run,omitzero"`
+	CredentialID  string    `json:"credential_id"`
+	AccessToken   string    `json:"access_token"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	RunExpiresAt  time.Time `json:"run_expires_at"`
+	ScopeKey      string    `json:"scope_key"`
 }
 
 // Providers and workers run on different hosts. This tolerance only bounds a
@@ -111,6 +112,9 @@ const maxProviderClockSkew = 5 * time.Second
 const providerRequestTimeout = 60 * time.Second
 
 func (g Grant) validLifetime(now, deadline time.Time) bool {
+	if g.ContinuousRun && !g.RunExpiresAt.Equal(g.ExpiresAt.Add((1200-300)*time.Second)) {
+		return false
+	}
 	if deadline.IsZero() {
 		deadline = now.Add(1200*time.Second + maxProviderClockSkew)
 	}
@@ -190,7 +194,7 @@ func (c Client) request(ctx context.Context, cfg Config, body any) ([]byte, erro
 	}
 	return raw, nil
 }
-func (c Client) call(ctx context.Context, cfg Config, body any, deadline time.Time) (Grant, error) {
+func (c Client) call(ctx context.Context, cfg Config, body any, deadline time.Time, continuous bool) (Grant, error) {
 	var out Grant
 	raw, err := c.request(ctx, cfg, body)
 	if err != nil {
@@ -208,7 +212,7 @@ func (c Client) call(ctx context.Context, cfg Config, body any, deadline time.Ti
 		return fail()
 	}
 	now := time.Now()
-	if len(out.CredentialID) == 0 || len(out.CredentialID) > 256 || len(out.ScopeKey) == 0 || len(out.ScopeKey) > 1024 || len(out.AccessToken) == 0 || len(out.AccessToken) > 8192 || strings.ContainsAny(out.AccessToken, "\x00\r\n") || !out.validLifetime(now, deadline) {
+	if out.ContinuousRun != continuous || len(out.CredentialID) == 0 || len(out.CredentialID) > 256 || len(out.ScopeKey) == 0 || len(out.ScopeKey) > 1024 || len(out.AccessToken) == 0 || len(out.AccessToken) > 8192 || strings.ContainsAny(out.AccessToken, "\x00\r\n") || !out.validLifetime(now, deadline) {
 		return fail()
 	}
 	return out, nil
@@ -235,6 +239,13 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			return Grant{}, err
 		}
 		var deadline time.Time
+		if a.ContinuousRun {
+			// Active-run confirmation must never substitute for fresh admission.
+			if !retained || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
+				return Grant{}, session.Problem(403, "assignment_request_unconfirmed", "A continuous run requires a fresh signed assignment.")
+			}
+			body["continuous_run"] = true
+		}
 		if a.RunWindowSeconds != 0 {
 			if !retained || a.Verify(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
 				return Grant{}, session.Problem(403, "assignment_request_unconfirmed", "A run window requires a fresh signed assignment.")
@@ -265,7 +276,7 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			body["report_job"] = map[string]any{"job_id": a.ReportJob.JobID, "binding_sha256": a.ReportJob.BindingSHA256,
 				"previous_invocation_id": a.ReportJob.PreviousInvocationID}
 		}
-		return c.call(ctx, cfg, body, deadline)
+		return c.call(ctx, cfg, body, deadline, a.ContinuousRun)
 	}
 	// Keep the provider's projection separate from core-only run authority.
 	// In particular, allowed_input_subjects never leaves Orpheus.
@@ -279,26 +290,46 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			body[field] = access.ContextObservedAt
 		}
 	}
-	return c.call(ctx, cfg, body, time.Time{})
+	return c.call(ctx, cfg, body, time.Time{}, false)
 }
 func (c Client) Renew(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant) (Grant, error) {
 	// Derived from the persisted lease: a lost response retries the same operation.
 	requestID := uuid.NewSHA1(invocation, []byte(service+":"+previous.CredentialID+":"+previous.ExpiresAt.Format(time.RFC3339Nano)))
+	deadline := previous.RunExpiresAt
+	if previous.ContinuousRun {
+		deadline = time.Time{} // validLifetime bounds both rolling timestamps.
+	}
 	next, err := c.call(ctx, cfg, struct {
 		Operation    string    `json:"operation"`
 		RequestID    uuid.UUID `json:"request_id"`
 		Service      string    `json:"service"`
 		InvocationID uuid.UUID `json:"invocation_id"`
 		CredentialID string    `json:"credential_id"`
-	}{"renew", requestID, service, invocation, previous.CredentialID}, previous.RunExpiresAt)
+	}{"renew", requestID, service, invocation, previous.CredentialID}, deadline, previous.ContinuousRun)
 	if err != nil {
 		return Grant{}, err
 	}
-	if next.AccessToken != previous.AccessToken || next.CredentialID != previous.CredentialID || next.ScopeKey != previous.ScopeKey || !next.RunExpiresAt.Equal(previous.RunExpiresAt) || next.ExpiresAt.Before(previous.ExpiresAt) {
+	if next.AccessToken != previous.AccessToken || next.CredentialID != previous.CredentialID || next.ScopeKey != previous.ScopeKey || !previous.ContinuousRun && !next.RunExpiresAt.Equal(previous.RunExpiresAt) || next.ExpiresAt.Before(previous.ExpiresAt) {
 		return Grant{}, session.Problem(503, "service_credentials_unavailable", "Provider changed the frozen grant.")
 	}
 	return next, nil
 }
+
+// ContinuousRun requires a signed, persisted admission and explicit confirmation
+// from every configured issuer. An empty set must never waive a run deadline.
+func (s State) ContinuousRun() bool {
+	if !s.RetainedAssignment || s.Context.Assignment == nil || len(s.Entries) == 0 {
+		return false
+	}
+	for _, entry := range s.Entries {
+		if !entry.Grant.ContinuousRun || entry.Config.Protocol != agentcontract.Version {
+			return false
+		}
+	}
+	a, err := agentcontract.Decode(*s.Context.Assignment)
+	return err == nil && a.ContinuousRun && a.InvocationID == s.Context.InvocationID
+}
+
 func (s State) Scopes() map[string]string {
 	out := map[string]string{}
 	for code, e := range s.Entries {

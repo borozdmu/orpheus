@@ -29,6 +29,7 @@ var errStoreAccess = errors.New("session database access failed")
 type AccountFactory func(context.Context, harness.Sandbox, string, session.Credentials) (credentials.Sync, error)
 type Executor struct {
 	credentialsRunID        uuid.UUID
+	credentialsPublished    map[string]time.Time
 	credentialsRetryAt      map[string]time.Time
 	credentialsInvocationID uuid.UUID
 	ID                      uuid.UUID

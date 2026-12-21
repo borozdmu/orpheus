@@ -919,8 +919,45 @@ components:
                 - item_index
             title: Position
             type: object
+        DeliveryAttempt:
+            description: Latest native delivery attempt for one immutable response part. A sending or uncertain result is not permission to retry.
+            type: object
+            additionalProperties: false
+            required: [part_id, attempt_id, part, parts, status, reason]
+            properties:
+                part_id: {type: string, pattern: '^[0-9a-f]{64}$'}
+                attempt_id: {type: string, format: uuid}
+                part: {type: integer, minimum: 0}
+                parts: {type: integer, minimum: 1}
+                status: {type: string, enum: [sending, uncertain, confirmed, failed]}
+                reason: {type: string, enum: [send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check]}
+                reply_id: {type: string, pattern: '^[a-z0-9]{26}$'}
+        DeliveryUpdate:
+            description: Claim one part or reconcile an existing claim. Never include a message body or a remote error.
+            type: object
+            additionalProperties: false
+            required: [part_id, part, parts, action]
+            properties:
+                part_id: {type: string, pattern: '^[0-9a-f]{64}$'}
+                part: {type: integer, minimum: 0}
+                parts: {type: integer, minimum: 1}
+                action: {type: string, enum: [claim, send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check]}
+                reply_id: {type: string, pattern: '^[a-z0-9]{26}$'}
+        DeliveryDecision:
+            type: object
+            additionalProperties: false
+            required: [send, attempt]
+            properties:
+                send:
+                    description: True only for the transaction that first claimed this delivery. A replay always returns false.
+                    type: boolean
+                attempt:
+                    $ref: '#/components/schemas/DeliveryAttempt'
         Run:
             properties:
+                deliveries:
+                    type: array
+                    items: {$ref: '#/components/schemas/DeliveryAttempt'}
                 usage:
                     $ref: '#/components/schemas/Usage'
                 phase:
@@ -2935,6 +2972,91 @@ paths:
                 - HTTPBearer: []
                 - BrowserSession: []
             summary: Read Run
+    /api/v1/sessions/{sid}/runs/{rid}/deliveries:
+        post:
+            description: Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.
+            operationId: record_delivery
+            parameters:
+                - {in: path, name: sid, required: true, schema: {type: string, format: uuid}}
+                - {in: path, name: rid, required: true, schema: {type: string, format: uuid}}
+                - in: header
+                  name: Idempotency-Key
+                  required: true
+                  description: New UUID for a claim or the claimed attempt ID for its outcome.
+                  schema: {type: string, format: uuid}
+                - in: header
+                  name: X-Orpheus-Assignment-Request
+                  required: true
+                  description: Connector signature over the request key, target and body.
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/DeliveryUpdate'}
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/DeliveryDecision'}
+                    description: Recorded attempt
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Bad Request
+                "401":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unauthorized
+                "403":
+                    description: Browser sessions allow reading only (read_only_access).
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Not Found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Conflict
+                "413":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Content Too Large
+                "415":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unsupported Media Type
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Unprocessable Content
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Service Unavailable
+            security:
+                - HTTPBearer: []
+            summary: Record a native delivery
     /api/v1/sessions/{sid}/runs/{rid}/cancel:
         post:
             description: Cancel Run

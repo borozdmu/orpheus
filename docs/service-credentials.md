@@ -141,8 +141,9 @@ hooks or the model start. The metadata contains only:
 ```
 
 `run_id` identifies the core run; it is distinct from the provider's invocation.
-`run_expires_at` is the provider-confirmed absolute deadline, in UTC, preserved
-exactly across worker restoration and renewal. It is not derived from token file
+`run_expires_at` is the provider-confirmed deadline in UTC. The worker preserves
+it on recovery. Only a confirmed continuous renewal moves it. Its value is
+independent of token file
 timestamps, model start time or the execution timeout. There is no renewable lease,
 token, credential identifier, user context or scope in this file. A shorter lease
 can still expire earlier; the provider and worker continue enforcing it.
@@ -156,7 +157,7 @@ as that same user. Metadata never grants access or replaces provider authorizati
 The worker stages both files privately and publishes metadata last. On a partial
 replacement, old metadata is removed before the new token becomes visible.
 Renewal starts 60 seconds before expiry and preserves the bearer,
-credential ID, scope and absolute deadline. Its operation key derives from the
+credential ID and scope. Fixed runs also retain their deadline. The operation key derives from the
 saved lease, so a lost response can be retried. The lease is at most 300 seconds;
 the default provider lifetime is at most 1200 seconds.
 
@@ -172,7 +173,7 @@ moving the deadline. No extension applies to reports, private group delegation,
 parent reads, other roles or unsigned requests. Upgrade the provider, API and
 workers before enabling the connector; drain such runs before rolling back.
 
-At the first model dispatch, the worker fixes the execution deadline to the
+For fixed runs, at the first model dispatch the worker sets the execution deadline to the
 earlier of the configured run timeout and the earliest provider absolute deadline
 minus `CANCEL_GRACE_SECONDS` and `WORKER_POLL_SECONDS`. Time spent preparing the
 sandbox therefore consumes the original provider lifetime. The full configured
@@ -292,9 +293,38 @@ transfer. After an uncertain external send the connector reconciles its delivery
 journal before attempting another send. A terminal, cancelled or expired run
 cannot be used for this check.
 
-### Retaining an ordinary Telegram assignment
+### Continuous corporate runs
 
-The registered Mark connector may sign a new session or run with
+The connector sets `continuous_run: true` before sealing the ordinary assignment.
+This covers Mark, DevKord and Counsel on Telegram and Mattermost, plus Finance
+and CXAssist on Mattermost. The usual audience witness and fresh admission apply.
+Mattermost group messages (`G`) require the exact, complete readers of such a
+signed run. A team witness does not authorize a group message.
+The signed mode is separate from Mark's fixed window, private delegation,
+parent reads, report stages and scheduled occurrences. They keep their contracts.
+
+The worker can omit the execution deadline only when the stored request is
+signed and every protected service returned `continuous_run: true`. Each
+successful renewal preserves the original scope. The issuer confirms the same
+active invocation and assignment digest with Core. It checks the short lease,
+revocation and technical connection. It does not poll the room for a different
+membership. The next request receives its own current access decision.
+
+The worker publishes `continuous_run: true` in the matching `run.json` only
+for this mode. This lets tools distinguish a rolling horizon at the start of
+the run. Check the run and invocation IDs before reading the deadline. The
+marker never grants access or authorizes retrying an external action.
+
+The provider keeps a 300-second lease and a 1,200-second planning horizon,
+measured from issue or the latest successful renewal. The worker saves the
+renewed credential state before atomically updating `run.json`. A lost response
+uses the original renewal key. Recovery resumes observation of the existing
+turn. It never submits the prompt again. Terminal state, cancellation, revocation
+and a missed renewal end access. Normal token budgets and sandbox limits apply.
+
+### Retaining an ordinary assignment
+
+The registered connector may sign a new session or run with
 `X-Orpheus-Assignment-Request`. Its MAC covers the POST path including the
 session ID, idempotency key and complete request body before input masking.
 Core verifies the originating connector and stores the mode with the admitted

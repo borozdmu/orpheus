@@ -1,0 +1,172 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
+)
+
+const deliveryPrefix = "mattermost_delivery:"
+
+var (
+	deliveryKey = regexp.MustCompile("^[0-9a-f]{64}$")
+	replyKey    = regexp.MustCompile("^[a-z0-9]{26}$")
+)
+
+type DeliveryUpdate struct {
+	PartID, Action string
+	Part, Parts    int
+	ReplyID        *string
+	AttemptID      uuid.UUID
+	Digest         [sha256.Size]byte
+	Signature      string
+}
+
+// Fetch once per public run page. Session summaries, worker projections
+// and events do not need or duplicate native delivery records.
+func publicRuns(ctx context.Context, q db.DBTX, records []RunRecord) ([]session.Run, error) {
+	out, err := RunViews(ctx, q, records)
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	ids := make([]uuid.UUID, len(out))
+	byRun := make(map[uuid.UUID]*session.Run, len(out))
+	for i := range out {
+		ids[i] = out[i].ID
+		byRun[ids[i]] = &out[i]
+	}
+	rows, err := db.New(q).DeliveryAttempts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		var d session.DeliveryAttempt
+		if row.RunID == nil || byRun[*row.RunID] == nil || json.Unmarshal(row.Result, &d) != nil || row.ID != d.AttemptID || row.Kind != deliveryPrefix+d.PartID || row.Status != d.Status {
+			return nil, errors.New("invalid delivery record")
+		}
+		run := byRun[*row.RunID]
+		run.Deliveries = append(run.Deliveries, d)
+	}
+	return out, nil
+}
+
+// The signed route survives expiry of the run's credentials. Never open or
+// refresh a credential to reconcile a receipt, or ask for current membership.
+func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRecord, rid uuid.UUID, u DeliveryUpdate) error {
+	denied := session.Problem(403, "delivery_unconfirmed", "The connector does not own this run.")
+	row, err := db.New(tx).GetServiceCredentials(ctx, rid)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var access session.AccessContext
+	if err != nil || json.Unmarshal(row.AccessContext, &access) != nil || access.Assignment == nil || record.Namespace == nil || !strings.HasPrefix(*record.Namespace, "mattermost/") || record.ExternalKey == nil {
+		return denied
+	}
+	a, err := agentcontract.Decode(*access.Assignment)
+	cfg := s.Profiles.Services["kord"].ProviderFor(&access)
+	if err != nil || cfg == nil || !a.ContinuousRun || a.ReportJob != nil || a.Delivery.Connector != "mattermost" ||
+		a.InvocationID != row.InvocationID || a.InvocationID != access.InvocationID ||
+		*record.ExternalKey != a.Delivery.Source+":channel:"+a.Delivery.Chat+":thread:"+a.Delivery.Thread ||
+		s.CredentialClient.ConfirmStoredAssignment(*cfg, access, a.Confirmation.Digest) != nil ||
+		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
+		return denied
+	}
+	return nil
+}
+
+// Mutate locks exactly one session. Only the transaction inserting a new
+// attempt can grant Send. A lost claim response never reopens the attempt.
+func (s *Store) RecordDelivery(ctx context.Context, sid, rid uuid.UUID, u DeliveryUpdate) (session.DeliveryDecision, error) {
+	var out session.DeliveryDecision
+	bad := session.Problem(422, "invalid_delivery", "Invalid delivery transition.")
+	if u.AttemptID == uuid.Nil || !deliveryKey.MatchString(u.PartID) || u.Part < 0 || u.Part >= u.Parts ||
+		(u.Action == "receipt_verified") != (u.ReplyID != nil) || u.ReplyID != nil && !replyKey.MatchString(*u.ReplyID) {
+		return out, bad
+	}
+	preflight := false
+	switch u.Action {
+	case "claim", "receipt_verified", "send_rejected", "send_unconfirmed", "send_rate_limited":
+	case "output_binding_invalid", "receipt_conflict", "pre_send_check", "attachment_missing":
+		preflight = true
+	default:
+		return out, bad
+	}
+	err := s.Mutate(ctx, sid, false, func(tx pgx.Tx, record *SessionRecord) error {
+		if _, err := GetRun(ctx, tx, sid, rid); err != nil {
+			return err
+		}
+		if err := s.verifyDelivery(ctx, tx, record, rid, u); err != nil {
+			return err
+		}
+		q := db.New(tx)
+		kind := deliveryPrefix + u.PartID
+		o, err := q.FindOperation(ctx, db.FindOperationParams{SessionID: sid, RunID: &rid, Kind: kind})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		found := err == nil
+		d := &out.Attempt
+		if found {
+			if json.Unmarshal(o.Result, d) != nil || d.AttemptID != o.ID || d.Status != o.Status || d.PartID != u.PartID || d.Part != u.Part || d.Parts != u.Parts {
+				return bad
+			}
+			if preflight || u.Action == "claim" {
+				if d.Status != "failed" || d.Reason == "send_rejected" || u.AttemptID == o.ID || preflight {
+					return nil
+				}
+			} else {
+				if u.AttemptID != o.ID {
+					return bad
+				}
+				if d.Status != "sending" && d.Reason == u.Action && (u.ReplyID == nil || *u.ReplyID == d.ReplyID) {
+					return nil
+				}
+				if d.Status != "sending" && (d.Status != "uncertain" || u.Action != "receipt_verified") {
+					return bad
+				}
+			}
+		} else if !preflight && u.Action != "claim" {
+			return bad
+		}
+		if !found || u.Action == "claim" {
+			o, err = q.CreateDeliveryOperation(ctx, db.CreateDeliveryOperationParams{ID: u.AttemptID, SessionID: sid, RunID: &rid, Kind: kind, PreviousAt: o.CreatedAt})
+			if err != nil {
+				return err
+			}
+			*d = session.DeliveryAttempt{AttemptID: o.ID, PartID: u.PartID, Part: u.Part, Parts: u.Parts}
+		}
+		d.Reason = u.Action
+		switch u.Action {
+		case "claim":
+			d.Status, d.Reason = "sending", "send_unconfirmed"
+			o.AttemptedAt = new(time.Now().UTC())
+			out.Send = true
+		case "receipt_verified":
+			d.Status, d.ReplyID = "confirmed", *u.ReplyID
+		case "send_unconfirmed":
+			d.Status = "uncertain"
+		default:
+			d.Status = "failed"
+		}
+		o.Status = d.Status
+		o.Result, err = json.Marshal(d)
+		if err != nil {
+			return err
+		}
+		return SaveOperation(ctx, tx, &o)
+	})
+	if err != nil {
+		return session.DeliveryDecision{}, err
+	}
+	return out, nil
+}

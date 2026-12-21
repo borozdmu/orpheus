@@ -58,9 +58,15 @@ Service credential issue and renewal allow up to 60 seconds for the provider's
 fresh access projection, bounded by the caller's earlier deadline. This does
 not extend credential lifetimes or retry an uncertain issuance.
 The worker also provides `run.json` beside each protected service's token, with
-the current run ID and the provider-confirmed absolute deadline. Tools can check
+the current run ID and the provider-confirmed deadline. Tools can check
 the remaining time before starting a mutation and reserve time for readback.
 The metadata contains no token or access scope; cleanup removes it with the token.
+
+Ordinary corporate assignments can request a [continuous run](docs/service-credentials.md#continuous-corporate-runs).
+The connector signs the initial request. Every issuer must confirm the mode.
+While that same run is active, the worker renews short leases and refreshes
+`run.json`. Only these runs have `continuous_run: true` in that file. A renewal
+never starts a new turn or adds a new reader.
 
 Run and hook deadlines are independent of the sandbox timeout. The worker creates
 and reconnects sandboxes with a five-minute lease and renews it once per minute
@@ -123,6 +129,23 @@ Go consumers obtain the source from the Git tag: a separate binary or package
 registry upload is unnecessary. Generation happens before committing; CI rejects
 stale output instead of silently generating a different release.
 [Go module publishing](https://go.dev/doc/modules/publishing).
+
+## Mattermost delivery attempts
+
+An accepted corporate run and a posted answer have different outcomes.
+The owning connector signs each POST to
+`/api/v1/sessions/{sid}/runs/{rid}/deliveries` with the original connector key.
+It must claim each immutable part before creating a post. Only the transaction
+returning `send: true` may create it. A repeated claim, including a replay
+after a restart, cannot grant a second send. A verified native receipt settles
+the same attempt even after the execution credential expires.
+
+Read `deliveries` on the run for the latest result per part. Treat both
+`sending` and `uncertain` as unconfirmed. Keep later parts pending until a receipt
+matches. Only a proven rate limit or a failed check before sending allows
+a fresh claim. An independent part has its own identity. The session operation
+journal records technical IDs, part positions and fixed status codes. Never
+submit post text, file contents, credentials or remote error details.
 
 ## Release compatibility
 

@@ -51,10 +51,25 @@ func SignReportRequest(req *http.Request, secret string) error {
 
 const AssignmentRequestHeader = "X-Orpheus-Assignment-Request"
 
-// RetainsPermissions identifies ordinary Telegram assignments eligible to use a signed
+// RetainsPermissions identifies corporate assignments eligible to use a signed
 // request envelope. A parent witness or report carries its own authorization lifecycle.
 func (a Assignment) RetainsPermissions() bool {
 	_, parent := a.ProviderContext["mcp_parent"]
+	if a.ContinuousRun {
+		if parent || a.ReportJob != nil || a.PrivateGroup != nil || a.RunWindowSeconds != 0 || a.Author.BotID != "" {
+			return false
+		}
+		switch a.Delivery.Connector {
+		case "telegram":
+			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel") &&
+				a.Audience.Kind == "exact" && (a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
+		case "mattermost":
+			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel" || a.Agent == "finance" || a.Agent == "cxassist") &&
+				(a.Audience.Kind == "exact" && (a.Audience.ChannelType == "P" || a.Audience.ChannelType == "D" || a.Audience.ChannelType == "G") ||
+					a.Audience.Kind == "team-current" && a.Audience.ChannelType == "O")
+		}
+		return false
+	}
 	return !parent && a.ReportJob == nil && a.Agent == "mark" &&
 		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" &&
 		(a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
@@ -83,6 +98,23 @@ func SignAssignmentRequest(req *http.Request, secret string) error {
 			return errors.New("invalid assignment request route")
 		}
 	}
+	return signAssignmentBody(req, secret, path)
+}
+
+func DeliveryPath(sid, rid uuid.UUID) string {
+	return "/api/v1/sessions/" + sid.String() + "/runs/" + rid.String() + "/deliveries"
+}
+
+// SignDeliveryRequest authenticates a connector's attempt for this run only.
+func SignDeliveryRequest(req *http.Request, secret string, sid, rid uuid.UUID) error {
+	path := DeliveryPath(sid, rid)
+	if sid == uuid.Nil || rid == uuid.Nil || req.URL.Path != path {
+		return errors.New("invalid delivery route")
+	}
+	return signAssignmentBody(req, secret, path)
+}
+
+func signAssignmentBody(req *http.Request, secret, path string) error {
 	key, err := uuid.Parse(req.Header.Get("Idempotency-Key"))
 	if err != nil || key == uuid.Nil || len(secret) < 32 || req.Method != http.MethodPost ||
 		req.URL.RawPath != "" || req.URL.RawQuery != "" || req.GetBody == nil {
