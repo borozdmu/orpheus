@@ -28,12 +28,12 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	const body = `{"namespace":"mattermost/participant","external_key":"source:channel:room:thread:root","messages":[{"text":"private-text"}],"configuration":{"agent":{"profile":"default"},"sandbox":{"template":"codex"}}}`
 	run := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", body, uuid.NewString(), 202))
 	actor := agentcontract.Principal{Namespace: "mm", ID: "owner", PrincipalID: "42"}
-	a := agentcontract.Assignment{Schema: agentcontract.Version, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: "mattermost", Source: "source", Chat: "room", Thread: "root", Message: "request"}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: "P", Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC().Add(-time.Hour)}, Text: "private-text"}
+	a := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: true, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: "mattermost", Source: "source", Chat: "room", Thread: "root", Message: "request"}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: "P", Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC().Add(-time.Hour)}, Text: "private-text"}
 	if err := a.Seal(secret); err != nil {
 		t.Fatal(err)
 	}
-	s.Profiles.Services = map[string]config.Service{"kord": {Provider: &servicecredentials.Config{Protocol: agentcontract.Version, AudienceConnectors: map[string]servicecredentials.AudienceConnector{"mattermost/source": {SecretEnv: "DELIVERY_WITNESS"}}}}}
-	access, err := json.Marshal(map[string]any{"assignment": a, "invocation_id": a.InvocationID})
+	s.Profiles.Services = map[string]config.Service{"kord": {Provider: &servicecredentials.Config{Protocol: agentcontract.Version, Endpoint: "https://provider.invalid", SecretEnv: "PROVIDER_KEY", TokenFile: "~/.kord/run.token", AudienceConnectors: map[string]servicecredentials.AudienceConnector{"mattermost/source": {Endpoint: "https://connector.invalid", SecretEnv: "DELIVERY_WITNESS"}}}}}
+	access, err := json.Marshal(map[string]any{"assignment": a, "invocation_id": a.InvocationID, "subject": session.AccessSubject{Namespace: actor.Namespace, ID: actor.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +79,29 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	}
 	part, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	reply := strings.Repeat("p", 26)
+	// Even a correctly authenticated delivery client cannot turn a historical
+	// run or an altered assignment into a fresh permission to send.
+	legacy := a
+	legacy.ContinuousRun = false
+	if err := legacy.Seal(secret); err != nil {
+		t.Fatal(err)
+	}
+	tampered := a
+	tampered.Text = "changed"
+	for _, denied := range []agentcontract.Assignment{legacy, tampered} {
+		raw, err := json.Marshal(denied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Pool.Exec(ctx, "UPDATE run_service_credentials SET access_context=jsonb_set(access_context,'{assignment}', $1::jsonb) WHERE run_id=$2", raw, run.RunID); err != nil {
+			t.Fatal(err)
+		}
+		post(server, "key", secret, "claim", part, "", uuid.New(), 403)
+		post(server, "key", secret, "pre_send_check", part, "", uuid.New(), 403)
+	}
+	if _, err = s.Pool.Exec(ctx, "UPDATE run_service_credentials SET access_context=$1 WHERE run_id=$2", access, run.RunID); err != nil {
+		t.Fatal(err)
+	}
 	post(server, "wrong", secret, "claim", part, "", uuid.New(), 401)
 	post(server, "key", strings.Repeat("z", 40), "claim", part, "", uuid.New(), 403)
 	post(server, "key", secret, "receipt_verified", part, reply, uuid.New(), 422)
@@ -130,10 +153,25 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	if post(restarted, "key", secret, "claim", other, "", own, 200).Send {
 		t.Fatal("old attempt resumed")
 	}
+	// Simulate a transaction that started before the previous failed row
+	// committed, or the database wall clock moving backwards. Neither may
+	// let a second client send while the retry is in flight.
+	if _, err = s.Pool.Exec(ctx, "UPDATE operations SET created_at=clock_timestamp()+interval '1 day' WHERE id=$1", own); err != nil {
+		t.Fatal(err)
+	}
 	retry := uuid.New()
 	if !post(restarted, "key", secret, "claim", other, "", retry, 200).Send {
 		t.Fatal("rate limit blocked safe retry")
 	}
+	for range 3 {
+		wg.Go(func() {
+			d := post(restarted, "key", secret, "claim", other, "", uuid.New(), 200)
+			if d.Send || d.Attempt.AttemptID != retry {
+				t.Error("previous failure granted a second claim")
+			}
+		})
+	}
+	wg.Wait()
 	post(restarted, "key", secret, "send_rejected", other, "", retry, 200)
 	if post(restarted, "key", secret, "claim", other, "", uuid.New(), 200).Send {
 		t.Fatal("permanent failure replayed")

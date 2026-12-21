@@ -8,9 +8,55 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+const createDeliveryOperation = `-- name: CreateDeliveryOperation :one
+INSERT INTO operations AS o(id, session_id, run_id, kind, parameters, created_at)
+VALUES($1, $2, $3, $4, '{}', GREATEST(clock_timestamp(), $5::timestamptz + INTERVAL '1 microsecond'))
+RETURNING o.id, o.session_id, o.run_id, o.message_id, o.kind, o.status, o.parameters, o.result, o.attempted_at, o.created_at, o.deadline_at, o.next_check_at, o.check_attempts, o.first_error, o.abandoned_at
+`
+
+type CreateDeliveryOperationParams struct {
+	ID         uuid.UUID  `json:"id"`
+	SessionID  uuid.UUID  `json:"session_id"`
+	RunID      *uuid.UUID `json:"run_id"`
+	Kind       string     `json:"kind"`
+	PreviousAt time.Time  `json:"previous_at"`
+}
+
+// Mutate serializes inserts for the session, but now() is frozen before
+// acquiring the lock. Keep retries strictly ordered even on a clock rollback.
+func (q *Queries) CreateDeliveryOperation(ctx context.Context, arg CreateDeliveryOperationParams) (Operation, error) {
+	row := q.db.QueryRow(ctx, createDeliveryOperation,
+		arg.ID,
+		arg.SessionID,
+		arg.RunID,
+		arg.Kind,
+		arg.PreviousAt,
+	)
+	var i Operation
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.RunID,
+		&i.MessageID,
+		&i.Kind,
+		&i.Status,
+		&i.Parameters,
+		&i.Result,
+		&i.AttemptedAt,
+		&i.CreatedAt,
+		&i.DeadlineAt,
+		&i.NextCheckAt,
+		&i.CheckAttempts,
+		&i.FirstError,
+		&i.AbandonedAt,
+	)
+	return i, err
+}
 
 const deliveryAttempts = `-- name: DeliveryAttempts :many
 SELECT DISTINCT ON (o.run_id, o.kind) o.id, o.run_id, o.kind, o.status, o.parameters, o.result

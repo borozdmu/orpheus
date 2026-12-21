@@ -74,9 +74,10 @@ func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRe
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
 	cfg := s.Profiles.Services["kord"].ProviderFor(&access)
-	if err != nil || cfg == nil || a.ReportJob != nil || a.Delivery.Connector != "mattermost" ||
+	if err != nil || cfg == nil || !a.ContinuousRun || a.ReportJob != nil || a.Delivery.Connector != "mattermost" ||
 		a.InvocationID != row.InvocationID || a.InvocationID != access.InvocationID ||
 		*record.ExternalKey != a.Delivery.Source+":channel:"+a.Delivery.Chat+":thread:"+a.Delivery.Thread ||
+		s.CredentialClient.ConfirmStoredAssignment(*cfg, access, a.Confirmation.Digest) != nil ||
 		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
 		return denied
 	}
@@ -138,7 +139,7 @@ func (s *Store) RecordDelivery(ctx context.Context, sid, rid uuid.UUID, u Delive
 			return bad
 		}
 		if !found || u.Action == "claim" {
-			o, err = q.CreateOperation(ctx, db.CreateOperationParams{ID: u.AttemptID, SessionID: sid, RunID: &rid, Kind: kind, Parameters: json.RawMessage("{}")})
+			o, err = q.CreateDeliveryOperation(ctx, db.CreateDeliveryOperationParams{ID: u.AttemptID, SessionID: sid, RunID: &rid, Kind: kind, PreviousAt: o.CreatedAt})
 			if err != nil {
 				return err
 			}
