@@ -68,6 +68,12 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		state.Context = *a.AccessContext
 		state.Entries[code] = servicecredentials.Entry{Config: *cfg, Grant: grant}
 	}
+	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
+		task, err := agentcontract.Decode(*a.AccessContext.Assignment)
+		if err != nil || task.ContinuousRun && !state.ContinuousRun() {
+			return state, session.Problem(403, "assignment_request_unconfirmed", "The assignment was not confirmed by every selected provider.")
+		}
+	}
 	return state, nil
 }
 func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionRecord, a Admission, state servicecredentials.State) error {

@@ -58,9 +58,14 @@ Service credential issue and renewal allow up to 60 seconds for the provider's
 fresh access projection, bounded by the caller's earlier deadline. This does
 not extend credential lifetimes or retry an uncertain issuance.
 The worker also provides `run.json` beside each protected service's token, with
-the current run ID and the provider-confirmed absolute deadline. Tools can check
+the current run ID and the provider-confirmed deadline. Tools can check
 the remaining time before starting a mutation and reserve time for readback.
 The metadata contains no token or access scope; cleanup removes it with the token.
+
+Ordinary corporate assignments can request a [continuous run](docs/service-credentials.md#continuous-corporate-runs).
+The connector signs the initial request. Every issuer must confirm the mode.
+While that same run is active, the worker renews short leases and refreshes
+`run.json`. A renewal never starts a new turn or adds a new reader.
 
 Run and hook deadlines are independent of the sandbox timeout. The worker creates
 and reconnects sandboxes with a five-minute lease and renews it once per minute

@@ -97,13 +97,15 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		}
 		if kind == "start" && current.ExecutionStartedAt == nil {
 			now := time.Now().UTC()
-			deadline := executionDeadline(now, record.Configuration.Public.Limits.RunTimeoutSeconds, credentials, e.Store.Settings)
-			current.DeadlineAt = &deadline
-			if !now.Before(deadline) {
-				current.CancelRequestedAt = &now
-				current.StopReason = new("run_timeout")
-				current.Status = session.Cancelling
-				return store.PublishRun(ctx, tx, r, &current)
+			if !credentials.ContinuousRun() {
+				deadline := executionDeadline(now, record.Configuration.Public.Limits.RunTimeoutSeconds, credentials, e.Store.Settings)
+				current.DeadlineAt = &deadline
+				if !now.Before(deadline) {
+					current.CancelRequestedAt = &now
+					current.StopReason = new("run_timeout")
+					current.Status = session.Cancelling
+					return store.PublishRun(ctx, tx, r, &current)
+				}
 			}
 			current.ExecutionStartedAt = &now
 			current.Phase = new("agent")

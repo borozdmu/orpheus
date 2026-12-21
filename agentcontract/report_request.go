@@ -51,10 +51,25 @@ func SignReportRequest(req *http.Request, secret string) error {
 
 const AssignmentRequestHeader = "X-Orpheus-Assignment-Request"
 
-// RetainsPermissions identifies ordinary Telegram assignments eligible to use a signed
+// RetainsPermissions identifies corporate assignments eligible to use a signed
 // request envelope. A parent witness or report carries its own authorization lifecycle.
 func (a Assignment) RetainsPermissions() bool {
 	_, parent := a.ProviderContext["mcp_parent"]
+	if a.ContinuousRun {
+		if parent || a.ReportJob != nil || a.PrivateGroup != nil || a.RunWindowSeconds != 0 || a.Author.BotID != "" {
+			return false
+		}
+		switch a.Delivery.Connector {
+		case "telegram":
+			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel") &&
+				a.Audience.Kind == "exact" && (a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
+		case "mattermost":
+			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel" || a.Agent == "finance" || a.Agent == "cxassist") &&
+				(a.Audience.Kind == "exact" && (a.Audience.ChannelType == "P" || a.Audience.ChannelType == "D" || a.Audience.ChannelType == "G") ||
+					a.Audience.Kind == "team-current" && a.Audience.ChannelType == "O")
+		}
+		return false
+	}
 	return !parent && a.ReportJob == nil && a.Agent == "mark" &&
 		a.Delivery.Connector == "telegram" && a.Audience.Kind == "exact" &&
 		(a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")

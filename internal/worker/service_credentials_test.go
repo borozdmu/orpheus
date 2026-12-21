@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
@@ -35,6 +36,121 @@ func workerCredentials(t *testing.T, s *store.Store, a session.Acceptance, grant
 	}
 	return state
 }
+func TestContinuousWorkerKeepsOneTurnAndPublishesRenewals(t *testing.T) {
+	s, r, a, e := setup(t)
+	key := strings.Repeat("x", 40)
+	t.Setenv("WORKER_PROVIDER_KEY", key)
+	var renewals atomic.Int32
+	var refused atomic.Bool
+	now := time.Now().UTC()
+	grant := servicecredentials.Grant{ContinuousRun: true, CredentialID: "lease", AccessToken: "test-private", ScopeKey: "scope",
+		ExpiresAt: now.Add(290 * time.Second), RunExpiresAt: now.Add(1190 * time.Second)}
+	renewed := grant
+	renewed.ExpiresAt = renewed.ExpiresAt.Add(5 * time.Second)
+	renewed.RunExpiresAt = renewed.RunExpiresAt.Add(5 * time.Second)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var input map[string]any
+		_ = json.NewDecoder(req.Body).Decode(&input)
+		if input["operation"] != "renew" {
+			t.Error("unexpected re-admission")
+			w.WriteHeader(403)
+			return
+		}
+		renewals.Add(1)
+		if refused.Load() {
+			w.WriteHeader(403)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(renewed)
+	}))
+	defer srv.Close()
+	cfg := servicecredentials.Config{Endpoint: srv.URL, Protocol: agentcontract.Version, SecretEnv: "WORKER_PROVIDER_KEY",
+		AudienceEndpoint: srv.URL + "/audience", AudienceSecretEnv: "WORKER_PROVIDER_KEY", TokenFile: "~/.kord/run.token"}
+	s.CredentialClient = servicecredentials.Client{HTTP: srv.Client()}
+	state := workerCredentials(t, s, a, grant, cfg)
+	user := agentcontract.Principal{Namespace: "mm", ID: "person", PrincipalID: "5"}
+	task := agentcontract.Assignment{Schema: agentcontract.Version, InvocationID: state.Context.InvocationID, ContinuousRun: true,
+		Agent: "finance", Author: user, Readers: []agentcontract.Principal{user}, Text: "task",
+		Delivery:     agentcontract.Route{Connector: "mattermost", Source: "test", Chat: "room", Thread: "thread", Message: "post"},
+		Audience:     agentcontract.Audience{Kind: "exact", Instance: "https://test.invalid", ChannelID: "room", ChannelType: "P", Complete: true},
+		Confirmation: agentcontract.Confirmation{ObservedAt: now.Add(-3 * time.Hour), Epoch: 1, Revision: "version"}}
+	if err := task.Seal(key); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Context.Assignment = new(json.RawMessage(raw))
+	state.Context.Subject = session.AccessSubject{Namespace: user.Namespace, ID: user.ID}
+	state.RetainedAssignment = true
+	save := func() {
+		if err := s.SaveServiceCredentials(t.Context(), a.SessionID, a.RunID, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	var deadlines []time.Time
+	keys := 0
+	r.credentialWrite = func(path string, data []byte) error {
+		if strings.HasSuffix(path, "/run.token") {
+			keys++
+			return nil
+		}
+		var metadata credentialMetadata
+		if err := json.Unmarshal(data, &metadata); err != nil {
+			return err
+		}
+		deadlines = append(deadlines, metadata.RunExpiresAt)
+		return nil
+	}
+	r.credentialCommands = func(command string) ([]byte, error) {
+		if strings.Contains(command, "mktemp") {
+			return []byte("/home/template/.kord/.run.fixture"), nil
+		}
+		return []byte("/home/template/workspace"), nil
+	}
+	tick(t, e)
+	run, err := s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || run.DeadlineAt != nil || r.starts != 1 || keys != 1 {
+		t.Fatal("unexpected first dispatch", err, run.DeadlineAt, r.starts, keys)
+	}
+	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest); err != nil {
+		t.Fatal(err)
+	}
+	// Advance the persisted lease into its normal renewal period without
+	// sleeping. The worker must refresh metadata without sending another turn.
+	nearExpiry := func() {
+		short := grant
+		short.ExpiresAt = now.Add(40 * time.Second)
+		short.RunExpiresAt = now.Add(940 * time.Second)
+		state.Entries["kord"] = servicecredentials.Entry{Config: cfg, Grant: short}
+		save()
+	}
+	nearExpiry()
+	tick(t, e)
+	if r.starts != 1 || keys != 1 || renewals.Load() != 1 || len(deadlines) != 2 || !deadlines[1].Equal(renewed.RunExpiresAt) {
+		t.Fatal("renewal changed work or metadata", r.starts, keys, renewals.Load(), deadlines)
+	}
+	e.Disconnect()
+	e = executor(a.SessionID, s, r)
+	t.Cleanup(e.Disconnect)
+	tick(t, e)
+	if r.starts != 1 || renewals.Load() != 1 || keys != 2 {
+		t.Fatal("restart replayed work")
+	}
+	refused.Store(true)
+	nearExpiry()
+	tick(t, e)
+	run, err = s.Run(t.Context(), a.SessionID, a.RunID)
+	if err != nil || run.Status != session.Failed || run.Error == nil || run.Error.Code != "service_credentials_expired" || r.starts != 1 {
+		t.Fatal("refusal did not stop the original task", run, err)
+	}
+	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest); err == nil {
+		t.Fatal("terminal invocation confirmed")
+	}
+}
+
 func TestWorkerCredentialLifecycle(t *testing.T) {
 	s, r, a, e := setup(t)
 	t.Setenv("WORKER_PROVIDER_KEY", strings.Repeat("k", 32))

@@ -62,6 +62,19 @@ func TestCredentialFileAtomicPermissionsAndCleanup(t *testing.T) {
 		}
 	}
 	checkMetadata(runID, invocationID, deadline)
+	previous, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Grant.RunExpiresAt = deadline.Add(4 * time.Minute)
+	if err := e.publishCredential(t.Context(), runID, invocationID, entry, true); err != nil {
+		t.Fatal(err)
+	}
+	checkMetadata(runID, invocationID, entry.Grant.RunExpiresAt)
+	current, err := os.Stat(target)
+	if err != nil || !os.SameFile(previous, current) {
+		t.Fatal("renewal replaced the credential")
+	}
 	entry.Grant.AccessToken = "second-private"
 	runID, invocationID = uuid.New(), uuid.New()
 	entry.Grant.RunExpiresAt = deadline.Add(5 * time.Minute)
