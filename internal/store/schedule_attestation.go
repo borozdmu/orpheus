@@ -32,8 +32,7 @@ func (s *Store) VerifyScheduleEnvelope(cfg servicecredentials.Config, a agentcon
 }
 
 func scheduleSessionConfigDigest(record SessionRecord) (string, error) {
-	// The resolved configuration and its separately encrypted environment are
-	// immutable for a session; neither may be replaced for a continuation.
+	// Include the complete effective hooks, even across approved replacements.
 	raw, err := json.Marshal(struct {
 		Configuration     any
 		EnvCiphertext     *string
@@ -114,30 +113,61 @@ func scheduleActorChanged() error {
 	return session.Problem(409, "schedule_actor_changed", "Start a fresh signed session for this actor. Do not copy the existing sandbox or its history.")
 }
 
-// A plain session stays on the legacy route. A protected first admission cannot
-// be adopted or appended to through an unsigned route, even with equal scope.
-func (s *Store) checkScheduleSessionAdmission(ctx context.Context, q db.DBTX, record SessionRecord, a Admission) error {
+// An unsigned session cannot acquire schedule authority or vice versa.
+// Return the original programs only from verified, sealed run state.
+func (s *Store) scheduleAdmissionOrigin(ctx context.Context, q db.DBTX, record SessionRecord, a Admission) (*servicecredentials.ScheduleOriginScripts, error) {
 	first, err := db.New(q).FirstSessionRun(ctx, record.ID)
 	if errors.Is(err, pgx.ErrNoRows) && a.ScheduleProof != nil {
-		return scheduleSessionStale()
+		return nil, scheduleSessionStale()
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	original, err := s.credentials(ctx, q, record.ID, first.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if original.ScheduleProof == nil {
 		if a.ScheduleProof != nil {
-			return scheduleSessionStale()
+			return nil, scheduleSessionStale()
 		}
-		return nil
+		return nil, nil
 	}
 	if a.ScheduleProof == nil || a.RunID != uuid.Nil || a.AccessContext == nil {
-		return scheduleAdmissionDenied()
+		return nil, scheduleAdmissionDenied()
 	}
-	return s.compareScheduleOwner(original, first.ID, record, *a.AccessContext, a.RetainAssignment, a.ScheduleProof, false)
+	// Validate the live pair against the last sealed run before using any
+	// historical bytes to verify the first one. This also rejects a direct
+	// restoration of a previously valid pair without an approved transition.
+	last, err := db.New(q).LastSessionRun(ctx, record.ID)
+	if err != nil {
+		return nil, err
+	}
+	var initial *servicecredentials.ScheduleOriginScripts
+	if last.ID != first.ID {
+		previous, err := s.credentials(ctx, q, record.ID, last.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !s.validScheduleProof(previous, record, record.ID, last.ID) {
+			return nil, scheduleSessionStale()
+		}
+		initial = previous.OriginScripts
+	}
+	if err := s.compareScheduleOwner(original, first.ID, initialScheduleRecord(record, initial), *a.AccessContext, a.RetainAssignment, a.ScheduleProof, false); err != nil {
+		return nil, err
+	}
+	return initial, nil
+}
+
+// Only the verification copy sees the original pair. All other fields,
+// including the encrypted environment, must still match the first receipt.
+func initialScheduleRecord(record SessionRecord, pair *servicecredentials.ScheduleOriginScripts) SessionRecord {
+	if pair != nil {
+		record.Configuration.Public.Hooks.BeforeRun = &pair.BeforeRun
+		record.Configuration.Public.Hooks.AfterRun = &pair.AfterRun
+	}
+	return record
 }
 
 func sameScheduleRoster[T comparable](a, b []T) bool {
@@ -246,7 +276,7 @@ func (s *Store) verifyScheduleSessionOrigin(ctx context.Context, q db.DBTX, reco
 	if err != nil {
 		return err
 	}
-	return s.compareScheduleOwner(origin, first.ID, record, state.Context, state.RetainedAssignment, p, historical)
+	return s.compareScheduleOwner(origin, first.ID, initialScheduleRecord(record, state.OriginScripts), state.Context, state.RetainedAssignment, p, historical)
 }
 
 // VerifyWorkerRetainedSchedule checks the active stored grant and current

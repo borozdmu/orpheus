@@ -177,7 +177,16 @@ type Entry struct {
 	Config Config `json:"config"`
 	Grant  Grant  `json:"grant"`
 }
+
+// ScheduleOriginScripts is local to the sealed run state. It reconstructs
+// the first receipt after an approved replacement, never an executable hook.
+type ScheduleOriginScripts struct {
+	BeforeRun string `json:"before_run"`
+	AfterRun  string `json:"after_run"`
+}
+
 type State struct {
+	OriginScripts      *ScheduleOriginScripts  `json:"schedule_origin_scripts,omitzero"`
 	ScheduleProof      *ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
 	RetainedAssignment bool                    `json:"retained_assignment,omitzero"`
 	Context            session.AccessContext   `json:"context"`

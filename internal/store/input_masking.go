@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/inputmasker"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
 func (a *Admission) normalize() {
@@ -42,14 +44,24 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 		return session.Acceptance{}, err
 	}
 	if a.Create == nil {
-		record, err := GetSession(ctx, s.Pool, a.SessionID, false)
-		if err != nil {
-			return session.Acceptance{}, err
+		// A concurrent script transition commits the new configuration and
+		// its receipt together. Read both from the same preflight snapshot.
+		load := func(q db.DBTX) error {
+			record, err := GetSession(ctx, q, a.SessionID, false)
+			if err != nil {
+				return err
+			}
+			a.policySession = &record
+			_, err = s.scheduleAdmissionOrigin(ctx, q, record, a)
+			return err
 		}
-		a.policySession = &record
-		// Check before private-group continuation validation, credential issue,
-		// masking or replay, so an authenticated actor change is definite.
-		if err := s.checkScheduleSessionAdmission(ctx, s.Pool, record, a); err != nil {
+		var err error
+		if a.ScheduleProof != nil {
+			err = s.Snapshot(ctx, func(tx pgx.Tx) error { return load(tx) })
+		} else {
+			err = load(s.Pool)
+		}
+		if err != nil {
 			return session.Acceptance{}, err
 		}
 	}

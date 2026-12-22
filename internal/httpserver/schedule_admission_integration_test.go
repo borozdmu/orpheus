@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -281,6 +282,164 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}
 		return out
 	}
+	// Both signatures cover the same bytes. An approved hook change is a
+	// continuation, never an invitation to start a second sandbox.
+	{
+		oldBefore, oldAfter := "#!/bin/sh\n# prepare\n", "#!/bin/sh\n# collect\n"
+		newBefore, newAfter := "#!/bin/sh\n# prepare v2\n", "#!/bin/sh\n# collect v2\n"
+		hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
+		change := session.FileScripts{ExpectedBeforeRunSHA256: hash(oldBefore), ExpectedAfterRunSHA256: hash(oldAfter), BeforeRun: newBefore, AfterRun: newAfter}
+		reverse := session.FileScripts{ExpectedBeforeRunSHA256: hash(newBefore), ExpectedAfterRunSHA256: hash(newAfter), BeforeRun: oldBefore, AfterRun: oldAfter}
+		approve := func(c session.FileScripts) config.FileScriptUpdate {
+			return config.FileScriptUpdate{Connector: "telegram", PreviousBeforeRunSHA256: c.ExpectedBeforeRunSHA256, PreviousAfterRunSHA256: c.ExpectedAfterRunSHA256, BeforeRunSHA256: hash(c.BeforeRun), AfterRunSHA256: hash(c.AfterRun)}
+		}
+		s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{approve(change)}
+		task := a
+		task.Delivery.Thread = uuid.NewString()
+		request := func(sid uuid.UUID, scripts *session.FileScripts) func() *http.Request {
+			task.InvocationID = uuid.New()
+			task.Delivery.Message = fmt.Sprint(issueCalls.Load() + 1000)
+			if err := task.Seal(secret); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			access := body["access_context"].(session.AccessContext)
+			access.InvocationID, access.Assignment = task.InvocationID, new(json.RawMessage(raw))
+			binding := b
+			binding.InvocationID, binding.AssignmentDigest = task.InvocationID.String(), task.Confirmation.Digest
+			wire := map[string]any{"messages": body["messages"], "access_context": access, "schedule_agent_binding": binding}
+			if sid == uuid.Nil {
+				cfg := maps.Clone(body["configuration"].(map[string]any))
+				cfg["hooks"] = session.HooksInput{BeforeRun: &oldBefore, AfterRun: &oldAfter}
+				wire["allow_multiple_runs"], wire["configuration"] = true, cfg
+				wire["namespace"], wire["external_key"] = "telegram/test", task.Delivery.Thread
+			}
+			if scripts != nil {
+				wire["file_scripts"] = scripts
+			}
+			data, err := json.Marshal(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := uuid.NewString()
+			return func() *http.Request {
+				r := mk(data, id)
+				if sid != uuid.Nil {
+					r.URL.Path += "/" + sid.String() + "/runs"
+				}
+				if err := agentcontract.SignAssignmentRequest(r, secret); err != nil {
+					t.Fatal(err)
+				}
+				if err := agentcontract.SignScheduleRequest(r, scheduleSecret); err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+		}
+		start := func(sid uuid.UUID, scripts *session.FileScripts) session.Acceptance {
+			r := request(sid, scripts)
+			before := issueCalls.Load()
+			accepted := decodeHTTP[session.Acceptance](t, send(r(), 202))
+			if replay := decodeHTTP[session.Acceptance](t, send(r(), 202)); replay != accepted || issueCalls.Load() != before+1 || sid != uuid.Nil && accepted.SessionID != sid {
+				t.Fatal("lost response repeated admission")
+			}
+			return accepted
+		}
+		first := start(uuid.Nil, nil)
+		sid := first.SessionID
+		original, err := db.New(s.Pool).GetServiceCredentials(t.Context(), first.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finishFileRun(t, s, first)
+		bad := change
+		bad.AfterRun += "# edited"
+		send(request(sid, &bad)(), 403)
+		unsignedChange := request(sid, &change)()
+		unsignedChange.Header.Del(agentcontract.ScheduleRequestHeader)
+		send(unsignedChange, 403)
+		next := start(sid, &change)
+		saved, err := s.ServiceCredentials(t.Context(), sid, next.RunID)
+		if err != nil || !saved.RetainedAssignment || saved.ScheduleProof == nil || saved.Context.InvocationID != task.InvocationID || saved.ScheduleProof.Binding.AssignmentDigest != task.Confirmation.Digest {
+			t.Fatal("lost signed assignment")
+		}
+		if err := s.Mutate(t.Context(), sid, false, func(tx pgx.Tx, rec *store.SessionRecord) error {
+			run, err := store.GetRun(t.Context(), tx, sid, next.RunID)
+			if err != nil {
+				return err
+			}
+			run.Status = session.Running
+			return store.PublishRun(t.Context(), tx, rec, &run)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		probe := store.LocalScheduleSnapshotRequest{RequestID: uuid.New(), Challenge: [32]byte{1}, Purpose: store.LocalScheduleAssignmentSnapshotPurpose, InvocationID: task.InvocationID, CredentialID: saved.Entries["kord"].Grant.CredentialID, AssignmentDigest: task.Confirmation.Digest}
+		probe.CredentialProof = fixtureCredentialProof(probe, saved.Entries["kord"].Grant.AccessToken)
+		snapshot, err := s.SnapshotLocalScheduleAssignment(t.Context(), probe)
+		if err != nil || !snapshot.LocalRetained || snapshot.OperatorBinding != saved.ScheduleProof.Binding || snapshot.Delivery.Actor != (store.ScheduleSubject{Namespace: actor.Namespace, ID: actor.ID, PrincipalID: actor.PrincipalID}) {
+			t.Fatal("lost enrolled owner or assignment", err)
+		}
+		// The script transition must not mask changes to any other setting.
+		setMulti := func(enabled bool) {
+			if _, err := s.Pool.Exec(t.Context(), "UPDATE sessions SET allow_multiple_runs=$2 WHERE id=$1", sid, enabled); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setMulti(false)
+		if _, err := s.SnapshotLocalScheduleAssignment(t.Context(), probe); err == nil {
+			t.Fatal("changed session configuration accepted")
+		}
+		setMulti(true)
+		finishFileRun(t, s, next)
+		// A direct restoration of the *valid first pair* must still fail
+		// against the latest receipt, before issuing another grant.
+		write := func(before, after string) {
+			if err := db.New(s.Pool).RefreshSessionFileScripts(t.Context(), db.RefreshSessionFileScriptsParams{ID: sid, BeforeRun: before, AfterRun: after}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := issueCalls.Load()
+		write(oldBefore, oldAfter)
+		send(request(sid, nil)(), 409)
+		if issueCalls.Load() != before {
+			t.Fatal("unconfirmed rollback reached issuer")
+		}
+		write(newBefore, newAfter)
+		finishFileRun(t, s, start(sid, nil))
+		send(request(sid, &reverse)(), 403)
+		s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{approve(reverse)}
+		// Fail the last write. Neither the restored pair nor a run may commit.
+		if _, err := s.Pool.Exec(t.Context(), "ALTER TABLE idempotency_keys ADD CONSTRAINT fixture_failure CHECK (operation <> 'run') NOT VALID"); err != nil {
+			t.Fatal(err)
+		}
+		send(request(sid, &reverse)(), 503)
+		if _, err := s.Pool.Exec(t.Context(), "ALTER TABLE idempotency_keys DROP CONSTRAINT fixture_failure"); err != nil {
+			t.Fatal(err)
+		}
+		checkPair := func(before, after string, wantRuns int) {
+			t.Helper()
+			current, err := store.GetSession(t.Context(), s.Pool, sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := current.Configuration.Public.Hooks
+			if h.BeforeRun == nil || h.AfterRun == nil || *h.BeforeRun != before || *h.AfterRun != after || current.NextRunNumber != wantRuns+1 {
+				t.Fatal("unexpected programs or extra run")
+			}
+		}
+		checkPair(newBefore, newAfter, 3)
+		finishFileRun(t, s, start(sid, &reverse))
+		s.Profiles.FileScriptUpdates = nil
+		checkPair(oldBefore, oldAfter, 4)
+		unchanged, err := db.New(s.Pool).GetServiceCredentials(t.Context(), first.RunID)
+		if err != nil || unchanged.Ciphertext != original.Ciphertext {
+			t.Fatal("first sealed assignment was rewritten")
+		}
+	}
+
 	unsigned := mk(encoded, key)
 	send(unsigned, 403)
 	bearerSigned := mk(encoded, uuid.NewString())

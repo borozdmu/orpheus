@@ -822,7 +822,8 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			}
 		}
 		if a.Create == nil {
-			if err := s.checkScheduleSessionAdmission(ctx, tx, record, a); err != nil {
+			credentials.OriginScripts, err = s.scheduleAdmissionOrigin(ctx, tx, record, a)
+			if err != nil {
 				return err
 			}
 		}
@@ -873,8 +874,17 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				return err
 			}
 			if a.FileScripts != nil {
+				previous := record.Configuration.Public.Hooks
 				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
 					return err
+				}
+				// Save only after the pinned transition and the locked pair check.
+				// A verified return to the first pair needs no historical copy.
+				if credentials.ScheduleProof != nil && credentials.OriginScripts == nil {
+					credentials.OriginScripts = &servicecredentials.ScheduleOriginScripts{BeforeRun: *previous.BeforeRun, AfterRun: *previous.AfterRun}
+				}
+				if pair := credentials.OriginScripts; pair != nil && *hooks.BeforeRun == pair.BeforeRun && *hooks.AfterRun == pair.AfterRun {
+					credentials.OriginScripts = nil
 				}
 			}
 			if !record.SlotReserved {

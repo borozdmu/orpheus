@@ -39,6 +39,13 @@ credential transaction. Exact retries return the same acceptance only while
 the stored proof still validates. A continued run requires its own new signed
 assignment and idempotency key.
 
+An [approved file script update](../README.md#refresh-file-scripts-on-the-next-run)
+keeps the original signed assignment. Core checks the live configuration against
+the last sealed run and the original configuration against the first receipt.
+While the scripts differ, each new encrypted run record retains the first pair
+for verification only. The worker executes the current pair. Restoring the
+first pair requires a separately approved reverse update.
+
 A verified schedule continuation against a legacy session (or a session with
 an obsolete receipt) returns `409 schedule_session_stale`. Do not retry that
 request against the old session. Use a fresh signed `CreateSession` with the
