@@ -1246,9 +1246,33 @@ components:
                 - workspace
             title: SandboxState
             type: object
+        FileScripts:
+            description: Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+            type: object
+            additionalProperties: false
+            properties:
+                expected_before_run_sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                expected_after_run_sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                before_run:
+                    type: string
+                    minLength: 1
+                after_run:
+                    type: string
+                    minLength: 1
+            required:
+                - expected_before_run_sha256
+                - expected_after_run_sha256
+                - before_run
+                - after_run
         CreateRun:
             additionalProperties: false
             properties:
+                file_scripts:
+                    $ref: '#/components/schemas/FileScripts'
                 model_profile:
                     type: string
                     minLength: 1
@@ -1303,6 +1327,13 @@ components:
             type: object
         Session:
             properties:
+                file_script_refresh:
+                    description: The server understands CreateRun.file_scripts. This does not authorize a particular transition.
+                    type: boolean
+                file_script_before_run_sha256:
+                    description: SHA-256 of the current connector program alone, excluding frozen service installers. For version comparison only. Use the complete before_run string for expected_before_run_sha256.
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
                 allow_multiple_runs:
                     description: Immutable policy allowing subsequent runs. False means the sandbox is deleted after the first run terminates; session history remains available.
                     type: boolean
@@ -1360,6 +1391,7 @@ components:
                 status:
                     $ref: '#/components/schemas/RunStatus'
             required:
+                - file_script_refresh
                 - allow_multiple_runs
                 - usage
                 - phase

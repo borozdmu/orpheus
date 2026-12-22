@@ -46,14 +46,21 @@ func appendServiceBeforeRun(hooks session.HooksConfiguration, services []session
 		return hooks, nil
 	}
 
+	return combineBeforeRun(hooks, scripts)
+}
+
+const serviceHookHeader = "#!/bin/sh\nset -eu\numask 077\ndirectory=$(mktemp -d \"${TMPDIR:-/tmp}/orpheus-service-hooks.XXXXXXXX\")\ntrap 'rm -rf -- \"$directory\"' EXIT\n"
+const serviceHookStart = "printf '%s' '"
+
+func combineBeforeRun(hooks session.HooksConfiguration, scripts []string) (session.HooksConfiguration, error) {
 	// Preserve each program's shebang and exact bytes. A Python installer cannot
 	// be concatenated into a caller's shell program. No command is evaluated by
 	// the orchestrator; the existing sandbox hook runner executes this snapshot.
 	var script strings.Builder
-	script.WriteString("#!/bin/sh\nset -eu\numask 077\ndirectory=$(mktemp -d \"${TMPDIR:-/tmp}/orpheus-service-hooks.XXXXXXXX\")\ntrap 'rm -rf -- \"$directory\"' EXIT\n")
+	script.WriteString(serviceHookHeader)
 	for index, text := range scripts {
 		file := "\"$directory/" + strconv.Itoa(index) + "\""
-		script.WriteString("printf '%s' '")
+		script.WriteString(serviceHookStart)
 		script.WriteString(base64.StdEncoding.EncodeToString([]byte(text)))
 		script.WriteString("' | base64 -d >" + file + "\nchmod 700 " + file + "\n" + file + "\n")
 	}

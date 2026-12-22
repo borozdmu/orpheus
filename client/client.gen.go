@@ -1344,6 +1344,9 @@ type CreateRun struct {
 	// EnvFrom Allowlisted orchestrator environment variable names available only to this run's before_run and after_run hooks. Resolved before each hook; override session sources and are never passed to the harness, after_create, or before_remove.
 	EnvFrom *[]string `json:"env_from,omitempty"`
 
+	// FileScripts Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+	FileScripts *FileScripts `json:"file_scripts,omitempty"`
+
 	// InputFingerprint Opaque input snapshot version for this run; does not deduplicate requests. Opaque identifier, 1–256 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
 	InputFingerprint *string `json:"input_fingerprint,omitempty"`
 
@@ -1474,6 +1477,14 @@ type EventPage struct {
 	HasMore    bool    `json:"has_more"`
 	Items      []Event `json:"items"`
 	NextCursor string  `json:"next_cursor"`
+}
+
+// FileScripts Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+type FileScripts struct {
+	AfterRun                string `json:"after_run"`
+	BeforeRun               string `json:"before_run"`
+	ExpectedAfterRunSha256  string `json:"expected_after_run_sha256"`
+	ExpectedBeforeRunSha256 string `json:"expected_before_run_sha256"`
 }
 
 // HistoryPage defines model for HistoryPage.
@@ -1821,9 +1832,15 @@ type Session struct {
 	Error             *Error        `json:"error"`
 
 	// ExternalKey Source-qualified external object key; not unique across sessions. Opaque identifier, 1–512 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
-	ExternalKey  *string            `json:"external_key"`
-	FinalMessage *Message           `json:"final_message"`
-	ID           openapi_types.UUID `json:"id"`
+	ExternalKey *string `json:"external_key"`
+
+	// FileScriptBeforeRunSha256 SHA-256 of the current connector program alone, excluding frozen service installers. For version comparison only. Use the complete before_run string for expected_before_run_sha256.
+	FileScriptBeforeRunSha256 *string `json:"file_script_before_run_sha256,omitempty"`
+
+	// FileScriptRefresh The server understands CreateRun.file_scripts. This does not authorize a particular transition.
+	FileScriptRefresh bool               `json:"file_script_refresh"`
+	FinalMessage      *Message           `json:"final_message"`
+	ID                openapi_types.UUID `json:"id"`
 
 	// LastRunCreatedAt Creation time of the latest run, not the last activity time.
 	LastRunCreatedAt time.Time          `json:"last_run_created_at"`

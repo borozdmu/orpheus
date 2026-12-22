@@ -29,6 +29,13 @@ WHERE s.id = ANY(sqlc.arg(session_ids)::uuid[]);
 -- name: AdvisoryLock :exec
 SELECT pg_advisory_xact_lock(sqlc.arg(lock_key)::bigint);
 
+-- name: RefreshSessionFileScripts :exec
+UPDATE sessions
+SET configuration = jsonb_set(
+    jsonb_set(configuration, '{public,hooks,before_run}', to_jsonb(sqlc.arg(before_run)::text), false),
+    '{public,hooks,after_run}', to_jsonb(sqlc.arg(after_run)::text), false)
+WHERE id = sqlc.arg(id);
+
 -- name: SaveSession :exec
 UPDATE sessions
 SET sandbox_state = $2,
