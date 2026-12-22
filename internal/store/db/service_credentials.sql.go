@@ -403,6 +403,80 @@ func (q *Queries) ReportInvocationRun(ctx context.Context, invocationID uuid.UUI
 	return i, err
 }
 
+const scheduleRollbackGrants = `-- name: ScheduleRollbackGrants :many
+SELECT r.session_id, r.number, c.run_id, c.invocation_id, c.access_context, c.scopes, c.ciphertext, c.revoked_at, c.schedule_cleanup_retry_at, c.revocation_retry_at
+FROM runs r JOIN run_service_credentials c ON c.run_id = r.id
+WHERE (r.session_id, r.number) > ($1::uuid, $2::int)
+ORDER BY r.session_id, r.number
+LIMIT 100
+`
+
+type ScheduleRollbackGrantsParams struct {
+	AfterSession uuid.UUID `json:"after_session"`
+	AfterNumber  int       `json:"after_number"`
+}
+
+type ScheduleRollbackGrantsRow struct {
+	SessionID            uuid.UUID            `json:"session_id"`
+	Number               int                  `json:"number"`
+	RunServiceCredential RunServiceCredential `json:"run_service_credential"`
+}
+
+// Read every sealed state, even when the public projection has no assignment.
+func (q *Queries) ScheduleRollbackGrants(ctx context.Context, arg ScheduleRollbackGrantsParams) ([]ScheduleRollbackGrantsRow, error) {
+	rows, err := q.db.Query(ctx, scheduleRollbackGrants, arg.AfterSession, arg.AfterNumber)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScheduleRollbackGrantsRow{}
+	for rows.Next() {
+		var i ScheduleRollbackGrantsRow
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Number,
+			&i.RunServiceCredential.RunID,
+			&i.RunServiceCredential.InvocationID,
+			&i.RunServiceCredential.AccessContext,
+			&i.RunServiceCredential.Scopes,
+			&i.RunServiceCredential.Ciphertext,
+			&i.RunServiceCredential.RevokedAt,
+			&i.RunServiceCredential.ScheduleCleanupRetryAt,
+			&i.RunServiceCredential.RevocationRetryAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scheduleRollbackUnsettled = `-- name: ScheduleRollbackUnsettled :one
+SELECT EXISTS (
+    SELECT FROM run_service_credentials c
+    LEFT JOIN runs r ON r.id = c.run_id
+    LEFT JOIN sessions s ON s.id = r.session_id
+    WHERE s.id IS NULL OR r.number < 1 OR r.status NOT IN ('completed','failed','cancelled')
+       OR c.revoked_at IS NULL OR c.revocation_retry_at IS NOT NULL
+       OR c.schedule_cleanup_retry_at IS NOT NULL
+) OR EXISTS (
+    SELECT FROM runs r LEFT JOIN run_service_credentials c ON c.run_id = r.id
+    GROUP BY r.session_id HAVING count(c.run_id) > 0 AND count(c.run_id) <> count(*)
+) AS unsettled
+`
+
+// A session can have no provider at all. Once it has a grant, a missing
+// run's grant cannot prove that the original session was unprotected.
+func (q *Queries) ScheduleRollbackUnsettled(ctx context.Context) (*bool, error) {
+	row := q.db.QueryRow(ctx, scheduleRollbackUnsettled)
+	var unsettled *bool
+	err := row.Scan(&unsettled)
+	return unsettled, err
+}
+
 const updateServiceCredentials = `-- name: UpdateServiceCredentials :exec
 UPDATE run_service_credentials SET ciphertext = $2 WHERE run_id = $1
 `

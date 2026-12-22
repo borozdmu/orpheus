@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|serve-shared|worker|migrate|healthcheck|accept-run-publication|release-run-publication|generate-schedule-key>")
+		_, err := fmt.Fprintln(out, "Usage: orpheus <serve|serve-shared|worker|migrate|healthcheck|accept-run-publication|release-run-publication|generate-schedule-key|check-schedule-rollback>")
 		return err
 	}
 	if args[0] == "accept-run-publication" || args[0] == "release-run-publication" {

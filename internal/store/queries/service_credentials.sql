@@ -1,6 +1,29 @@
 -- name: GetServiceCredentials :one
 SELECT * FROM run_service_credentials WHERE run_id = $1;
 
+-- name: ScheduleRollbackUnsettled :one
+-- A session can have no provider at all. Once it has a grant, a missing
+-- run's grant cannot prove that the original session was unprotected.
+SELECT EXISTS (
+    SELECT FROM run_service_credentials c
+    LEFT JOIN runs r ON r.id = c.run_id
+    LEFT JOIN sessions s ON s.id = r.session_id
+    WHERE s.id IS NULL OR r.number < 1 OR r.status NOT IN ('completed','failed','cancelled')
+       OR c.revoked_at IS NULL OR c.revocation_retry_at IS NOT NULL
+       OR c.schedule_cleanup_retry_at IS NOT NULL
+) OR EXISTS (
+    SELECT FROM runs r LEFT JOIN run_service_credentials c ON c.run_id = r.id
+    GROUP BY r.session_id HAVING count(c.run_id) > 0 AND count(c.run_id) <> count(*)
+) AS unsettled;
+
+-- name: ScheduleRollbackGrants :many
+-- Read every sealed state, even when the public projection has no assignment.
+SELECT r.session_id, r.number, sqlc.embed(c)
+FROM runs r JOIN run_service_credentials c ON c.run_id = r.id
+WHERE (r.session_id, r.number) > (sqlc.arg(after_session)::uuid, sqlc.arg(after_number)::int)
+ORDER BY r.session_id, r.number
+LIMIT 100;
+
 -- name: InsertServiceCredentials :exec
 INSERT INTO run_service_credentials (run_id, access_context, scopes, ciphertext, invocation_id)
 VALUES ($1, $2, $3, $4, $5);

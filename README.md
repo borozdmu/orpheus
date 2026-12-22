@@ -164,6 +164,26 @@ failure. A previous success does not verify a new SHA. This checks compatibility
 and installs nothing on the server; installation is a separate step requiring
 separate approval.
 
+### Check schedule history before rollback
+
+Run the candidate binary in the service's existing environment. For a worker,
+use `orpheus check-schedule-rollback`. For `serve-shared`, pass the same tenant
+directory, for example `orpheus check-schedule-rollback /tenants`. The latter
+checks every tenant database, including tenants without schedule configuration.
+
+Require exit code 0, exactly `safe\n` on stdout and empty stderr. Keep the
+compatible binary on `review\n` (exit 1), timeout or any other result.
+The command reads each database in a read-only repeatable-read transaction.
+It checks historical assignments against their sealed grants and original
+signatures locally. An ordinary assignment can pass even after expiry.
+A protected admission blocks rollback even when it has no scheduled text.
+Missing proof of origin, inconsistent history, unfinished revocation or cleanup,
+an unavailable database or an unreadable schema also require review.
+
+Keep admissions closed throughout the check and compare the database routes
+and work snapshots again before replacing the program. The command neither
+locks out other writers nor changes the schema, credentials or running services.
+
 ## Service access
 
 Define named groups of worker ENV names in `orpheus.toml`:

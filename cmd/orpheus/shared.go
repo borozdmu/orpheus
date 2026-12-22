@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +62,10 @@ func (routes tenantRoutes) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func loadTenant(dir string) (tenantSettings, error) {
+	return readTenant(dir, false)
+}
+
+func readTenant(dir string, strict bool) (tenantSettings, error) {
 	var tenant tenantSettings
 	f, err := os.Open(filepath.Join(dir, "settings.json"))
 	if err != nil {
@@ -71,13 +76,20 @@ func loadTenant(dir string) (tenantSettings, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
 		return tenant, errors.New("invalid permissions or size for tenant settings")
 	}
-	decoder := json.NewDecoder(f)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&tenant); err != nil {
-		return tenant, errors.New("invalid tenant settings")
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return tenant, errors.New("trailing tenant configuration")
+	if strict {
+		raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+		if err != nil || int64(len(raw)) != info.Size() || jsonv2.Unmarshal(raw, &tenant, jsonv2.RejectUnknownMembers(true)) != nil {
+			return tenant, errors.New("ambiguous tenant settings")
+		}
+	} else {
+		decoder := json.NewDecoder(f)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&tenant); err != nil {
+			return tenant, errors.New("invalid tenant settings")
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			return tenant, errors.New("trailing tenant configuration")
+		}
 	}
 	if tenant.Database == "" || len(tenant.APIKeys) == 0 {
 		return tenant, errors.New("tenant requires database and API keys")
@@ -132,8 +144,44 @@ func tenantIssuerClient(tenant tenantSettings, profiles config.Profiles) (servic
 	return client, nil
 }
 
-func serveShared(ctx context.Context, root string) error {
+func tenantDirectories(root string) ([]os.DirEntry, error) {
 	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return !entry.IsDir() }), nil
+}
+
+func (t tenantSettings) settings(dir string) config.Settings {
+	settings := config.DefaultSettings()
+	settings.DatabaseURL, settings.EnvEncryptionKey, settings.PublicAPIKeys = t.Database, t.Encryption, t.APIKeys
+	settings.ReadOnlyAPIKeys = t.ReadOnlyAPIKeys
+	settings.ConfigFile = filepath.Join(dir, "orpheus.toml")
+	settings.HarnessEnvAllowlist = t.Allowlist
+	if t.MaxSessions > 0 {
+		settings.MaxConcurrentSessions = t.MaxSessions
+	}
+	if t.MaxSessionTokens > 0 {
+		settings.DefaultMaxSessionTokens = t.MaxSessionTokens
+	}
+	return settings
+}
+
+func tenantDatabase(database string, used map[string]bool) (*pgxpool.Config, error) {
+	pg, err := config.DatabasePoolConfig(database)
+	if err != nil {
+		return nil, errors.New("invalid tenant database")
+	}
+	databaseID := fmt.Sprintf("%s:%d/%s", pg.ConnConfig.Host, pg.ConnConfig.Port, pg.ConnConfig.Database)
+	if used[databaseID] {
+		return nil, errors.New("two agents cannot own the same database")
+	}
+	used[databaseID] = true
+	return pg, nil
+}
+
+func serveShared(ctx context.Context, root string) error {
+	entries, err := tenantDirectories(root)
 	if err != nil {
 		return err
 	}
@@ -141,9 +189,6 @@ func serveShared(ctx context.Context, root string) error {
 	tenants := make(map[string]tenantSettings)
 	scheduleRoot, scheduleGID := os.Getenv("ORPHEUS_SHARED_SCHEDULE_ROOT"), os.Getenv("ORPHEUS_SHARED_SCHEDULE_CONFIG_GID")
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
 		t, err := loadTenant(filepath.Join(root, entry.Name()))
 		if err != nil {
 			return fmt.Errorf("%s: %w", entry.Name(), err)
@@ -165,35 +210,17 @@ func serveShared(ctx context.Context, root string) error {
 	streams, stop := context.WithCancel(context.Background())
 	defer stop()
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
 		dir := filepath.Join(root, entry.Name())
 		t := tenants[entry.Name()]
-		settings := config.DefaultSettings()
-		settings.DatabaseURL, settings.EnvEncryptionKey, settings.PublicAPIKeys = t.Database, t.Encryption, t.APIKeys
-		settings.ReadOnlyAPIKeys = t.ReadOnlyAPIKeys
-		settings.ConfigFile = filepath.Join(dir, "orpheus.toml")
-		settings.HarnessEnvAllowlist = t.Allowlist
-		if t.MaxSessions > 0 {
-			settings.MaxConcurrentSessions = t.MaxSessions
-		}
-		if t.MaxSessionTokens > 0 {
-			settings.DefaultMaxSessionTokens = t.MaxSessionTokens
-		}
+		settings := t.settings(dir)
 		profiles, cipher, err := settings.Runtime(true)
 		if err != nil {
 			return fmt.Errorf("%s: invalid core settings", entry.Name())
 		}
-		pg, err := config.DatabasePoolConfig(t.Database)
+		pg, err := tenantDatabase(t.Database, used)
 		if err != nil {
-			return errors.New("invalid tenant database")
+			return err
 		}
-		databaseID := fmt.Sprintf("%s:%d/%s", pg.ConnConfig.Host, pg.ConnConfig.Port, pg.ConnConfig.Database)
-		if used[databaseID] {
-			return errors.New("two agents cannot own the same database")
-		}
-		used[databaseID] = true
 		pool, err := pgxpool.NewWithConfig(ctx, pg)
 		if err != nil {
 			return errors.New("failed to initialize tenant database")
