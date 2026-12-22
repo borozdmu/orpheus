@@ -366,9 +366,25 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 	hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 	change := session.FileScripts{ExpectedBeforeRunSHA256: hash(*hooks.BeforeRun), ExpectedAfterRunSHA256: hash(*hooks.AfterRun), BeforeRun: "#!/bin/sh\n# before_run next\n", AfterRun: "#!/bin/sh\n# after_run next\n"}
 	s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{{Connector: "mattermost", PreviousBeforeRunSHA256: change.ExpectedBeforeRunSHA256, PreviousAfterRunSHA256: change.ExpectedAfterRunSHA256, BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun)}}
-	request := store.Admission{SessionID: first.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "continue"}}, FileScripts: &change}
+	request := store.Admission{SessionID: first.SessionID, FileScripts: &change}
+	claim := func(anchor string) (bool, error) {
+		request.Key = uuid.New()
+		metadata := json.RawMessage(fmt.Sprintf(`{"source":"source","workflow":"example","channel":"room","root":"root","anchor":%q,"trigger_post_ids":[%q]}`, anchor, anchor))
+		request.Messages = []session.TextMessage{{Text: "continue", ExternalKey: new("mm:v1:source:root:" + anchor), Metadata: metadata}}
+		body, err := json.Marshal(map[string]any{"messages": request.Messages, "file_scripts": request.FileScripts})
+		if err != nil {
+			return false, err
+		}
+		request.FileScriptDigest = sha256.Sum256(body)
+		return s.ClaimFileScriptAttempt(ctx, first.SessionID, request.Key, store.FileScriptClaim{
+			Anchor: anchor, TriggerPostIDs: []string{anchor}, RequestSHA256: hash(string(body)),
+		}, [sha256.Size]byte{}, "")
+	}
 	busy := func() {
-		if _, err := s.Admit(ctx, request); err == nil || err.Error() != "session_busy" {
+		if submit, err := claim("next"); submit || err == nil || err.Error() != "session_busy" {
+			t.Fatal("reserved a busy session", err)
+		}
+		if _, err := s.Admit(ctx, request); err == nil || err.Error() != "file_script_attempt_conflict" {
 			t.Fatal("changed active run", err)
 		}
 	}
@@ -384,6 +400,9 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 		t.Fatal("old run did not finish with original script", box.invoked)
 	}
 	box.files["saved-file"] = []byte("original")
+	if submit, err := claim("next"); err != nil || !submit {
+		t.Fatal("missing submission permission", err)
+	}
 	next, err := s.Admit(ctx, request)
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +435,9 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 	if err != nil || previous.FinalMessage == nil || previous.FinalMessage.Text != "DONE" || len(previous.Hooks) != 3 {
 		t.Fatal("original result lost", err)
 	}
-	request.Key = uuid.New()
+	if submit, err := claim("later"); err != nil || !submit {
+		t.Fatal("independent submission blocked", err)
+	}
 	if _, err := s.Admit(ctx, request); err == nil || err.Error() != "file_scripts_changed" {
 		t.Fatal("accepted stale pair", err)
 	}
