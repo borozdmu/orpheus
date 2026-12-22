@@ -128,7 +128,7 @@ func fileScriptAttempts(ctx context.Context, q db.DBTX, records []SessionRecord)
 		if json.Unmarshal(row.Parameters, &r) != nil || !r.valid() {
 			return nil, errors.New("invalid file script attempt")
 		}
-		out[row.SessionID] = append(out[row.SessionID], session.FileScriptAttempt{RequestKey: r.Key, Anchor: r.Anchor, TriggerPostIDs: r.TriggerPostIDs, Status: row.Status})
+		out[row.SessionID] = append(out[row.SessionID], session.FileScriptAttempt{RequestKey: r.Key, Anchor: r.Anchor, TriggerPostIDs: r.TriggerPostIDs, Status: row.Status, Reason: row.Reason})
 	}
 	return out, nil
 }

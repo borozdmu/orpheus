@@ -20,6 +20,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/api"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 func claimSignedFileScripts(t *testing.T, server *httptest.Server, sid uuid.UUID, key string, body map[string]any, secret string) {
@@ -178,5 +179,61 @@ func TestFileScriptAttemptTransfer(t *testing.T) {
 		if decodeHTTP[api.FileScriptDecision](t, externalRequest(t, server, "POST", path, claim, uuid.NewString(), 200)).Submit {
 			t.Fatal("repeated transfer")
 		}
+	}
+}
+
+// Rebuild the HTTP handler over the same journal before checking either client view.
+func checkScriptRefusal(t *testing.T, s *store.Store, first session.Acceptance, scopeKey string) {
+	t.Helper()
+	ctx := t.Context()
+	handler, err := Handler(s, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	apiClient, err := client.NewClientWithResponses(server.URL, client.WithHTTPClient(server.Client()), client.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
+		req.Header.Set("Authorization", "Bearer key")
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := apiClient.GetSessionWithResponse(ctx, first.SessionID)
+	if err != nil || one.JSON200 == nil {
+		t.Fatal("get session", err)
+	}
+	page, err := apiClient.ListSessionsWithResponse(ctx, &client.ListSessionsParams{Namespace: new("mattermost/test")})
+	if err != nil || page.JSON200 == nil || len(page.JSON200.Items) != 1 {
+		t.Fatal("list sessions", err)
+	}
+	for _, view := range []client.Session{*one.JSON200, page.JSON200.Items[0]} {
+		if view.LastRunID != first.RunID || view.FileScriptAttempts == nil || len(*view.FileScriptAttempts) != 4 {
+			t.Fatal("refusal changed the run or lost a receipt")
+		}
+		found := false
+		for _, attempt := range *view.FileScriptAttempts {
+			if attempt.Status != client.FileScriptAttemptStatusFailed {
+				t.Fatal("expected a failed attempt")
+			}
+			if attempt.RequestKey.String() == scopeKey {
+				found = true
+				if attempt.Reason == nil || *attempt.Reason != client.FileScriptAttemptReasonServiceScopeChanged {
+					t.Fatal("lost confirmed scope change after restart")
+				}
+			} else if attempt.Reason != nil {
+				t.Fatal("other refusal reported a scope change")
+			}
+		}
+		if !found {
+			t.Fatal("missing reserved request")
+		}
+	}
+	var exact bool
+	err = s.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE result IS NOT NULL)=1 AND
+ count(*) FILTER (WHERE parameters->>'request_key'=$2 AND result='{"reason":"service_scope_changed"}'::jsonb)=1
+ FROM operations WHERE session_id=$1 AND kind='mattermost_file_scripts'`, first.SessionID, scopeKey).Scan(&exact)
+	if err != nil || !exact {
+		t.Fatal("unexpected refusal data in journal", err)
 	}
 }
