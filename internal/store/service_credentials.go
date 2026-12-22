@@ -153,6 +153,9 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 	if !compatibleProvider || !maps.Equal(old.Scopes(), state.Scopes()) {
 		return session.Problem(409, "service_scope_changed", "Service scope changed. Create a clean session using the same invocation.")
 	}
+	if a.FileScripts != nil && (old.Context.Assignment != nil || a.AccessContext != nil && a.AccessContext.Assignment != nil) && !sameFileScriptSource(record, old, state) {
+		return session.Problem(403, "file_scripts_denied", "The connector does not own this conversation.")
+	}
 	return nil
 }
 func (s *Store) sandboxOwner(profile string, state servicecredentials.State) (*session.SandboxOwner, error) {

@@ -90,6 +90,15 @@ type HooksInput struct {
 	BeforeRemove   *string `json:"before_remove,omitzero"`
 	TimeoutSeconds *int    `json:"timeout_seconds,omitzero"`
 }
+
+// FileScripts is the connector's proposed replacement, not a lifecycle policy.
+type FileScripts struct {
+	AfterRun                string `json:"after_run"`
+	BeforeRun               string `json:"before_run"`
+	ExpectedAfterRunSHA256  string `json:"expected_after_run_sha256"`
+	ExpectedBeforeRunSHA256 string `json:"expected_before_run_sha256"`
+}
+
 type HooksConfiguration struct {
 	AfterCreate    *string `json:"after_create,omitzero"`
 	BeforeRun      *string `json:"before_run,omitzero"`
@@ -277,22 +286,32 @@ type SandboxState struct {
 	ID             *string `json:"id"`
 	Workspace      *string `json:"workspace"`
 }
+type FileScriptAttempt struct {
+	RequestKey     uuid.UUID `json:"request_key"`
+	Anchor         string    `json:"anchor"`
+	TriggerPostIDs []string  `json:"trigger_post_ids"`
+	Status         string    `json:"status"`
+}
+
 type Session struct {
-	AllowMultipleRuns bool          `json:"allow_multiple_runs"`
-	Usage             Usage         `json:"usage"`
-	Namespace         *string       `json:"namespace"`
-	ExternalKey       *string       `json:"external_key"`
-	ID                uuid.UUID     `json:"id"`
-	CreatedAt         time.Time     `json:"created_at"`
-	Configuration     Configuration `json:"configuration"`
-	Sandbox           SandboxState  `json:"sandbox"`
-	ActiveRunID       *uuid.UUID    `json:"active_run_id"`
-	LastRunID         uuid.UUID     `json:"last_run_id"`
-	LastRunCreatedAt  time.Time     `json:"last_run_created_at"`
-	Status            Status        `json:"status"`
-	Phase             *string       `json:"phase"`
-	FinalMessage      *Message      `json:"final_message"`
-	Error             *Error        `json:"error"`
+	FileScriptAttempts        *[]FileScriptAttempt `json:"file_script_attempts,omitzero"`
+	FileScriptBeforeRunSHA256 *string              `json:"file_script_before_run_sha256,omitzero"`
+	FileScriptRefresh         bool                 `json:"file_script_refresh"`
+	AllowMultipleRuns         bool                 `json:"allow_multiple_runs"`
+	Usage                     Usage                `json:"usage"`
+	Namespace                 *string              `json:"namespace"`
+	ExternalKey               *string              `json:"external_key"`
+	ID                        uuid.UUID            `json:"id"`
+	CreatedAt                 time.Time            `json:"created_at"`
+	Configuration             Configuration        `json:"configuration"`
+	Sandbox                   SandboxState         `json:"sandbox"`
+	ActiveRunID               *uuid.UUID           `json:"active_run_id"`
+	LastRunID                 uuid.UUID            `json:"last_run_id"`
+	LastRunCreatedAt          time.Time            `json:"last_run_created_at"`
+	Status                    Status               `json:"status"`
+	Phase                     *string              `json:"phase"`
+	FinalMessage              *Message             `json:"final_message"`
+	Error                     *Error               `json:"error"`
 }
 type Cancellation struct {
 	RunID  uuid.UUID `json:"run_id"`

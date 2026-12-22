@@ -231,7 +231,7 @@ func Handler(s *store.Store, streams context.Context) (http.Handler, error) {
 						r = r.WithContext(context.WithValue(r.Context(), scheduleSignatureKey{}, scheduleHeaders[0]))
 					}
 				}
-				if (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" || len(scheduleHeaders) == 1 {
+				if strings.HasSuffix(r.URL.Path, "/runs") || (r.URL.Path == "/api/v1/sessions" && r.Header.Get(agentcontract.ReportRequestHeader) != "") || r.Header.Get(agentcontract.AssignmentRequestHeader) != "" || len(scheduleHeaders) == 1 {
 					r = r.WithContext(context.WithValue(r.Context(), reportBodyDigestKey{}, sha256.Sum256(raw)))
 				}
 				r.Body = io.NopCloser(bytes.NewReader(raw))

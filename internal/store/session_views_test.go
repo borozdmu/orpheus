@@ -62,7 +62,7 @@ func TestSessionViewsBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := session.Session{AllowMultipleRuns: record.AllowMultipleRuns, Usage: record.Usage(), Namespace: record.Namespace, ExternalKey: record.ExternalKey, ID: sid, CreatedAt: record.CreatedAt, Configuration: record.Configuration.Public, Sandbox: record.Sandbox(), LastRunID: rid, LastRunCreatedAt: run.CreatedAt, Status: status, Phase: run.Phase, Error: run.Error}
+		want := session.Session{FileScriptRefresh: true, AllowMultipleRuns: record.AllowMultipleRuns, Usage: record.Usage(), Namespace: record.Namespace, ExternalKey: record.ExternalKey, ID: sid, CreatedAt: record.CreatedAt, Configuration: record.Configuration.Public, Sandbox: record.Sandbox(), LastRunID: rid, LastRunCreatedAt: run.CreatedAt, Status: status, Phase: run.Phase, Error: run.Error}
 		if !status.Terminal() {
 			want.ActiveRunID = new(rid)
 		}
