@@ -1374,6 +1374,11 @@ components:
                     description: Only confirmed proves admission. No state permits resubmission.
                     type: string
                     enum: [pending, sending, confirmed, failed]
+                reason:
+                    description: Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+                    type: string
+                    enum: [service_scope_changed]
+                    x-enum-varnames: [FileScriptAttemptReasonServiceScopeChanged]
         FileScriptDecision:
             type: object
             additionalProperties: false

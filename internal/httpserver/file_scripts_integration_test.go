@@ -134,12 +134,17 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			secret := strings.Repeat("c", 40)
 			t.Setenv("TEST_SCRIPT_CONNECTOR", secret)
 			var issues atomic.Int32
+			var scopeChanged atomic.Bool
 			mux := http.NewServeMux()
 			mux.Handle("/owner", agentcontract.Handler(func() string { return secret }, func(context.Context, agentcontract.Assignment) error { return nil }))
 			mux.HandleFunc("/issue", func(w http.ResponseWriter, _ *http.Request) {
 				continuous := issues.Add(1) != 1 || !previous
+				scope := "fixed"
+				if scopeChanged.Load() {
+					scope = "changed"
+				}
 				expires := time.Now().UTC().Add(240 * time.Second)
-				_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "grant", AccessToken: "fixture", ScopeKey: "fixed", ContinuousRun: continuous, ExpiresAt: expires, RunExpiresAt: expires.Add(900 * time.Second)})
+				_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "grant", AccessToken: "fixture", ScopeKey: scope, ContinuousRun: continuous, ExpiresAt: expires, RunExpiresAt: expires.Add(900 * time.Second)})
 			})
 			issuer := httptest.NewTLSServer(mux)
 			defer issuer.Close()
@@ -194,6 +199,9 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 				if err != nil || resp.StatusCode != want {
 					t.Fatalf("want %d got %d: %s (%v)", want, resp.StatusCode, data, err)
 				}
+				if scopeChanged.Load() && decodeHTTP[api.ErrorResponse](t, data).Error.Code != "service_scope_changed" {
+					t.Fatal("expected a confirmed scope change")
+				}
 				if want != 202 {
 					return session.Acceptance{}
 				}
@@ -232,6 +240,19 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			body["access_context"] = access("another")
 			foreignKey := reserve()
 			send(path, foreignKey, body, false, 403)
+			if connector == "mattermost" {
+				stale := change
+				stale.ExpectedBeforeRunSha256 = hash("stale")
+				body["access_context"], body["file_scripts"] = access("source"), stale
+				send(path, reserve(), body, false, 409)
+
+				body["access_context"], body["file_scripts"] = access("source"), change
+				scopeKey := reserve()
+				scopeChanged.Store(true)
+				send(path, scopeKey, body, false, 409)
+				scopeChanged.Store(false)
+				checkScriptRefusal(t, s, first, scopeKey)
+			}
 			nextAccess := access("source")
 			body["access_context"] = nextAccess
 			before := issues.Load()
@@ -244,7 +265,7 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			}
 			if connector == "mattermost" {
 				entries := decodeHTTP[api.Session](t, externalRequest(t, server, "GET", strings.TrimSuffix(path, "/runs"), "", "", 200)).FileScriptAttempts
-				if entries == nil || len(*entries) != 3 || (*entries)[0].Status != "failed" || (*entries)[1].Status != "failed" || (*entries)[2].Status != "confirmed" || (*entries)[2].RequestKey.String() != key {
+				if entries == nil || len(*entries) != 5 || (*entries)[4].Status != "confirmed" || (*entries)[4].RequestKey.String() != key || (*entries)[4].Reason != nil {
 					t.Fatal("missing failure or confirmed admission")
 				}
 			}

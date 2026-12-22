@@ -747,7 +747,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 		defer func() {
 			// A transport or commit error is not proof of rejection.
 			if problem, ok := errors.AsType[*session.APIError](err); ok && problem.Status >= 400 && problem.Status < 500 {
-				if e := input.transition(ctx, s.Pool, a.SessionID, "sending", "failed", nil); e != nil {
+				var outcome json.RawMessage
+				if problem.Status == 409 && problem.Problem.Code == "service_scope_changed" {
+					outcome = json.RawMessage(`{"reason":"service_scope_changed"}`)
+				}
+				if e := input.transition(ctx, s.Pool, a.SessionID, "sending", "failed", outcome); e != nil {
 					err = e
 				}
 			}

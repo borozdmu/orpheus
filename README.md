@@ -271,6 +271,14 @@ The existing PostgreSQL operations journal records these states.
 | `failed` | Core recorded an explicit admission refusal. |
 | `confirmed` | The run, its input, both scripts and the receipt committed together. |
 
+After a restart, `GetSession` and `ListSessions` include
+`reason: "service_scope_changed"` only on a `failed` attempt for which Core
+recorded that exact HTTP 409 refusal. Match the receipt to the original
+session, request key and trigger posts. Earlier receipts and other
+refusals omit the reason. Never infer a scope change from `failed` alone.
+The reason can guide the next independent input. It never authorizes
+another submission of the reserved posts.
+
 Use the original session's history to recover a confirmed run. Keep an
 unresolved input for reconciliation across restarts. Never resubmit it or
 move it to another workspace. Independent posts remain eligible. Before

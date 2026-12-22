@@ -13,7 +13,9 @@ import (
 )
 
 const fileScriptAttempts = `-- name: FileScriptAttempts :many
-SELECT session_id, status, parameters
+SELECT session_id, status, parameters,
+       CASE WHEN status = 'failed' AND result = '{"reason":"service_scope_changed"}'::jsonb
+            THEN result->>'reason' ELSE '' END::text AS reason
 FROM operations
 WHERE session_id = ANY($1::uuid[]) AND kind = 'mattermost_file_scripts'
 ORDER BY session_id, created_at, id
@@ -23,6 +25,7 @@ type FileScriptAttemptsRow struct {
 	SessionID  uuid.UUID       `json:"session_id"`
 	Status     string          `json:"status"`
 	Parameters json.RawMessage `json:"parameters"`
+	Reason     string          `json:"reason"`
 }
 
 func (q *Queries) FileScriptAttempts(ctx context.Context, sessionIds []uuid.UUID) ([]FileScriptAttemptsRow, error) {
@@ -34,7 +37,12 @@ func (q *Queries) FileScriptAttempts(ctx context.Context, sessionIds []uuid.UUID
 	items := []FileScriptAttemptsRow{}
 	for rows.Next() {
 		var i FileScriptAttemptsRow
-		if err := rows.Scan(&i.SessionID, &i.Status, &i.Parameters); err != nil {
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Status,
+			&i.Parameters,
+			&i.Reason,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
