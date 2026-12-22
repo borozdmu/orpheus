@@ -233,7 +233,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 		if !ok {
 			return nil, pgx.ErrNoRows
 		}
-		out := session.Session{AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
+		out := session.Session{FileScriptRefresh: true, AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
+		if s.fileScriptConnector() != "" {
+			out.FileScriptBeforeRunSHA256 = config.FileScriptBeforeRunSHA256(s.Configuration.Public)
+		}
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
 		}
@@ -549,6 +552,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	FileScripts       *session.FileScripts
 	RetainAssignment  bool
 	reportInputDigest string
 	ModelProfile      *string
@@ -590,7 +594,8 @@ func fingerprint(a Admission) (string, error) {
 		EnvFrom          []string              `json:"env_from,omitzero"`
 		Services         []string              `json:"services,omitzero"`
 		ModelProfile     *string               `json:"model_profile,omitzero"`
-	}{messages, a.InputFingerprint, runEnvNames, runEnvFrom, runServices, a.ModelProfile}
+		FileScripts      *session.FileScripts  `json:"file_scripts,omitzero"`
+	}{messages, a.InputFingerprint, runEnvNames, runEnvFrom, runServices, a.ModelProfile, a.FileScripts}
 	if a.Create != nil {
 		c := a.Create.Configuration
 		if c.Sandbox.EnvFrom == nil {
@@ -654,6 +659,9 @@ func fingerprint(a Admission) (string, error) {
 }
 
 func (a Admission) validate() error {
+	if a.FileScripts != nil && (a.Create != nil || a.SessionID == uuid.Nil || a.RunID != uuid.Nil) {
+		return session.Problem(422, "validation_error", "File scripts can only be updated with a new run.")
+	}
 	if len(a.Messages) == 0 {
 		problem := session.Problem(422, "validation_error", "At least one message is required.")
 		problem.Problem.Details = []session.Detail{{Path: []any{"body", "messages"}, Code: "required"}}
@@ -720,7 +728,14 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	if prior, found, err := s.replay(ctx, s.Pool, a, op, resource, digest); err != nil || found {
 		return prior, err
 	}
-	credentials, err := s.issueCredentials(ctx, a)
+	var hooks session.HooksConfiguration
+	var credentials servicecredentials.State
+	if a.FileScripts != nil {
+		hooks, err = s.prepareFileScripts(a.policySession, *a.FileScripts)
+	}
+	if err == nil {
+		credentials, err = s.issueCredentials(ctx, a)
+	}
 	if err != nil {
 		if prior, found, replayErr := s.replay(ctx, s.Pool, a, op, resource, digest); replayErr != nil || found {
 			return prior, replayErr
@@ -821,6 +836,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 			}
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
+			}
+			if a.FileScripts != nil {
+				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
+					return err
+				}
 			}
 			if !record.SlotReserved {
 				count, err := db.New(tx).CountReserved(ctx)

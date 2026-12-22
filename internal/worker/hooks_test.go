@@ -4,9 +4,11 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -141,7 +143,7 @@ func setupHooksSession(t *testing.T, multiple, autoResult, failAfter bool, initi
 		runEnv = initialRunEnv[0]
 		sandbox.Env = map[string]string{"TOKEN": "session-value"}
 	}
-	a, err := s.Accept(t.Context(), store.Admission{Key: uuid.New(), Create: &session.CreateSession{AllowMultipleRuns: multiple, Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: sandbox, Limits: session.Limits{RunTimeoutSeconds: 3600}, Hooks: hooks}, Messages: []session.TextMessage{{Text: "task"}}, Env: runEnv}})
+	a, err := s.Accept(t.Context(), store.Admission{Key: uuid.New(), Create: &session.CreateSession{Namespace: new("mattermost/example"), ExternalKey: new("source:channel:room:thread:root"), AllowMultipleRuns: multiple, Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "p"}, Sandbox: sandbox, Limits: session.Limits{RunTimeoutSeconds: 3600}, Hooks: hooks}, Messages: []session.TextMessage{{Text: "task"}}, Env: runEnv}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,6 +351,74 @@ func TestExecutionErrorStillRunsAfterRun(t *testing.T) {
 				t.Fatal(run, box.hookEnv, err)
 			}
 		})
+	}
+}
+
+func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
+	s, box, first, e := setupHooks(t, true, false)
+	ctx := t.Context()
+	tickUntil(t, e, func() bool { return box.starts == 1 })
+	prior, err := s.Session(ctx, first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := prior.Configuration.Hooks
+	hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
+	change := session.FileScripts{ExpectedBeforeRunSHA256: hash(*hooks.BeforeRun), ExpectedAfterRunSHA256: hash(*hooks.AfterRun), BeforeRun: "#!/bin/sh\n# before_run next\n", AfterRun: "#!/bin/sh\n# after_run next\n"}
+	s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{{Connector: "mattermost", PreviousBeforeRunSHA256: change.ExpectedBeforeRunSHA256, PreviousAfterRunSHA256: change.ExpectedAfterRunSHA256, BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun)}}
+	request := store.Admission{SessionID: first.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "continue"}}, FileScripts: &change}
+	busy := func() {
+		if _, err := s.Admit(ctx, request); err == nil || err.Error() != "session_busy" {
+			t.Fatal("changed active run", err)
+		}
+	}
+	busy()
+	complete(box.remote)
+	waitStatus := func(id uuid.UUID, want session.Status) func() bool {
+		return func() bool { run, err := s.Run(ctx, first.SessionID, id); return err == nil && run.Status == want }
+	}
+	tickUntil(t, e, waitStatus(first.RunID, session.Finalizing))
+	busy()
+	tickUntil(t, e, waitStatus(first.RunID, session.Completed))
+	if len(box.invoked) != 3 || box.invoked[2] != strings.TrimSpace(*hooks.AfterRun) {
+		t.Fatal("old run did not finish with original script", box.invoked)
+	}
+	box.files["saved-file"] = []byte("original")
+	next, err := s.Admit(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lose the worker after the sandbox writes its result but before the
+	// worker reads it. Only the durable operation may resume.
+	box.autoResult = false
+	tickUntil(t, e, func() bool { return len(box.invoked) == 4 })
+	started, err := s.Hook(ctx, next.RunID, "before_run")
+	if err != nil || started == nil || box.invoked[3] != strings.TrimSpace(change.BeforeRun) {
+		t.Fatal("wrong preparation", err, box.invoked)
+	}
+	box.completeHook(started.ID.String(), box.invoked[3])
+	e.Disconnect()
+	replacement := executor(first.SessionID, s, box.remote)
+	replacement.Platform = box
+	replacement.RunnerBinary = e.RunnerBinary
+	t.Cleanup(replacement.Disconnect)
+	box.autoResult = true
+	if replay, err := s.Admit(ctx, request); err != nil || replay != next {
+		t.Fatal("lost response created another run", err)
+	}
+	tickUntil(t, replacement, func() bool { return box.starts == 2 })
+	complete(box.remote)
+	tickUntil(t, replacement, waitStatus(next.RunID, session.Completed))
+	if len(box.invoked) != 5 || box.invoked[4] != strings.TrimSpace(change.AfterRun) || box.creates != 1 || box.opens != 1 || string(box.files["saved-file"]) != "original" {
+		t.Fatal("workspace replaced or hook duplicated", box.invoked, box.creates, box.opens)
+	}
+	previous, err := s.Run(ctx, first.SessionID, first.RunID)
+	if err != nil || previous.FinalMessage == nil || previous.FinalMessage.Text != "DONE" || len(previous.Hooks) != 3 {
+		t.Fatal("original result lost", err)
+	}
+	request.Key = uuid.New()
+	if _, err := s.Admit(ctx, request); err == nil || err.Error() != "file_scripts_changed" {
+		t.Fatal("accepted stale pair", err)
 	}
 }
 

@@ -195,6 +195,45 @@ selected. Unknown codes reject the request with `422 unknown_service`.
 Accepted sessions and runs retain service snapshots. Catalog edits apply to new
 sessions and runs, not existing snapshots. See the [service setup guide](https://orpheus-agents.github.io/en/configuration/secrets.html).
 
+## Refresh file scripts on the next run
+
+Telegram and Mattermost can upgrade the file installer and exporter together
+in an existing conversation. The default allows no replacements. For each
+approved direction, pin the exact UTF-8 bytes of the two released connector
+programs in `orpheus.toml`. Use lowercase SHA-256 hex strings, including the
+programs' final line endings in the hashed bytes. Exclude service installers.
+
+```toml
+[[file_script_updates]]
+connector = "telegram"
+previous_before_run_sha256 = "<current installer hash>"
+previous_after_run_sha256  = "<current exporter hash>"
+before_run_sha256          = "<approved installer hash>"
+after_run_sha256           = "<approved exporter hash>"
+```
+
+Use `connector = "mattermost"` for Mattermost. To roll back, authorize the
+reverse transition and send the previous pair with the next run.
+
+1. Read the session or its list entry. Compare `file_script_before_run_sha256`
+   and the digest of `configuration.hooks.after_run` with the connector release.
+   Omit `file_scripts` when both match. If an upgrade is needed, require
+   `file_script_refresh: true` and a recognized predecessor.
+2. In the normal `POST /api/v1/sessions/{sid}/runs`, set
+   `file_scripts.expected_before_run_sha256` and `expected_after_run_sha256`
+   to hashes of the complete current hook strings from the session, including
+   any service wrapper. Send the two new connector scripts as
+   `file_scripts.before_run` and `file_scripts.after_run`. Sign the complete
+   request as usual for signed assignments.
+3. Use the original request body and idempotency key to recover a lost
+   response. A busy session or stale pair returns 409. An unapproved pair or
+   a mismatched corporate source returns 403. Keep the existing session.
+
+Admission commits both scripts with the run. The worker uses the existing hook
+journal and sandbox. Frozen service installers, hook timeout, history, owner
+and access checks stay in place. The update accepts no path or install command
+outside the two pinned programs.
+
 ## Development
 
 В отображаемой истории нулевой символ U+0000 заменяется на U+FFFD, поскольку
