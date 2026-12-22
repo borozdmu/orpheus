@@ -11,14 +11,29 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+func storedFileScriptSource(record SessionRecord, old servicecredentials.State) (agentcontract.Assignment, bool) {
+	if old.Context.Assignment == nil || record.ExternalKey == nil || record.Namespace == nil {
+		return agentcontract.Assignment{}, false
+	}
+	prior, err := agentcontract.Decode(*old.Context.Assignment)
+	route := prior.Delivery
+	if err != nil || prior.InvocationID != old.Context.InvocationID || !strings.HasPrefix(*record.Namespace, route.Connector+"/") {
+		return prior, false
+	}
+	switch route.Connector {
+	case "telegram":
+		return prior, *record.ExternalKey == route.Thread
+	case "mattermost":
+		return prior, *record.ExternalKey == route.Source+":channel:"+route.Chat+":thread:"+route.Thread
+	}
+	return prior, false
+}
+
 // Match the route already confirmed for this session. A new message, author
 // or invocation in the same conversation need not repeat the preceding one.
 func sameFileScriptSource(record SessionRecord, old, next servicecredentials.State) bool {
-	if old.Context.Assignment == nil || next.Context.Assignment == nil || record.ExternalKey == nil || record.Namespace == nil {
-		return false
-	}
-	prior, err := agentcontract.Decode(*old.Context.Assignment)
-	if err != nil || prior.InvocationID != old.Context.InvocationID {
+	prior, ok := storedFileScriptSource(record, old)
+	if !ok || next.Context.Assignment == nil {
 		return false
 	}
 	task, err := agentcontract.Decode(*next.Context.Assignment)
@@ -26,16 +41,8 @@ func sameFileScriptSource(record SessionRecord, old, next servicecredentials.Sta
 		return false
 	}
 	route := task.Delivery
-	if route.Connector != prior.Delivery.Connector || route.Source != prior.Delivery.Source || route.Chat != prior.Delivery.Chat || route.Thread != prior.Delivery.Thread || !strings.HasPrefix(*record.Namespace, route.Connector+"/") {
-		return false
-	}
-	switch route.Connector {
-	case "telegram":
-		return *record.ExternalKey == route.Thread
-	case "mattermost":
-		return *record.ExternalKey == route.Source+":channel:"+route.Chat+":thread:"+route.Thread
-	}
-	return false
+	return route.Connector == prior.Delivery.Connector && route.Source == prior.Delivery.Source &&
+		route.Chat == prior.Delivery.Chat && route.Thread == prior.Delivery.Thread
 }
 
 func (record *SessionRecord) fileScriptConnector() string {

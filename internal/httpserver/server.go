@@ -122,6 +122,7 @@ func (s *Server) CreateRun(ctx context.Context, r api.CreateRunRequestObject) (a
 	}
 	admission := store.Admission{AccessContext: access, RetainAssignment: retained, ModelProfile: r.Body.ModelProfile, SessionID: r.Sid, Messages: inputMessages(r.Body.Messages), InputFingerprint: r.Body.InputFingerprint, Env: value(r.Body.Env, nil), EnvFrom: value(r.Body.EnvFrom, nil), Services: value(r.Body.Services, nil), Key: id}
 	if scripts := r.Body.FileScripts; scripts != nil {
+		admission.FileScriptDigest = bodySHA256(ctx)
 		admission.FileScripts = &session.FileScripts{
 			BeforeRun: scripts.BeforeRun, AfterRun: scripts.AfterRun,
 			ExpectedBeforeRunSHA256: scripts.ExpectedBeforeRunSha256,

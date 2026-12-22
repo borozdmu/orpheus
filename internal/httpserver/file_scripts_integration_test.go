@@ -126,8 +126,9 @@ func finishFileRun(t *testing.T, s *store.Store, first session.Acceptance) {
 }
 
 func TestFileScriptRefreshSignedSource(t *testing.T) {
-	for _, connector := range []string{"telegram", "mattermost"} {
-		t.Run(connector, func(t *testing.T) {
+	for _, name := range []string{"telegram", "mattermost", "mattermost-previous"} {
+		t.Run(name, func(t *testing.T) {
+			connector, previous := strings.CutSuffix(name, "-previous")
 			server, s := testServer(t)
 			ctx := t.Context()
 			secret := strings.Repeat("c", 40)
@@ -136,9 +137,9 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.Handle("/owner", agentcontract.Handler(func() string { return secret }, func(context.Context, agentcontract.Assignment) error { return nil }))
 			mux.HandleFunc("/issue", func(w http.ResponseWriter, _ *http.Request) {
-				issues.Add(1)
+				continuous := issues.Add(1) != 1 || !previous
 				expires := time.Now().UTC().Add(240 * time.Second)
-				_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "grant", AccessToken: "fixture", ScopeKey: "fixed", ContinuousRun: true, ExpiresAt: expires, RunExpiresAt: expires.Add(900 * time.Second)})
+				_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "grant", AccessToken: "fixture", ScopeKey: "fixed", ContinuousRun: continuous, ExpiresAt: expires, RunExpiresAt: expires.Add(900 * time.Second)})
 			})
 			issuer := httptest.NewTLSServer(mux)
 			defer issuer.Close()
@@ -151,6 +152,9 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			actor := agentcontract.Principal{Namespace: "users", ID: "one", PrincipalID: "42"}
 			access := func(source string) session.AccessContext {
 				task := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: true, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: connector, Source: source, Chat: "room", Thread: "thread", Message: uuid.NewString()}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: channelType, Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}, Text: "task"}
+				if previous && issues.Load() == 0 {
+					task.ContinuousRun = false
+				}
 				if err := task.Seal(secret); err != nil {
 					t.Fatal(err)
 				}
@@ -173,8 +177,10 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 				req.Header.Set("Authorization", "Bearer key")
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Idempotency-Key", key)
-				if err := agentcontract.SignAssignmentRequest(req, secret); err != nil {
-					t.Fatal(err)
+				if !previous || path != "/api/v1/sessions" {
+					if err := agentcontract.SignAssignmentRequest(req, secret); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if tamper {
 					req.Body = io.NopCloser(bytes.NewReader(bytes.Replace(raw, []byte("upgrade"), []byte("changed"), 1)))
@@ -205,23 +211,42 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			bad := change
 			bad.AfterRun += "# edited"
 			body := map[string]any{"access_context": access("source"), "messages": messages, "file_scripts": bad}
-			send(path, uuid.NewString(), body, false, 403)
+			reserve := func() string {
+				t.Helper()
+				key := uuid.NewString()
+				if connector == "mattermost" {
+					claimSignedFileScripts(t, server, first.SessionID, key, body, secret)
+				}
+				return key
+			}
+			badKey := reserve()
+			send(path, badKey, body, false, 403)
+			if connector == "mattermost" {
+				send(path, badKey, body, false, 409)
+			}
 			body["file_scripts"] = change
 			send(path, uuid.NewString(), body, true, 403)
 			if issues.Load() != 1 {
 				t.Fatal("unapproved update reached issuer")
 			}
 			body["access_context"] = access("another")
-			send(path, uuid.NewString(), body, false, 403)
+			foreignKey := reserve()
+			send(path, foreignKey, body, false, 403)
 			nextAccess := access("source")
 			body["access_context"] = nextAccess
-			key := uuid.NewString()
 			before := issues.Load()
+			key := reserve()
 			next := send(path, key, body, false, 202)
 			replay := send(path, key, body, false, 202)
 			saved, err := s.ServiceCredentials(ctx, first.SessionID, next.RunID)
 			if err != nil || replay != next || issues.Load() != before+1 || !saved.ContinuousRun() || saved.Context.InvocationID != nextAccess.InvocationID {
 				t.Fatal("lost authority or repeated issuance", err)
+			}
+			if connector == "mattermost" {
+				entries := decodeHTTP[api.Session](t, externalRequest(t, server, "GET", strings.TrimSuffix(path, "/runs"), "", "", 200)).FileScriptAttempts
+				if entries == nil || len(*entries) != 3 || (*entries)[0].Status != "failed" || (*entries)[1].Status != "failed" || (*entries)[2].Status != "confirmed" || (*entries)[2].RequestKey.String() != key {
+					t.Fatal("missing failure or confirmed admission")
+				}
 			}
 		})
 	}

@@ -219,20 +219,58 @@ reverse transition and send the previous pair with the next run.
    and the digest of `configuration.hooks.after_run` with the connector release.
    Omit `file_scripts` when both match. If an upgrade is needed, require
    `file_script_refresh: true` and a recognized predecessor.
-2. In the normal `POST /api/v1/sessions/{sid}/runs`, set
+2. Prepare the normal `POST /api/v1/sessions/{sid}/runs`. Set
    `file_scripts.expected_before_run_sha256` and `expected_after_run_sha256`
    to hashes of the complete current hook strings from the session, including
    any service wrapper. Send the two new connector scripts as
    `file_scripts.before_run` and `file_scripts.after_run`. Sign the complete
    request as usual for signed assignments.
-3. Use the original request body and idempotency key to recover a lost
-   response. A busy session or stale pair returns 409. An unapproved pair or
-   a mismatched corporate source returns 403. Keep the existing session.
+3. For Mattermost, reserve the submission as described below before sending
+   the run. Telegram can recover a lost response using the original request
+   body and idempotency key. A busy session or stale pair returns 409. An
+   unapproved pair or mismatched corporate source returns 403. Keep the
+   existing session.
 
 Admission commits both scripts with the run. The worker uses the existing hook
 journal and sandbox. Frozen service installers, hook timeout, history, owner
 and access checks stay in place. The update accepts no path or install command
 outside the two pinned programs.
+
+### Reserve a Mattermost file script submission
+
+Deploy Core before the receiver. On restart, read all sessions for the
+workflow and thread, including deleted environments. Match accepted inputs
+in history first. Check each session's `file_script_attempts` for overlapping
+trigger posts before choosing a run or a replacement session. An empty array
+means the journal is available. If the field is missing, do not attempt a
+script change or recover an unknown submission on that server.
+
+For a new Mattermost `CreateRun` with `file_scripts`, finish preparing the
+request and call `POST /api/v1/sessions/{sid}/file-script-attempts` with the
+same `Idempotency-Key`. Send the original `anchor`, the ordered
+`trigger_post_ids` and `request_sha256` of the exact JSON bytes about to go
+on the wire. The Go client exposes `ClaimFileScriptAttempt`. For corporate
+sessions, sign the reservation with `agentcontract.SignFileScriptAttemptRequest`
+using the owning connector's key. Keep the run's usual signature and access
+checks. Reserving an input never issues credentials or changes hooks.
+
+Only the caller receiving `submit: true` may send the prepared request once.
+A lost response, a repeated claim, a changed batch containing a reserved post,
+or a different session for the same thread grants no new submission.
+The existing PostgreSQL operations journal records these states.
+
+| State | Meaning |
+|---|---|
+| `pending` | Reserved. The original request may still arrive. |
+| `sending` | Core received the matching request. Its outcome is unknown. |
+| `failed` | Core recorded an explicit admission refusal. |
+| `confirmed` | The run, its input, both scripts and the receipt committed together. |
+
+Use the original session's history to recover a confirmed run. Keep an
+unresolved input for reconciliation across restarts. Never resubmit it or
+move it to another workspace. Independent posts remain eligible. Before
+rolling back either component, reconcile outstanding attempts and verify
+that the receiver can still read the journal. Keep the recorded operations.
 
 ## Development
 

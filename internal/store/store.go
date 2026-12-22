@@ -228,6 +228,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	for _, r := range runViews {
 		bySession[r.SessionID] = r
 	}
+	attempts, err := fileScriptAttempts(ctx, q, records)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range records {
 		r, ok := bySession[s.ID]
 		if !ok {
@@ -236,6 +240,9 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 		out := session.Session{FileScriptRefresh: true, AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
 		if s.fileScriptConnector() != "" {
 			out.FileScriptBeforeRunSHA256 = config.FileScriptBeforeRunSHA256(s.Configuration.Public)
+		}
+		if entries, ok := attempts[s.ID]; ok {
+			out.FileScriptAttempts = &entries
 		}
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
@@ -552,6 +559,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	FileScriptDigest  [sha256.Size]byte
 	FileScripts       *session.FileScripts
 	RetainAssignment  bool
 	reportInputDigest string
@@ -698,8 +706,7 @@ func (a Admission) validate() error {
 
 // accept locks idempotency first, then capacity (except steer), then the session
 // row. Mutate follows the same capacity-before-session order.
-func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, error) {
-	var result session.Acceptance
+func (s *Store) accept(ctx context.Context, a Admission) (result session.Acceptance, err error) {
 	if a.Create != nil {
 		a.Messages = a.Create.Messages
 		a.InputFingerprint = a.Create.InputFingerprint
@@ -727,6 +734,20 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	}
 	if prior, found, err := s.replay(ctx, s.Pool, a, op, resource, digest); err != nil || found {
 		return prior, err
+	}
+	input, err := a.scriptInput(ctx, s.Pool)
+	if err != nil {
+		return result, err
+	}
+	if input != nil && input.id != uuid.Nil {
+		defer func() {
+			// A transport or commit error is not proof of rejection.
+			if problem, ok := errors.AsType[*session.APIError](err); ok && problem.Status >= 400 && problem.Status < 500 {
+				if e := input.transition(ctx, s.Pool, a.SessionID, "sending", "failed", nil); e != nil {
+					err = e
+				}
+			}
+		}()
 	}
 	var hooks session.HooksConfiguration
 	var credentials servicecredentials.State
@@ -793,6 +814,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 		} else {
 			record, err = GetSession(ctx, tx, a.SessionID, true)
 			if err != nil {
+				return err
+			}
+		}
+		if input != nil {
+			if err := input.verify(ctx, tx, record.ID); err != nil {
 				return err
 			}
 		}
@@ -926,6 +952,15 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 			return err
 		}
 		result.SessionID, result.RunID = record.ID, run.ID
+		if input != nil && input.id != uuid.Nil {
+			outcome, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			if err := input.transition(ctx, tx, record.ID, "sending", "confirmed", outcome); err != nil {
+				return err
+			}
+		}
 		err = db.New(tx).InsertIdempotency(ctx, db.InsertIdempotencyParams{
 			Operation:   op,
 			Resource:    resource,
