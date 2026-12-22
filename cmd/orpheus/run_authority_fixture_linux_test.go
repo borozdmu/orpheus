@@ -107,7 +107,14 @@ func authorityFixtureCommand(t *testing.T, dir, action string, uid, gid uint32, 
 	t.Helper()
 	self, err := os.Executable()
 	authorityFixtureCheck(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if action == "signed" || action == "signed-provider" {
+		// Both processes live through all four full-size cases under -race.
+		// 47s at one CPU projects to 105s at 0.45 CPU. Allow 1.5x for
+		// runner variation, rounded up to the next whole minute.
+		timeout = 3 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, self, append([]string{"-test.run=^TestAuthorityFixtureProcess$", "-test.v", "--", action, strconv.Itoa(int(uid)), strconv.Itoa(int(gid))}, args...)...)
 	cmd.ExtraFiles = files
@@ -346,6 +353,9 @@ func TestAuthorityFixtureProcess(t *testing.T) {
 		ipc := os.NewFile(5, "signed-fixture-ipc")
 		defer func() { _ = ipc.Close() }()
 		cmd := exec.CommandContext(t.Context(), arg, "-test.run=^TestScheduleAdmissionRealAnchorAndPostgres$", "-test.v")
+		// The outer deadline kills this helper directly. Its Go context
+		// cannot cancel the database test after the helper has died.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 		cmd.ExtraFiles = []*os.File{file, foreignFile, ipc}
 		cmd.Env = append(os.Environ(), "ORPHEUS_TEST_VALIDATED_AUTHORITY_SOCKET="+path)
 		out, err := cmd.CombinedOutput()
