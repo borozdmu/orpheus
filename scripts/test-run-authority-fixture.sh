@@ -5,9 +5,14 @@ set -euo pipefail
 : "${RUNNER_TEMP:?test binary staging directory required}"
 : "${TEST_DATABASE_URL:?synthetic PostgreSQL URL required}"
 
+: "${ORPHEUS_TEST_SCHEDULE_UNSAFE:?synthetic protected files required}"
+: "${ORPHEUS_TEST_SCHEDULE_GROUPS:?fixture group list required}"
+: "${ORPHEUS_TEST_SCHEDULE_GID:?operator group required}"
+
 # Check Python/OpenSSL interoperability as the unprivileged runner, then
 # build the isolated Core and Provider subprocess fixtures without privilege.
 go test -race -count=1 -tags=authorityfixture -run '^TestPinnedPythonClientTLS$' ./internal/runauthoritytls
+go test -race -c -o "$RUNNER_TEMP/operator-file.test" ./internal/operatorfile
 go test -race -c -tags=authorityfixture -o "$RUNNER_TEMP/run-authority.test" ./cmd/orpheus
 go test -race -c -tags=integration,schedulefixture,authorityfixture \
   -o "$RUNNER_TEMP/run-authority-postgres.test" ./internal/httpserver
@@ -34,7 +39,7 @@ cleanup_fixture() {
 }
 trap cleanup_fixture EXIT
 sudo -n chmod 0755 "$fixture_bin"
-sudo -n install -m 0555 -- "$RUNNER_TEMP/run-authority.test" "$RUNNER_TEMP/run-authority-postgres.test" "$fixture_bin"
+sudo -n install -m 0555 -- "$RUNNER_TEMP/operator-file.test" "$RUNNER_TEMP/run-authority.test" "$RUNNER_TEMP/run-authority-postgres.test" "$fixture_bin"
 
 # Pass only explicit fixture variables, not the runner's inherited environment.
 vars=("PATH=/usr/bin:/bin" "HOME=$fixture_bin" "TEST_DATABASE_URL=$TEST_DATABASE_URL"
@@ -42,5 +47,18 @@ vars=("PATH=/usr/bin:/bin" "HOME=$fixture_bin" "TEST_DATABASE_URL=$TEST_DATABASE
 for key in ${!ORPHEUS_TEST_SCHEDULE_@} ORPHEUS_SCHEDULE_PRIVATE_GIDS; do
   vars+=("$key=${!key}")
 done
+# Both tests skip in ordinary checkouts. Use the protected fixtures as
+# the unprivileged runner with the same synthetic groups as the Core tests.
+run_file_test() {
+  sudo -n env -i PATH=/usr/bin:/bin HOME="$fixture_bin" \
+    "ORPHEUS_TEST_SCHEDULE_UNSAFE=$ORPHEUS_TEST_SCHEDULE_UNSAFE" \
+    "ORPHEUS_TEST_SCHEDULE_GID=$ORPHEUS_TEST_SCHEDULE_GID" \
+    "ORPHEUS_SCHEDULE_PRIVATE_GIDS=$ORPHEUS_SCHEDULE_PRIVATE_GIDS" \
+    setpriv --reuid="$(id -u)" --regid="$(id -g)" --groups="$ORPHEUS_TEST_SCHEDULE_GROUPS" \
+    "$fixture_bin/$1" -test.v -test.count=1 -test.run="^$2$"
+}
+run_file_test operator-file.test TestOperatorFileFixture
+run_file_test run-authority.test TestRealSharedTenantScheduleIsolation
+
 sudo -n env -i "${vars[@]}" "$fixture_bin/run-authority.test" \
   -test.v -test.count=1 -test.run='^TestRunAuthorityLinux(Activation|MutualTLS|SignedPostgres)$'
