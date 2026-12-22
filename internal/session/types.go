@@ -291,6 +291,7 @@ type FileScriptAttempt struct {
 	Anchor         string    `json:"anchor"`
 	TriggerPostIDs []string  `json:"trigger_post_ids"`
 	Status         string    `json:"status"`
+	Reason         string    `json:"reason,omitzero"`
 }
 
 type Session struct {

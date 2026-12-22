@@ -337,6 +337,21 @@ func (e ErrorDetailCode) Valid() bool {
 	}
 }
 
+// Defines values for FileScriptAttemptReason.
+const (
+	FileScriptAttemptReasonServiceScopeChanged FileScriptAttemptReason = "service_scope_changed"
+)
+
+// Valid indicates whether the value is a known member of the FileScriptAttemptReason enum.
+func (e FileScriptAttemptReason) Valid() bool {
+	switch e {
+	case FileScriptAttemptReasonServiceScopeChanged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FileScriptAttemptStatus.
 const (
 	FileScriptAttemptStatusConfirmed FileScriptAttemptStatus = "confirmed"
@@ -1505,13 +1520,19 @@ type EventPage struct {
 
 // FileScriptAttempt defines model for FileScriptAttempt.
 type FileScriptAttempt struct {
-	Anchor     string             `json:"anchor"`
-	RequestKey openapi_types.UUID `json:"request_key"`
+	Anchor string `json:"anchor"`
+
+	// Reason Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+	Reason     *FileScriptAttemptReason `json:"reason,omitempty"`
+	RequestKey openapi_types.UUID       `json:"request_key"`
 
 	// Status Only confirmed proves admission. No state permits resubmission.
 	Status         FileScriptAttemptStatus `json:"status"`
 	TriggerPostIds []string                `json:"trigger_post_ids"`
 }
+
+// FileScriptAttemptReason Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+type FileScriptAttemptReason string
 
 // FileScriptAttemptStatus Only confirmed proves admission. No state permits resubmission.
 type FileScriptAttemptStatus string

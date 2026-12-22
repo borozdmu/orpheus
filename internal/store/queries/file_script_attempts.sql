@@ -1,5 +1,7 @@
 -- name: FileScriptAttempts :many
-SELECT session_id, status, parameters
+SELECT session_id, status, parameters,
+       CASE WHEN status = 'failed' AND result = '{"reason":"service_scope_changed"}'::jsonb
+            THEN result->>'reason' ELSE '' END::text AS reason
 FROM operations
 WHERE session_id = ANY(sqlc.arg(session_ids)::uuid[]) AND kind = 'mattermost_file_scripts'
 ORDER BY session_id, created_at, id;
