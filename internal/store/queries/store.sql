@@ -13,12 +13,6 @@ SELECT r.*
 FROM runs r
 WHERE session_id = $1 AND id = $2;
 
--- name: ServiceRunActive :one
-SELECT EXISTS (
-    SELECT 1 FROM orpheus_service_active_runs
-    WHERE session_id = $1 AND run_id = $2
-) AS service_active;
-
 -- name: ActiveRun :one
 SELECT r.*
 FROM runs r

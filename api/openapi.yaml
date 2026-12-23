@@ -1727,6 +1727,8 @@ paths:
                             required: [invocation_id]
                             properties:
                                 invocation_id: {type: string, format: uuid}
+                                session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
+                                run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
                                 assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$', description: Verify the stored active assignment for a lease operation.}
             responses:
                 '200':
@@ -1739,6 +1741,8 @@ paths:
                                 required: [invocation]
                                 properties:
                                     invocation: {type: string, format: uuid}
+                                    session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
+                                    run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
                                     assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
                 default:
                     description: Access could not be confirmed

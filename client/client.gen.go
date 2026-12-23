@@ -2107,6 +2107,12 @@ type ConfirmAgentAccessJSONBody struct {
 	// AssignmentDigest Verify the stored active assignment for a lease operation.
 	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 	InvocationID     openapi_types.UUID `json:"invocation_id"`
+
+	// RunID Run owning this invocation. Supply together with session_id.
+	RunID *openapi_types.UUID `json:"run_id,omitempty"`
+
+	// SessionID Session owning this invocation. Supply together with run_id.
+	SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 }
 
 // CloseReportJobJSONBody defines parameters for CloseReportJob.
@@ -5931,6 +5937,12 @@ type ConfirmAgentAccessHTTPResponse struct {
 	JSON200 *struct {
 		AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 		Invocation       openapi_types.UUID `json:"invocation"`
+
+		// RunID Run owning this invocation. Supply together with session_id.
+		RunID *openapi_types.UUID `json:"run_id,omitempty"`
+
+		// SessionID Session owning this invocation. Supply together with run_id.
+		SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 	}
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *ErrorResponse
@@ -5940,6 +5952,12 @@ type ConfirmAgentAccessHTTPResponse struct {
 func (r ConfirmAgentAccessHTTPResponse) GetJSON200() *struct {
 	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 	Invocation       openapi_types.UUID `json:"invocation"`
+
+	// RunID Run owning this invocation. Supply together with session_id.
+	RunID *openapi_types.UUID `json:"run_id,omitempty"`
+
+	// SessionID Session owning this invocation. Supply together with run_id.
+	SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 } {
 	return r.JSON200
 }
@@ -8459,6 +8477,12 @@ func ParseConfirmAgentAccessHTTPResponse(rsp *http.Response) (*ConfirmAgentAcces
 		var dest struct {
 			AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 			Invocation       openapi_types.UUID `json:"invocation"`
+
+			// RunID Run owning this invocation. Supply together with session_id.
+			RunID *openapi_types.UUID `json:"run_id,omitempty"`
+
+			// SessionID Session owning this invocation. Supply together with run_id.
+			SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err

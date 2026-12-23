@@ -105,11 +105,6 @@ type Operation struct {
 	AbandonedAt   *time.Time      `json:"abandoned_at"`
 }
 
-type OrpheusServiceActiveRun struct {
-	SessionID uuid.UUID `json:"session_id"`
-	RunID     uuid.UUID `json:"run_id"`
-}
-
 type ReportStageIntent struct {
 	InvocationID         uuid.UUID       `json:"invocation_id"`
 	JobID                uuid.UUID       `json:"job_id"`

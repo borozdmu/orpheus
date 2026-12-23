@@ -122,10 +122,12 @@ func TestServiceActivity(t *testing.T) {
 			}
 		})
 	}
-	if _, err := s.Pool.Exec(ctx, "DROP VIEW orpheus_service_active_runs"); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := s.Run(ctx, a.SessionID, a.RunID); err == nil || r.ServiceActive != nil {
-		t.Fatal("lookup without lifecycle evidence must fail")
+	for _, created := range []string{"0001-01-01 00:00:00+00", "2999-01-01 00:00:00+00"} {
+		if _, err := s.Pool.Exec(ctx, "UPDATE runs SET status='running', created_at=$2::text::timestamptz WHERE id=$1", a.RunID, created); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := s.Run(ctx, a.SessionID, a.RunID); err != nil || r.ServiceActive == nil || *r.ServiceActive {
+			t.Fatalf("invalid start %s must not grant access: %v", created, err)
+		}
 	}
 }

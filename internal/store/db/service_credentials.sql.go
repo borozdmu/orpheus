@@ -134,7 +134,7 @@ func (q *Queries) InvocationAccepted(ctx context.Context, invocationID uuid.UUID
 }
 
 const invocationRun = `-- name: InvocationRun :one
-SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+SELECT r.session_id, r.id, r.status, r.created_at, r.cancel_requested_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1 AND c.revoked_at IS NULL
 `
@@ -143,6 +143,7 @@ type InvocationRunRow struct {
 	SessionID         uuid.UUID      `json:"session_id"`
 	ID                uuid.UUID      `json:"id"`
 	Status            session.Status `json:"status"`
+	CreatedAt         time.Time      `json:"created_at"`
 	CancelRequestedAt *time.Time     `json:"cancel_requested_at"`
 }
 
@@ -153,6 +154,7 @@ func (q *Queries) InvocationRun(ctx context.Context, invocationID uuid.UUID) (In
 		&i.SessionID,
 		&i.ID,
 		&i.Status,
+		&i.CreatedAt,
 		&i.CancelRequestedAt,
 	)
 	return i, err
