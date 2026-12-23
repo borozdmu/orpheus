@@ -134,6 +134,7 @@ func serveShared(ctx context.Context, root string) error {
 		return err
 	}
 	routes := tenantRoutes{}
+	gate := newAdmissionGate(root)
 	used := map[string]bool{}
 	streams, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -195,7 +196,7 @@ func serveShared(ctx context.Context, root string) error {
 			if routes[hash] != nil {
 				return errors.New("ambiguous API key across tenant routes")
 			}
-			routes[hash] = handler
+			routes[hash] = gate.guard(handler)
 		}
 	}
 	if len(routes) == 0 {
@@ -214,6 +215,7 @@ func serveShared(ctx context.Context, root string) error {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	}
+	system.HandleFunc("GET /admission", gate.probe)
 	system.HandleFunc("GET /ready", probe)
 	system.HandleFunc("GET /health", probe)
 	return serve(ctx, api, &http.Server{Addr: ":9100", Handler: system, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}, &ready)

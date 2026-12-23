@@ -159,6 +159,9 @@ failure. A previous success does not verify a new SHA. This checks compatibility
 and installs nothing on the server; installation is a separate step requiring
 separate approval.
 
+For shared API restarts, follow the [admission hold procedure](docs/shared-admission.md).
+It requires an operator-owned tenant mount and a separate first-install plan.
+
 ## Service access
 
 Define named groups of worker ENV names in `orpheus.toml`:
