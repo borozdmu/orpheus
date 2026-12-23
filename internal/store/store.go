@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -95,7 +96,10 @@ func GetSession(ctx context.Context, q db.DBTX, id uuid.UUID, lock bool) (Sessio
 
 // RunModel returns the immutable override if this run selected one.
 func (s *Store) RunModel(ctx context.Context, runID uuid.UUID) (*session.ModelSelection, error) {
-	selection, err := db.New(s.Pool).GetRunModel(ctx, runID)
+	return runModel(ctx, s.Pool, runID)
+}
+func runModel(ctx context.Context, q db.DBTX, runID uuid.UUID) (*session.ModelSelection, error) {
+	selection, err := db.New(q).GetRunModel(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -541,6 +545,14 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 	for i := range messages {
 		m := &messages[i]
 		if m.Role == "assistant" && m.Kind != nil && *m.Kind == "answer" {
+			// A later placeholder must not hide an earlier answer from the
+			// same run. Keep the usual ordering for file-only results.
+			if answer != nil && (strings.TrimSpace(m.Text) == "") != (strings.TrimSpace(answer.Text) == "") {
+				if strings.TrimSpace(m.Text) != "" {
+					answer = m
+				}
+				continue
+			}
 			index := func(m *MessageRecord) int {
 				if m.Position == nil {
 					return -1
@@ -852,7 +864,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			return session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
 		}
 		var run RunRecord
-		if BudgetExhausted(record) {
+		// A new assignment needs its own confirmed renewal mode even in an
+		// existing thread. A previous run's admission never carries over.
+		if BudgetExhausted(record) && !credentials.ContinuousRun() {
 			return session.Problem(409, "token_limit_exceeded", "Session token budget is exhausted.")
 		}
 		if a.RunID != uuid.Nil {

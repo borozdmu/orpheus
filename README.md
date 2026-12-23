@@ -66,7 +66,10 @@ Ordinary corporate assignments can request a [continuous run](docs/service-crede
 The connector signs the initial request. Every issuer must confirm the mode.
 While that same run is active, the worker renews short leases and refreshes
 `run.json`. Only these runs have `continuous_run: true` in that file. A renewal
-never starts a new turn or adds a new reader.
+never starts a new turn or adds a new reader. A verified continuous assignment
+keeps running when its session token counter reaches the configured threshold.
+See [model reply recovery](docs/service-credentials.md#recovering-a-model-reply)
+for compatible model selection, interrupted replies and empty results.
 
 Run and hook deadlines are independent of the sandbox timeout. The worker creates
 and reconnects sandboxes with a five-minute lease and renews it once per minute

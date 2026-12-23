@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -133,12 +134,22 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 			continue
 		}
 		o := starts[r.ID]
-		if o == nil || o.MessageID == nil {
+		if o == nil {
 			continue
 		}
-		initial := byID[*o.MessageID]
-		if initial == nil {
-			continue
+		var initial *MessageRecord
+		var expected string
+		if o.MessageID != nil {
+			initial = byID[*o.MessageID]
+			if initial == nil {
+				continue
+			}
+			expected = initial.Text
+		} else {
+			if snapshot.UnverifiedThread {
+				continue
+			}
+			expected = continuationText(o.ID)
 		}
 		var params deliveryParameters
 		if err := json.Unmarshal(o.Parameters, &params); err != nil {
@@ -146,18 +157,25 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		}
 		candidates := []string{}
 		for _, t := range snapshot.Turns {
-			if !slices.Contains(params.PreviousTurns, t.NativeID) && slices.ContainsFunc(t.Items, func(item harness.Item) bool { return item.Type == "user" && item.Text == initial.Text }) {
+			if !slices.Contains(params.PreviousTurns, t.NativeID) && slices.ContainsFunc(t.Items, func(item harness.Item) bool { return item.Type == "user" && item.Text == expected }) {
 				candidates = append(candidates, t.NativeID)
 			}
 		}
 		if len(candidates) == 1 {
 			r.NativeTurnID = &candidates[0]
 			o.Status = "confirmed"
-			o.Result, _ = json.Marshal(map[string]string{"turn_id": candidates[0]})
+			var result modelStartReceipt
+			if len(o.Result) > 0 {
+				if err := json.Unmarshal(o.Result, &result); err != nil {
+					return err
+				}
+			}
+			result.TurnID = candidates[0]
+			o.Result, _ = json.Marshal(result)
 			byTurn[candidates[0]] = r
 			for i := range messages {
 				m := &messages[i]
-				if m.RunID != r.ID || m.Role != "user" || m.DeliveryNumber == nil || initial.DeliveryNumber == nil || *m.DeliveryNumber > *initial.DeliveryNumber {
+				if initial == nil || m.RunID != r.ID || m.Role != "user" || m.DeliveryNumber == nil || initial.DeliveryNumber == nil || *m.DeliveryNumber > *initial.DeliveryNumber {
 					continue
 				}
 				if m.DeliveryStatus != nil && slices.Contains([]string{"sending", "uncertain"}, *m.DeliveryStatus) {
@@ -206,6 +224,21 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		if r == nil {
 			continue
 		}
+		// Record only a verified association with the original start. The
+		// operation is saved with the rest of this observation below.
+		if o := starts[r.ID]; turn.UncertainHistory && o != nil && o.MessageID != nil && o.Status == "confirmed" && len(o.Result) > 0 {
+			var receipt modelStartReceipt
+			if err := json.Unmarshal(o.Result, &receipt); err != nil {
+				return err
+			}
+			if receipt.TurnID == turn.NativeID && !receipt.UncertainHistory {
+				receipt.UncertainHistory = true
+				o.Result, err = json.Marshal(receipt)
+				if err != nil {
+					return err
+				}
+			}
+		}
 		oldStatus, oldObservation := r.Status, r.Observation
 		for _, item := range turn.Items {
 			nativeKey := thread + ":" + turn.NativeID + ":" + item.NativeID
@@ -236,6 +269,12 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 					}
 				}
 				created := message == nil
+				// A shortened read after reconnect cannot erase an answer
+				// already observed through item/completed.
+				if !created && message.Role == "assistant" && message.Kind != nil && *message.Kind == "answer" &&
+					strings.TrimSpace(message.Text) != "" && (strings.TrimSpace(item.Text) == "" || turn.Status == session.Failed) {
+					continue
+				}
 				if created {
 					if item.Type == "user" {
 						continue

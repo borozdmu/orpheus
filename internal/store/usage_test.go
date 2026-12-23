@@ -32,7 +32,7 @@ func bindUsageRun(t *testing.T, s *Store, a session.Acceptance, turn string) {
 }
 func reportUsage(t *testing.T, s *Store, sid uuid.UUID, reports ...harness.UsageReport) {
 	t.Helper()
-	if err := s.Mutate(t.Context(), sid, false, func(tx pgx.Tx, r *SessionRecord) error { return ApplyUsage(t.Context(), tx, r, reports) }); err != nil {
+	if err := s.Mutate(t.Context(), sid, false, func(tx pgx.Tx, r *SessionRecord) error { return s.ApplyUsage(t.Context(), tx, r, reports) }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -210,7 +210,7 @@ func TestUsageRollbackAndCompletion(t *testing.T) {
 				if err := Reconcile(t.Context(), tx, r, snap); err != nil {
 					return err
 				}
-				return ApplyUsage(t.Context(), tx, r, snap.Usage)
+				return s.ApplyUsage(t.Context(), tx, r, snap.Usage)
 			}
 			rollback := errors.New("rollback")
 			err = s.Mutate(t.Context(), a.SessionID, false, func(tx pgx.Tx, r *SessionRecord) error {

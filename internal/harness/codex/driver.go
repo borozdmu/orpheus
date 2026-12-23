@@ -240,7 +240,10 @@ func (d *Driver) Start(ctx context.Context, agent session.AgentConfiguration, th
 		if len(texts) > 1 && errors.Is(err, harness.ErrRejected) {
 			// The earlier items were already injected. Retire this context so a
 			// later run cannot see input from a rejected assignment.
-			return "", harness.Failure("context_lost", "Harness rejected the batched assignment after context injection.")
+			err = errors.Join(err, harness.Failure("context_lost", "Harness rejected the batched assignment after context injection."))
+		}
+		if rejection, ok := errors.AsType[*RPCError](err); ok && rejection.modelFailure != harness.NoModelFailure {
+			return "", &harness.ModelRejection{Failure: rejection.modelFailure, Cause: err}
 		}
 		return "", err
 	}
@@ -290,6 +293,9 @@ func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offs
 	snapshot, err := d.snapshot(ctx, thread, path, offset)
 	if err == nil {
 		snapshot.Usage = slices.Clone(d.usage)
+		// Journal-only history may have no thread ID. It can still project
+		// earlier results but cannot authorize a new model turn.
+		snapshot.UnverifiedThread = d.thread == nil || d.thread.ID == ""
 	}
 	return snapshot, err
 }
@@ -326,6 +332,9 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 				return harness.Snapshot{}, harness.Failure("context_lost", "Harness context is unavailable.")
 			}
 			return harness.Snapshot{}, err
+		}
+		if out.Thread.ID != "" && out.Thread.ID != thread {
+			return harness.Snapshot{}, harness.Failure("context_lost", "Harness returned a different thread.")
 		}
 		// A completion read may omit a tool whose start we already observed.
 		// Retain its identity so an interrupted tool is reported as unknown.
@@ -449,11 +458,12 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	if err := d.confirmInterruptions(ctx, path, notifications); err != nil {
 		return harness.Snapshot{}, err
 	}
-	// A durable completion must not be hidden by an item/started placeholder.
-	// Keep unfinished tools only when the journal has no completion for them.
+	// A completion in the journal wins over a placeholder with the same ID,
+	// including an empty reply returned by a full thread/read.
 	for i := range d.thread.Turns {
 		d.thread.Turns[i].Items = slices.DeleteFunc(d.thread.Turns[i].Items, func(item NativeItem) bool {
-			return item.Status == "inProgress" && d.journalIDs[item.ID] && slices.Contains(toolKinds, item.Type)
+			return d.journalIDs[item.ID] && (item.Status == "inProgress" && slices.Contains(toolKinds, item.Type) ||
+				item.Type == "agentMessage" && strings.TrimSpace(item.Text) == "")
 		})
 	}
 	d.mergeRecovered()
