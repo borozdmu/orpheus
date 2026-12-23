@@ -164,10 +164,7 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		if len(candidates) == 1 {
 			r.NativeTurnID = &candidates[0]
 			o.Status = "confirmed"
-			var result struct {
-				Model  *session.ModelSelection `json:"model,omitzero"`
-				TurnID string                  `json:"turn_id"`
-			}
+			var result modelStartReceipt
 			if len(o.Result) > 0 {
 				if err := json.Unmarshal(o.Result, &result); err != nil {
 					return err
@@ -226,6 +223,21 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		r := byTurn[turn.NativeID]
 		if r == nil {
 			continue
+		}
+		// Record only a verified association with the original start. The
+		// operation is saved with the rest of this observation below.
+		if o := starts[r.ID]; turn.UncertainHistory && o != nil && o.MessageID != nil && o.Status == "confirmed" && len(o.Result) > 0 {
+			var receipt modelStartReceipt
+			if err := json.Unmarshal(o.Result, &receipt); err != nil {
+				return err
+			}
+			if receipt.TurnID == turn.NativeID && !receipt.UncertainHistory {
+				receipt.UncertainHistory = true
+				o.Result, err = json.Marshal(receipt)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		oldStatus, oldObservation := r.Status, r.Observation
 		for _, item := range turn.Items {

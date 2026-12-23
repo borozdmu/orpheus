@@ -12,7 +12,14 @@ import (
 )
 
 const runsByNativeIDs = `-- name: RunsByNativeIDs :many
-SELECT id, session_id, number, status, observation, created_at, execution_started_at, deadline_at, finished_at, cancel_requested_at, cancel_attempted_at, stop_reason, stop_method, error, native_turn_id, next_delivery_number, final_message_id, input_fingerprint, env_ciphertext, env_names, env_from, phase, agent_status, agent_error, input_tokens, output_tokens, total_tokens, cached_input_tokens, reasoning_output_tokens, services FROM runs WHERE session_id = $1 AND native_turn_id = ANY($2::text[]) ORDER BY number
+SELECT r.id, r.session_id, r.number, r.status, r.observation, r.created_at, r.execution_started_at, r.deadline_at, r.finished_at, r.cancel_requested_at, r.cancel_attempted_at, r.stop_reason, r.stop_method, r.error, r.native_turn_id, r.next_delivery_number, r.final_message_id, r.input_fingerprint, r.env_ciphertext, r.env_names, r.env_from, r.phase, r.agent_status, r.agent_error, r.input_tokens, r.output_tokens, r.total_tokens, r.cached_input_tokens, r.reasoning_output_tokens, r.services, COALESCE(c.parameters->'previous_turns'->>0, '')::text AS previous_turn_id
+FROM runs r
+LEFT JOIN operations c ON c.session_id = r.session_id AND c.run_id = r.id
+    AND c.kind = 'start' AND c.message_id IS NULL
+WHERE r.session_id = $1
+  AND (r.native_turn_id = ANY($2::text[])
+       OR c.parameters->'previous_turns'->>0 = ANY($2::text[]))
+ORDER BY r.number
 `
 
 type RunsByNativeIDsParams struct {
@@ -20,46 +27,54 @@ type RunsByNativeIDsParams struct {
 	TurnIds   []string  `json:"turn_ids"`
 }
 
-func (q *Queries) RunsByNativeIDs(ctx context.Context, arg RunsByNativeIDsParams) ([]Run, error) {
+type RunsByNativeIDsRow struct {
+	Run            Run    `json:"run"`
+	PreviousTurnID string `json:"previous_turn_id"`
+}
+
+// A continuation has no user message. Its previous turn is the confirmed
+// start of the same run, even while the continuation receipt is pending.
+func (q *Queries) RunsByNativeIDs(ctx context.Context, arg RunsByNativeIDsParams) ([]RunsByNativeIDsRow, error) {
 	rows, err := q.db.Query(ctx, runsByNativeIDs, arg.SessionID, arg.TurnIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Run{}
+	items := []RunsByNativeIDsRow{}
 	for rows.Next() {
-		var i Run
+		var i RunsByNativeIDsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.SessionID,
-			&i.Number,
-			&i.Status,
-			&i.Observation,
-			&i.CreatedAt,
-			&i.ExecutionStartedAt,
-			&i.DeadlineAt,
-			&i.FinishedAt,
-			&i.CancelRequestedAt,
-			&i.CancelAttemptedAt,
-			&i.StopReason,
-			&i.StopMethod,
-			&i.Error,
-			&i.NativeTurnID,
-			&i.NextDeliveryNumber,
-			&i.FinalMessageID,
-			&i.InputFingerprint,
-			&i.EnvCiphertext,
-			&i.EnvNames,
-			&i.EnvFrom,
-			&i.Phase,
-			&i.AgentStatus,
-			&i.AgentError,
-			&i.InputTokens,
-			&i.OutputTokens,
-			&i.TotalTokens,
-			&i.CachedInputTokens,
-			&i.ReasoningOutputTokens,
-			&i.Services,
+			&i.Run.ID,
+			&i.Run.SessionID,
+			&i.Run.Number,
+			&i.Run.Status,
+			&i.Run.Observation,
+			&i.Run.CreatedAt,
+			&i.Run.ExecutionStartedAt,
+			&i.Run.DeadlineAt,
+			&i.Run.FinishedAt,
+			&i.Run.CancelRequestedAt,
+			&i.Run.CancelAttemptedAt,
+			&i.Run.StopReason,
+			&i.Run.StopMethod,
+			&i.Run.Error,
+			&i.Run.NativeTurnID,
+			&i.Run.NextDeliveryNumber,
+			&i.Run.FinalMessageID,
+			&i.Run.InputFingerprint,
+			&i.Run.EnvCiphertext,
+			&i.Run.EnvNames,
+			&i.Run.EnvFrom,
+			&i.Run.Phase,
+			&i.Run.AgentStatus,
+			&i.Run.AgentError,
+			&i.Run.InputTokens,
+			&i.Run.OutputTokens,
+			&i.Run.TotalTokens,
+			&i.Run.CachedInputTokens,
+			&i.Run.ReasoningOutputTokens,
+			&i.Run.Services,
+			&i.PreviousTurnID,
 		); err != nil {
 			return nil, err
 		}

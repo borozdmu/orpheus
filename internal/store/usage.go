@@ -49,15 +49,24 @@ func (s *Store) ApplyUsage(ctx context.Context, tx pgx.Tx, record *SessionRecord
 			ids = append(ids, report.TurnID)
 		}
 	}
-	runs, err := runRecords(db.New(tx).RunsByNativeIDs(ctx, db.RunsByNativeIDsParams{SessionID: record.ID, TurnIds: ids}))
+	rows, err := db.New(tx).RunsByNativeIDs(ctx, db.RunsByNativeIDsParams{SessionID: record.ID, TurnIds: ids})
 	if err != nil {
 		return err
 	}
-	byTurn := make(map[string]*RunRecord, len(runs))
-	for i := range runs {
-		byTurn[*runs[i].NativeTurnID] = &runs[i]
+	// Both turn IDs share one accumulator. A late report cannot confirm an
+	// uncertain continuation or replace its current native turn.
+	runs := make([]RunRecord, len(rows))
+	byTurn := make(map[string]*RunRecord, len(rows))
+	for i, row := range rows {
+		runs[i], _ = runRecord(row.Run, nil)
+		if runs[i].NativeTurnID != nil {
+			byTurn[*runs[i].NativeTurnID] = &runs[i]
+		}
+		if row.PreviousTurnID != "" {
+			byTurn[row.PreviousTurnID] = &runs[i]
+		}
 	}
-	changed := make(map[string]bool, len(runs))
+	changed := make(map[*RunRecord]bool, len(runs))
 	for _, report := range reports {
 		run := byTurn[report.TurnID]
 		usage := report.Total
@@ -81,10 +90,12 @@ func (s *Store) ApplyUsage(ctx context.Context, tx pgx.Tx, record *SessionRecord
 		}
 		applyUsageBreakdown(report.CachedInputTokens, &record.CachedInputNativeTotal, &record.CachedInputTokens, &run.Usage.CachedInputTokens)
 		applyUsageBreakdown(report.ReasoningOutputTokens, &record.ReasoningOutputNativeTotal, &record.ReasoningOutputTokens, &run.Usage.ReasoningOutputTokens)
-		changed[report.TurnID] = changed[report.TurnID] || run.Usage != before
+		if run.Usage != before {
+			changed[run] = true
+		}
 	}
 	for i := range runs {
-		if changed[*runs[i].NativeTurnID] {
+		if changed[&runs[i]] {
 			if err := PublishRun(ctx, tx, record, &runs[i]); err != nil {
 				return err
 			}

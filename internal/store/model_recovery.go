@@ -16,6 +16,14 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
+// Keep evidence of an unknown item on the original start receipt. It may
+// disappear from a later thread snapshot, including after a reconnect.
+type modelStartReceipt struct {
+	Model            *session.ModelSelection `json:"model,omitzero"`
+	TurnID           string                  `json:"turn_id"`
+	UncertainHistory bool                    `json:"uncertain_history,omitzero"`
+}
+
 // A continuation is a native start in the original thread, with no second
 // user message, new assignment or execution deadline.
 type ModelContinuation struct {
@@ -103,11 +111,12 @@ func (s *Store) continuation(ctx context.Context, tx pgx.Tx, r *SessionRecord, s
 	}
 	// An explicit rejection before turn creation can have selected a compatible
 	// model. Use the actual receipt even after reconnecting to the same run.
-	var start struct {
-		Model *session.ModelSelection `json:"model"`
-	}
+	var start modelStartReceipt
 	if err := json.Unmarshal(raw, &start); err != nil {
 		return nil, err
+	}
+	if start.UncertainHistory {
+		return nil, nil
 	}
 	if start.Model == nil {
 		start.Model, err = runModel(ctx, tx, run.ID)

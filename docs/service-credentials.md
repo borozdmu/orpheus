@@ -343,8 +343,16 @@ a single continuation before dispatch. It observes an uncertain start by its
 unique marker instead of retrying it. A second empty result ends recovery.
 A lost first receipt must match a single new turn before recovery. The worker
 checks for cancellation again immediately before requesting a continuation.
-A recorded answer or tool call prevents replay. A blank placeholder with the
-same ID as a completed journal item goes through normal journal recovery.
+A recorded answer or tool call prevents replay. An unrecognized item marks
+the original start receipt as unsafe to repeat, even if a shorter snapshot
+omits that item after a reconnect. A blank placeholder with the same ID as
+a completed journal item goes through normal journal recovery.
+
+Late usage reports for the original turn still count toward the same run
+while the continuation is pending or active. Both turns share the session's
+cumulative counters. A repeated report adds no usage and cannot confirm a
+pending start.
+
 For Mattermost and Telegram file hooks, the sandbox reports only whether the
 current run's outbox is empty. A nonempty or unreadable outbox blocks the
 extra model call. The connector still owns file collection and delivery.

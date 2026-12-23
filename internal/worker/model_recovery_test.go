@@ -504,3 +504,92 @@ func TestModelContinuationRejectsAmbiguousReceipts(t *testing.T) {
 		})
 	}
 }
+
+func TestModelContinuationUnknownHistoryAfterReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lostReceipt bool
+		failure     string
+	}{
+		{"interrupted", false, interruptedStream},
+		{"empty after lost receipt", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, r, a, e, _ := modelTask(t, "finance", "mattermost")
+			r.lostStart = tc.lostReceipt
+			if err := e.Tick(t.Context()); err != nil && !errors.Is(err, harness.ErrUncertain) {
+				t.Fatal(err)
+			}
+			// A new item type has no tool row. A shorter terminal snapshot
+			// must not erase the earlier evidence of a possible action.
+			turn := codex.Normalize(codex.Thread{ID: "thread", Turns: []codex.NativeTurn{{
+				ID: "turn-1", Status: "inProgress", Items: []codex.NativeItem{{ID: "event", Type: "futureToolCall", Status: "inProgress"}},
+			}}}, nil, nil, 1024, nil, nil).Turns[0]
+			if !turn.UncertainHistory {
+				t.Fatal("unrecognized item not detected")
+			}
+			turn.Items = r.turns[0].Items
+			r.turns[0] = turn
+			tick(t, e)
+			e.Disconnect()
+			e = executor(a.SessionID, s, r)
+			t.Cleanup(e.Disconnect)
+			r.turns[0].UncertainHistory = false
+			tick(t, e)
+			stopModel(r, tc.failure, "")
+			tick(t, e)
+			run, err := s.Run(t.Context(), a.SessionID, a.RunID)
+			if err != nil || r.starts != 1 || !run.Status.Terminal() || run.FinalMessage != nil {
+				t.Fatalf("unexpected recovery: starts=%d status=%s err=%v", r.starts, run.Status, err)
+			}
+		})
+	}
+}
+
+func TestModelContinuationLateUsage(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(map[bool]string{false: "confirmed", true: "pending receipt"}[pending], func(t *testing.T) {
+			s, r, a, e, _ := modelTask(t, "counsel", "telegram")
+			tick(t, e)
+			stopModel(r, interruptedStream, "partial")
+			r.lostStartWithoutTurn = pending
+			if err := e.Tick(t.Context()); err != nil && !errors.Is(err, harness.ErrUncertain) {
+				t.Fatal(err)
+			}
+			e.Disconnect()
+			e = executor(a.SessionID, s, r)
+			t.Cleanup(e.Disconnect)
+			first := capReport("turn-1")
+			unrelated := capReport("other")
+			unrelated.Total.TotalTokens += 1000
+			foreign := unrelated
+			foreign.ContextID, foreign.TurnID = "other-thread", first.TurnID
+			r.usage = []harness.UsageReport{foreign, unrelated, first, first}
+			tick(t, e)
+			run, err := s.Run(t.Context(), a.SessionID, a.RunID)
+			if err != nil || run.Usage != first.Total || r.starts != 2 || run.Status.Terminal() {
+				t.Fatalf("original usage lost or repeated: usage=%+v starts=%d status=%s err=%v", run.Usage, r.starts, run.Status, err)
+			}
+			if pending {
+				if run.Observation == nil || *run.Observation != "uncertain" {
+					t.Fatal("usage confirmed an uncertain dispatch")
+				}
+				return
+			}
+			last := capReport("turn-2")
+			last.Total.TotalTokens += 12
+			last.Total.OutputTokens += 12
+			r.usage = []harness.UsageReport{first, last, first, last}
+			complete(r)
+			tick(t, e)
+			run, err = s.Run(t.Context(), a.SessionID, a.RunID)
+			if err != nil || run.Usage != last.Total || run.Status != session.Completed || run.FinalMessage == nil || run.FinalMessage.Text != "DONE" || r.starts != 2 {
+				t.Fatalf("wrong cumulative usage or result: usage=%+v status=%s starts=%d err=%v", run.Usage, run.Status, r.starts, err)
+			}
+			record, _, err := s.Read(t.Context(), a.SessionID)
+			if err != nil || record.Usage() != last.Total {
+				t.Fatal("session and run totals differ", record.Usage(), err)
+			}
+		})
+	}
+}
