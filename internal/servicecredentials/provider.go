@@ -451,6 +451,9 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 		defer transport.CloseIdleConnections()
 		client = &http.Client{Transport: transport, Timeout: providerRequestTimeout}
 	}
+	if a.Delivery.Connector == "secretary" && len(cfg.AudienceConnectors) == 0 {
+		return a, agentcontract.Witness{}, denied
+	}
 	connector := AudienceConnector{Endpoint: cfg.AudienceEndpoint, SecretEnv: cfg.AudienceSecretEnv}
 	if len(cfg.AudienceConnectors) > 0 {
 		var ok bool

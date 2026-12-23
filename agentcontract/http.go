@@ -223,7 +223,19 @@ func confirm(ctx context.Context, client *http.Client, endpoint, secret string, 
 	if len(secret) < 32 {
 		return out, denied
 	}
-	b, err := json.Marshal(a)
+	var request any = a
+	if a.Delivery.Connector == "secretary" || a.Audience.ChannelType == "secretary-private" {
+		if witnessKind != "" || a.Delivery.Connector != "secretary" || a.Verify(secret, time.Now()) != nil {
+			return out, denied
+		}
+		witnessKind = "secretary-private.v1"
+		request = map[string]string{
+			"invocation_id": a.InvocationID.String(), "digest": a.Confirmation.Digest,
+			"source": a.Delivery.Source, "subject": a.Author.ID, "principal_id": a.Author.PrincipalID,
+			"chat": a.Delivery.Chat, "question": a.Delivery.Message, "agent": a.Agent,
+		}
+	}
+	b, err := json.Marshal(request)
 	if err != nil {
 		return out, denied
 	}
