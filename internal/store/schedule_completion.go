@@ -50,7 +50,7 @@ func scheduleCleanupMetadata(state servicecredentials.State, sid, rid uuid.UUID)
 	var out servicecredentials.ScheduleCleanupPending
 	p := state.ScheduleProof
 	entry, ok := state.Entries["kord"]
-	if p == nil || p.Version != 2 || !p.FullText || p.SessionID != sid || p.RunID != rid || !p.Binding.Valid() || !scheduleDigest.MatchString(p.RequestSHA256) || p.Connector != "telegram" || !ok || entry.Config.ScheduleCompletionIssuer == "" || entry.Grant.ScopeKey == "" || state.Context.Assignment == nil {
+	if p == nil || p.Version != 2 || !p.FullText || p.SessionID != sid || p.RunID != rid || !p.Binding.Valid() || !scheduleDigest.MatchString(p.RequestSHA256) || !ok || entry.Config.ScheduleCompletionIssuer == "" || entry.Grant.ScopeKey == "" || state.Context.Assignment == nil {
 		return out, false
 	}
 	cid, err := uuid.Parse(entry.Grant.CredentialID)
@@ -58,7 +58,14 @@ func scheduleCleanupMetadata(state servicecredentials.State, sid, rid uuid.UUID)
 		return out, false
 	}
 	a, err := agentcontract.DecodeScheduleAssignment(*state.Context.Assignment)
-	if err != nil || a.ScheduledText == nil || a.ScheduledText.WorkspaceID != p.Binding.WorkspaceID || a.ScheduledText.OccurrenceID != a.InvocationID.String() || a.InvocationID != state.Context.InvocationID || a.InvocationID.String() != p.Binding.InvocationID || a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Delivery.Source != p.Source || a.Agent != p.Binding.PolicyAgent {
+	if err != nil || a.ScheduledText == nil || a.ScheduledText.WorkspaceID != p.Binding.WorkspaceID || a.ScheduledText.OccurrenceID != a.InvocationID.String() || a.InvocationID != state.Context.InvocationID || a.InvocationID.String() != p.Binding.InvocationID || a.Confirmation.Digest != p.Binding.AssignmentDigest || a.Delivery.Connector != p.Connector || a.Delivery.Source != p.Source || a.Agent != p.Binding.PolicyAgent {
+		return out, false
+	}
+	// Telegram also supports ordinary, non-retained scheduled requests.
+	if p.Connector != "telegram" && p.Connector != "mattermost" {
+		return out, false
+	}
+	if p.Connector == "mattermost" && (!state.ContinuousRun() || !p.AllowsGenericRetention(entry.Config, a)) {
 		return out, false
 	}
 	scope := sha256.Sum256([]byte(entry.Grant.ScopeKey))

@@ -163,7 +163,12 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 				return
 			}
 		}
-		_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: credential, AccessToken: token, ScopeKey: "fixed", ExpiresAt: time.Now().Add(280 * time.Second), RunExpiresAt: time.Now().Add(1000 * time.Second)})
+		grant := servicecredentials.Grant{CredentialID: credential, AccessToken: token, ScopeKey: "fixed", ExpiresAt: time.Now().Add(280 * time.Second), RunExpiresAt: time.Now().Add(1000 * time.Second)}
+		if issue["continuous_run"] == true {
+			grant.ContinuousRun = true
+			grant.RunExpiresAt = grant.ExpiresAt.Add(900 * time.Second)
+		}
+		_ = json.NewEncoder(w).Encode(grant)
 	})
 	t.Setenv("SCHEDULE_TEST_GOOGLE_ISSUER", strings.Repeat("q", 40))
 	var independentIssues, independentRevokes atomic.Int32
@@ -205,6 +210,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	s.Profiles.Profiles[genericProfile] = s.Profiles.Profiles["default"]
 	anchorPath, gid := os.Getenv("ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_GID")
 	ordinaryGID, privateGID := os.Getenv("ORPHEUS_TEST_SCHEDULE_KEY_GID"), os.Getenv("ORPHEUS_TEST_SCHEDULE_PRIVATE_KEY_GID")
+	mmAnchor := os.Getenv("ORPHEUS_TEST_SCHEDULE_MM_ANCHOR_FILE")
 	verifier := func(path, ordinary string) *servicecredentials.ScheduleVerifier {
 		t.Helper()
 		files := map[string]servicecredentials.ScheduleKeyLocation{"schedule-test-ordinary": {Path: ordinary, SignerGID: ordinaryGID}, "schedule-test-private": {Path: privateFile, SignerGID: privateGID}}
@@ -218,13 +224,18 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}
 		profiles := map[string]string{"mark": "default"}
 		approved := map[string][32]byte{ordinary: servicecredentials.ScheduleSecretFingerprint(key), privateFile: servicecredentials.ScheduleSecretFingerprint(privateSecret)}
-		if path == os.Getenv("ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE") {
+		if path == os.Getenv("ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE") || path == mmAnchor {
 			file, group := os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE"), os.Getenv("ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID")
 			value, ok := servicecredentials.ReadScheduleKeyFile(file, group)
 			if !ok || value != strings.Repeat("g", 40) {
 				t.Fatal("generic protected key unavailable")
 			}
-			profiles[genericAgent] = genericProfile
+			if path == mmAnchor {
+				files = map[string]servicecredentials.ScheduleKeyLocation{}
+				profiles["mark"] = genericProfile
+			} else {
+				profiles[genericAgent] = genericProfile
+			}
 			files["schedule-test-unicode"] = servicecredentials.ScheduleKeyLocation{Path: file, SignerGID: group, AllowFullText: true}
 			approved[file] = servicecredentials.ScheduleSecretFingerprint(value)
 		}
@@ -1200,6 +1211,11 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if err := json.Unmarshal(send(multi, 202), &both); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-issuedGeneric:
+	default:
+		t.Fatal("missing retained grant for mixed services")
+	}
 	mixedState, err := s.ServiceCredentials(t.Context(), both.SessionID, both.RunID)
 	if err != nil || len(mixedState.Entries) != 2 || !mixedState.RetainedForService("kord") || mixedState.RetainedForService("google") || independentIssues.Load() != 1 {
 		t.Fatal("another service lost independent ordinary policy", err)
@@ -1314,9 +1330,10 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		return out.Completion
 	}
 	const prefix = "---\nsource: orpheus_space\nзадание: Полный отчёт\ntimezone: Europe/Moscow\n---\n\n"
-	for _, unit := range []string{"<", "α", "\u2028", "&"} {
-		brief := strings.Repeat(unit, agentcontract.MaxScheduledBriefBytes/len(unit)) + strings.Repeat("A", agentcontract.MaxScheduledBriefBytes%len(unit))
-		a.Author, a.InvocationID, a.Text = firstHuman, uuid.New(), prefix+brief
+	checkCompletion := func(a agentcontract.Assignment, brief, scenario string) {
+		t.Helper()
+		t.Logf("completion %s/%s %s", a.Delivery.Connector, a.Audience.ChannelType, scenario)
+		a.InvocationID, a.Text = uuid.New(), prefix+brief
 		a.ScheduledText = &agentcontract.ScheduledText{Schema: agentcontract.ScheduledFullTextSchema, WorkspaceID: b.WorkspaceID, ScheduleID: uuid.NewString(), OccurrenceID: a.InvocationID.String(), PrefixBytes: len(prefix), BriefSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(brief)))}
 		a.Delivery.Thread, a.Delivery.Message = "space-schedule:"+a.ScheduledText.ScheduleID, "space-occurrence:"+a.ScheduledText.OccurrenceID
 		if err := a.Seal(secret); err != nil {
@@ -1327,14 +1344,15 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		binding := b
+		binding.PolicyAgent = a.Agent
 		binding.InvocationID, binding.AssignmentDigest = a.InvocationID.String(), a.Confirmation.Digest
-		access := session.AccessContext{Assignment: new(json.RawMessage(assignment)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: firstHuman.Namespace, ID: firstHuman.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
+		access := session.AccessContext{Assignment: new(json.RawMessage(assignment)), InvocationID: a.InvocationID, Subject: session.AccessSubject{Namespace: a.Author.Namespace, ID: a.Author.ID}, ScopeContext: session.AccessScopeContext{}, ContextObservedAt: a.Confirmation.ObservedAt}
 		wire := map[string]any{"configuration": body["configuration"], "messages": []map[string]string{{"text": a.Text}}, "access_context": access, "schedule_agent_binding": binding}
 		raw, err := json.Marshal(wire)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(raw) <= int(s.Settings.MaxRequestBytes) || len(raw) > agentcontract.MaxScheduledEnvelopeBytes {
+		if !a.ContinuousRun && (len(raw) <= int(s.Settings.MaxRequestBytes) || len(raw) > agentcontract.MaxScheduledEnvelopeBytes) {
 			t.Fatal("fixture did not exceed legacy limit within new bound")
 		}
 		key := uuid.NewString()
@@ -1345,18 +1363,42 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			if err := agentcontract.SignLargeScheduleRequest(r, binding.KeyID, strings.Repeat("g", 40)); err != nil {
 				t.Fatal(err)
 			}
+			if a.ContinuousRun {
+				if err := agentcontract.SignAssignmentRequest(r, secret); err != nil {
+					t.Fatal(err)
+				}
+			}
 			return r
 		}
 		r := makeFull()
 		rejectBeforeBody(r, r.ContentLength+1)
+		count := issueCalls.Load()
 		accepted := sendFull(r, 202)
 		rejectBeforeBody(r, r.ContentLength)
-		count := issueCalls.Load()
+		if issueCalls.Load() != count+1 {
+			t.Fatal("expected exactly one grant for the scheduled invocation")
+		}
+		if a.Delivery.Connector == "mattermost" {
+			select {
+			case issue := <-issuedGeneric:
+				retention, _ := issue["schedule_retention"].(map[string]any)
+				occurrence, _ := issue["schedule_occurrence"].(map[string]any)
+				mode := "group"
+				if a.Audience.ChannelType == "D" {
+					mode = "direct"
+				}
+				if issue["retain_assignment"] != true || issue["continuous_run"] != true || retention["connector"] != "mattermost" || retention["assignment_digest"] != a.Confirmation.Digest || occurrence["mode"] != mode || occurrence["assignment_digest"] != a.Confirmation.Digest {
+					t.Fatal("Mattermost admission lost its retained occurrence")
+				}
+			default:
+				t.Fatal("missing retained Mattermost grant")
+			}
+		}
 		retry := makeFull()
 		if retry.Header.Get(agentcontract.ScheduleBodyNonceHeader) == r.Header.Get(agentcontract.ScheduleBodyNonceHeader) {
 			t.Fatal("authorized retry reused transport nonce")
 		}
-		if resumed := sendFull(retry, 202); resumed != accepted || issueCalls.Load() != count {
+		if resumed := sendFull(retry, 202); resumed != accepted || issueCalls.Load() != count+1 {
 			t.Fatal("fresh transport auth changed the existing idempotent admission")
 		}
 
@@ -1366,12 +1408,39 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}
 
 		completedResolve(accepted, a, resultDigest, 403)
-		if unit == "α" {
+		if scenario == "cancel" {
 			if _, err := s.Cancel(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
 				t.Fatal(err)
 			}
 			completedResolve(accepted, a, resultDigest, 403)
-			continue
+			return
+		}
+		tampered := scenario == "redirect" || scenario == "lost-retention"
+		if tampered {
+			state, err := s.ServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "redirect" {
+				// Even a freshly sealed assignment for a different chat cannot
+				// replace the destination in the original admission receipt.
+				changed := a
+				changed.Delivery.Chat = strings.Repeat("x", 26)
+				changed.Audience.ChannelID = changed.Delivery.Chat
+				if err := changed.Seal(secret); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(changed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Context.Assignment = new(json.RawMessage(raw))
+			} else {
+				state.RetainedAssignment = false
+			}
+			if err := s.SaveServiceCredentials(t.Context(), accepted.SessionID, accepted.RunID, state); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := s.Mutate(t.Context(), accepted.SessionID, false, func(tx pgx.Tx, rec *store.SessionRecord) error {
 			run, err := store.GetRun(t.Context(), tx, accepted.SessionID, accepted.RunID)
@@ -1391,13 +1460,23 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if tampered {
+			completedResolve(accepted, a, resultDigest, 403)
+			if err := s.RevokeTerminalRunCredentials(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
+				t.Fatal(err)
+			}
+			if len(pendingRevokes) != 0 || len(completedRevokes) != 0 || issueCalls.Load() != count+1 {
+				t.Fatal("changed assignment acquired schedule cleanup or a new grant")
+			}
+			return
+		}
 		out := completedResolve(accepted, a, resultDigest, 200)
 		if out.Issuer != "fixture-core-issuer" || out.InvocationID != a.InvocationID.String() || out.AssignmentDigest != a.Confirmation.Digest || out.ScopeDigest != fmt.Sprintf("%x", sha256.Sum256([]byte("fixed"))) {
 			t.Fatal("wrong attached grant provenance")
 		}
 		completedResolve(accepted, a, strings.Repeat("e", 64), 403)
 		scheduledCleanup.Store(true)
-		if unit == "&" {
+		if scenario == "lost-ack" {
 			before := adverseScheduledRevokes.Load()
 			dropTypedPending.Store(true)
 			if err := s.RevokeTerminalRunCredentials(t.Context(), accepted.SessionID, accepted.RunID); err != nil {
@@ -1415,7 +1494,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			}
 		}
 
-		if unit == "<" {
+		if scenario == "pending" {
 			// Pause wins the race, but the terminal anchor is temporarily
 			// unavailable. Execution credentials are revoked before any retry.
 			originalAnchor := s.Schedule
@@ -1437,8 +1516,6 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 			if _, err := s.Pool.Exec(t.Context(), "UPDATE run_service_credentials SET schedule_cleanup_retry_at=now() WHERE run_id=$1", accepted.RunID); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if unit == "<" {
 			keepTypedPending.Store(true)
 			if err := s.ReconcileScheduleCleanup(t.Context()); err == nil {
 				t.Fatal("pending typed response was treated as confirmed")
@@ -1480,6 +1557,33 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 		if after := completedResolve(accepted, a, resultDigest, 200); after != out {
 			t.Fatal("ordinary token cleanup erased completed attachment")
 		}
+		if issueCalls.Load() != count+1 || len(pendingRevokes) != 0 || len(completedRevokes) != 0 {
+			t.Fatal("reconciliation duplicated the grant or cleanup")
+		}
+	}
+	a.Author = firstHuman
+	for _, tc := range []struct{ unit, scenario string }{{"<", "pending"}, {"α", "cancel"}, {"\u2028", "normal"}, {"&", "lost-ack"}} {
+		brief := strings.Repeat(tc.unit, agentcontract.MaxScheduledBriefBytes/len(tc.unit)) + strings.Repeat("A", agentcontract.MaxScheduledBriefBytes%len(tc.unit))
+		checkCompletion(a, brief, tc.scenario)
+	}
+
+	// Participant enrollment uses its own connector-qualified witness.
+	s.Schedule = verifier(mmAnchor, purposeFile)
+	fullCfg.AudienceConnectors = map[string]servicecredentials.AudienceConnector{"mattermost/bot": fullCfg.AudienceConnectors["telegram/bot"]}
+	fullCfg.ScheduleWitnesses = map[string]servicecredentials.ScheduleWitnessPeer{fullScope.WorkspaceID + "/mattermost/bot": fullCfg.ScheduleWitnesses[fullScope.WorkspaceID]}
+	owner := agentcontract.Principal{Namespace: "mattermost", ID: strings.Repeat("a", 26), PrincipalID: "21"}
+	mm := agentcontract.Assignment{Schema: agentcontract.Version, Agent: "mark", ContinuousRun: true, Author: owner, Readers: []agentcontract.Principal{owner},
+		Delivery: agentcontract.Route{Connector: "mattermost", Source: "bot", Chat: strings.Repeat("c", 26)}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}}
+	for _, tc := range []struct{ kind, scenario string }{
+		{"D", "lost-ack"}, {"G", "pending"}, {"P", "normal"}, {"O", "normal"},
+		{"D", "cancel"}, {"P", "redirect"}, {"D", "lost-retention"},
+	} {
+		mm.Audience = agentcontract.Audience{Kind: "exact", Instance: "https://mattermost.example", ChannelID: mm.Delivery.Chat, ChannelType: tc.kind, Complete: true}
+		if tc.kind == "O" {
+			mm.Audience.Kind = "team-current"
+			mm.Audience.Groups = []agentcontract.AudienceGroup{{Instance: mm.Audience.Instance, TeamID: strings.Repeat("t", 26), Revision: "1"}}
+		}
+		checkCompletion(mm, "Отчёт", tc.scenario)
 	}
 	if err := s.RevokeTerminalCredentials(t.Context()); err != nil {
 		t.Fatal(err)

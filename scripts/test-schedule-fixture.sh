@@ -188,6 +188,14 @@ binding.update(agent='Проект α', policy_agent='Проект α', schedule
 original['bindings'].append(binding)
 print(json.dumps(original, ensure_ascii=False))
 PYFIX
+python3 - "$dir" <<'PYFIX' | put mattermost-anchor.json
+import json, sys
+with open(sys.argv[1] + '/mixed-agent-anchor.json', encoding='utf-8') as f:
+    binding = json.load(f)['bindings'][-1]
+binding.update(connector='mattermost', agent='mark', policy_agent='mark', policy_instance='https://mattermost.example')
+del binding['policy_channel_type'], binding['policy_channel_id']
+print(json.dumps({'version': 2, 'bindings': [binding]}))
+PYFIX
 stage=check-worker-api-key-isolation
 worker_gid=58621
 api_credential_gid=58622
@@ -228,6 +236,7 @@ stage=publish-fixture-environment
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR=1\n'
   printf 'ORPHEUS_TEST_SCHEDULE_ANCHOR_FILE=%s/anchor.json\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_MIXED_ANCHOR_FILE=%s/mixed-agent-anchor.json\n' "$dir"
+  printf 'ORPHEUS_TEST_SCHEDULE_MM_ANCHOR_FILE=%s/mattermost-anchor.json\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_FILE=%s/unicode.key\n' "$dir"
   printf 'ORPHEUS_TEST_SCHEDULE_UNICODE_KEY_GID=%s\n' "$unicode_gid"
   printf 'ORPHEUS_TEST_SCHEDULE_FULLTEXT_WITNESS_FILE=%s/fulltext-witness.key\n' "$dir"
