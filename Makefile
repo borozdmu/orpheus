@@ -76,8 +76,8 @@ lint-docker: tools
 	$(RUN) hadolint .docker/app/dev/Dockerfile .docker/app/prod/Dockerfile .docker/tools/Dockerfile
 
 lint-reader: tools
-	$(RUN) ruff check internal/harness/codex/native_reader.py tests/reader tools/masking-preflight.py tests/preflight
-	$(RUN) ruff format --check internal/harness/codex/native_reader.py tests/reader tools/masking-preflight.py tests/preflight
+	$(RUN) ruff check internal/harness/codex/native_reader.py tests/reader tools/masking-preflight.py tools/shared-admission.py tests/preflight
+	$(RUN) ruff format --check internal/harness/codex/native_reader.py tests/reader tools/masking-preflight.py tools/shared-admission.py tests/preflight
 
 lint: lint-go lint-api lint-docker lint-reader
 
