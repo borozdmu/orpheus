@@ -108,8 +108,11 @@ remain in branch/PR CI. External consumers
 of the generated API are not visible to the server's dead-code analysis; that
 check remains restricted to the server and its internal tooling.
 
-Use `modelcommand.SelectGPT` when a connector limits the visible GPT catalog
-by major version. The version floor applies to direct selections as well as
-labels. The function only filters the supplied catalog. Existing sessions keep
-their profile, and the caller still authenticates the user and selects the
-base profile.
+Use `modelcommand.SelectGPT(items, base, current, args)` for participant
+commands. The shared catalog lists GPT 6 and later alongside other model
+families. An exact model and effort can still select a provisioned older GPT.
+The reply hides its name. The choice applies to the next task in the chat.
+
+Use `modelcommand.Select` for administrator choices that apply to new
+conversations. It lists all models in the profile family. In both modes
+the connector authenticates the user and supplies the base profile.
