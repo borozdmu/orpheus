@@ -102,11 +102,23 @@ func (a Assignment) Validate() error {
 	if a.Schema != Version || a.InvocationID == uuid.Nil || !plain(a.Agent) || !plain(a.Author.PrincipalID) || !plain(a.Author.ID) || !plain(a.Author.Namespace) || a.Confirmation.ObservedAt.IsZero() || len(a.Readers) == 0 || len(a.Readers) > 4096 || !a.validAssignmentText() || len(a.Attachments) > 128 {
 		return fail
 	}
-	if a.Delivery.Connector == "skillum" || a.Audience.ChannelType == "skillum-private" {
+	_, secretaryQuestion := a.ProviderContext["secretary_question"]
+	for _, reader := range a.Readers {
+		if strings.HasPrefix(reader.Namespace, "secretary:") && a.Delivery.Connector != "secretary" {
+			return fail
+		}
+	}
+	switch {
+	case a.Delivery.Connector == "secretary" || a.Audience.ChannelType == "secretary-private" ||
+		strings.HasPrefix(a.Audience.Instance, "secretary:") || strings.HasPrefix(a.Author.Namespace, "secretary:") || secretaryQuestion:
+		if !a.validSecretaryDialog() {
+			return fail
+		}
+	case a.Delivery.Connector == "skillum" || a.Audience.ChannelType == "skillum-private":
 		if !a.validSkillumDialog() {
 			return fail
 		}
-	} else if a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost" {
+	case a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost":
 		return fail
 	}
 	if !plain(a.Delivery.Source) || !plain(a.Delivery.Chat) || !plain(a.Delivery.Message) {
