@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/config"
+	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
@@ -120,6 +122,19 @@ func TestContinuousWorkerKeepsOneTurnAndPublishesRenewals(t *testing.T) {
 	}
 	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest); err != nil {
 		t.Fatal(err)
+	}
+	// Usage can cross multiple session windows while a protected turn is active.
+	// Do not reset counters or ask the model to execute the request again.
+	for _, total := range []int64{config.DefaultMaxSessionTokens, 2*config.DefaultMaxSessionTokens + 1} {
+		report := harness.UsageReport{ContextID: "thread", TurnID: "turn-1", Total: session.Usage{OutputTokens: 1}}
+		report.Total.TotalTokens = total
+		report.Total.InputTokens = total - 1
+		r.usage = []harness.UsageReport{report}
+		tick(t, e)
+		current, err := s.Run(t.Context(), a.SessionID, a.RunID)
+		if err != nil || current.Usage.TotalTokens != total || current.Status != session.Running || r.starts != 1 || r.cancels != 0 {
+			t.Fatal("continuous assignment interrupted or replayed", err, current, r.starts, r.cancels)
+		}
 	}
 	// Advance the persisted lease into its normal renewal period without
 	// sleeping. The worker must refresh metadata without sending another turn.

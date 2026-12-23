@@ -320,7 +320,11 @@ measured from issue or the latest successful renewal. The worker saves the
 renewed credential state before atomically updating `run.json`. A lost response
 uses the original renewal key. Recovery resumes observation of the existing
 turn. It never submits the prompt again. Terminal state, cancellation, revocation
-and a missed renewal end access. Normal token budgets and sandbox limits apply.
+and a missed renewal end access. Token counters remain cumulative. For a confirmed continuous run the normal
+session token threshold is a usage window. Passing it keeps the same turn,
+invocation and service renewal loop active. A later assignment requires its
+own decision. Ordinary runs still stop at the threshold. Sandbox limits,
+cancellation and service revocation remain effective.
 
 ### Retaining an ordinary assignment
 

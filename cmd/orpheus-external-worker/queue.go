@@ -164,13 +164,13 @@ func (q queue) tick(ctx context.Context, id uuid.UUID) error {
 			if err := store.SaveRun(ctx, tx, run); err != nil {
 				return err
 			}
-			return complete(ctx, tx, r, run, *rec.Usage)
+			return q.complete(ctx, tx, r, run, *rec.Usage)
 		}
 		return errors.New("unexpected backend state")
 	})
 }
 
-func complete(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord, u counters) error {
+func (q queue) complete(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store.RunRecord, u counters) error {
 	// Native counters have a known zero baseline for a single-run session.
 	// ApplyUsage is idempotent and follows terminal publication, so exceeding
 	// the budget in the final turn cannot overwrite a confirmed result.
@@ -182,5 +182,5 @@ func complete(ctx context.Context, tx pgx.Tx, r *store.SessionRecord, run *store
 	report := harness.UsageReport{ContextID: r.ID.String(), TurnID: run.ID.String(),
 		Total:             session.Usage{InputTokens: *u.Input, OutputTokens: *u.Output, TotalTokens: *u.Input + *u.Output},
 		CachedInputTokens: u.Cached, ReasoningOutputTokens: u.Reasoning}
-	return store.ApplyUsage(ctx, tx, r, []harness.UsageReport{report})
+	return q.s.ApplyUsage(ctx, tx, r, []harness.UsageReport{report})
 }

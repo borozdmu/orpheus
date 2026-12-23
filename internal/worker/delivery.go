@@ -93,7 +93,9 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 			return nil
 		}
 		if store.BudgetExhausted(*r) {
-			return store.EnforceTokenBudget(ctx, tx, r, &current)
+			if err := e.Store.EnforceTokenBudget(ctx, tx, r, &current); err != nil || current.CancelRequestedAt != nil {
+				return err
+			}
 		}
 		if kind == "start" && current.ExecutionStartedAt == nil {
 			now := time.Now().UTC()

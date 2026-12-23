@@ -797,7 +797,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 			return session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
 		}
 		var run RunRecord
-		if BudgetExhausted(record) {
+		// A new assignment needs its own confirmed renewal mode even in an
+		// existing thread. A previous run's admission never carries over.
+		if BudgetExhausted(record) && !credentials.ContinuousRun() {
 			return session.Problem(409, "token_limit_exceeded", "Session token budget is exhausted.")
 		}
 		if a.RunID != uuid.Nil {

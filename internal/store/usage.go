@@ -16,8 +16,18 @@ func BudgetExhausted(record SessionRecord) bool {
 
 // EnforceTokenBudget runs under the session lock, including immediately before
 // dispatch. It preserves an earlier cancellation and a confirmed agent result.
-func EnforceTokenBudget(ctx context.Context, tx pgx.Tx, record *SessionRecord, run *RunRecord) error {
+func (s *Store) EnforceTokenBudget(ctx context.Context, tx pgx.Tx, record *SessionRecord, run *RunRecord) error {
 	if !BudgetExhausted(*record) || run.Status.Terminal() || run.AgentStatus != nil || run.Status == session.Finalizing || run.CancelRequestedAt != nil {
+		return nil
+	}
+	// A signed continuous assignment already renews on the same invocation.
+	// Crossing a usage window must not interrupt that turn or replay its tools.
+	// Read the committed decision inside this transaction, never a request flag.
+	state, err := s.credentials(ctx, tx, record.ID, run.ID)
+	if err != nil {
+		return err
+	}
+	if state.ContinuousRun() {
 		return nil
 	}
 	run.CancelRequestedAt = new(time.Now().UTC())
@@ -28,7 +38,7 @@ func EnforceTokenBudget(ctx context.Context, tx pgx.Tx, record *SessionRecord, r
 
 // ApplyUsage follows Reconcile in the same transaction: a completed turn wins
 // over a newly observed cap. Reports are replayable after a failed commit.
-func ApplyUsage(ctx context.Context, tx pgx.Tx, record *SessionRecord, reports []harness.UsageReport) error {
+func (s *Store) ApplyUsage(ctx context.Context, tx pgx.Tx, record *SessionRecord, reports []harness.UsageReport) error {
 	if record.ThreadID == nil || len(reports) == 0 {
 		return nil
 	}
@@ -84,7 +94,7 @@ func ApplyUsage(ctx context.Context, tx pgx.Tx, record *SessionRecord, reports [
 	if err != nil || active == nil {
 		return err
 	}
-	return EnforceTokenBudget(ctx, tx, record, active)
+	return s.EnforceTokenBudget(ctx, tx, record, active)
 }
 
 func applyUsageBreakdown(reported *int64, nativeTotal **int64, sessionUsed, runUsed *int64) {

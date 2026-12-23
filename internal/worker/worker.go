@@ -402,7 +402,7 @@ func (e *Executor) tick(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			return store.EnforceTokenBudget(ctx, tx, r, &current)
+			return e.Store.EnforceTokenBudget(ctx, tx, r, &current)
 		}); err != nil {
 			return err
 		}

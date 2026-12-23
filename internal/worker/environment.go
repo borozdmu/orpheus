@@ -392,7 +392,7 @@ func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) erro
 		if err := store.Reconcile(ctx, tx, r, snapshot); err != nil {
 			return err
 		}
-		return store.ApplyUsage(ctx, tx, r, snapshot.Usage)
+		return e.Store.ApplyUsage(ctx, tx, r, snapshot.Usage)
 	}); err != nil {
 		return errors.Join(errStoreAccess, err)
 	}
