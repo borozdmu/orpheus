@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -318,20 +319,22 @@ func (e *Executor) findProvision(ctx context.Context, o store.Operation) (operat
 	callCtx, cancel := e.provisionContext(ctx, o)
 	found, findErr := e.Platform.Find(callCtx, map[string]string{"orpheus_session_id": e.ID.String(), "orpheus_operation_id": o.ID.String()})
 	cancel()
-	if findErr == nil && len(found) == 1 {
-		result := operationResult{SandboxID: found[0]}
-		return result, e.saveProvisionResult(ctx, o, "confirmed", &result, nil)
-	}
 	if findErr == nil {
-		findErr = errProvisionNotFound
-		if len(found) > 1 {
+		// Count distinct sandboxes even when list pages overlap.
+		switch {
+		case len(found) > 1 && slices.ContainsFunc(found[1:], func(id string) bool { return id != found[0] }):
 			findErr = errProvisionMultiple
+		case len(found) == 0 || found[0] == "":
+			findErr = errProvisionNotFound
+		default:
+			result := operationResult{SandboxID: found[0]}
+			return result, e.saveProvisionResult(ctx, o, "confirmed", &result, nil)
 		}
 	}
 	if err := e.saveProvisionResult(ctx, o, o.Status, nil, findErr); err != nil {
 		return operationResult{}, err
 	}
-	if len(found) > 1 {
+	if errors.Is(findErr, errProvisionMultiple) {
 		return operationResult{}, harness.Failure("sandbox_provision_conflict", "Multiple sandboxes match the creation operation.")
 	}
 	return operationResult{}, errProvisionWait

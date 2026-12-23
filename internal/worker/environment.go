@@ -370,7 +370,8 @@ func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, 
 		if err != nil {
 			return err
 		}
-		if current.Status.Terminal() {
+		// Reconcile may have recovered the agent's outcome while after_run is still pending.
+		if current.Status.Terminal() || current.AgentStatus != nil {
 			return nil
 		}
 		if current.CancelRequestedAt != nil {
