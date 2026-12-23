@@ -320,11 +320,30 @@ measured from issue or the latest successful renewal. The worker saves the
 renewed credential state before atomically updating `run.json`. A lost response
 uses the original renewal key. Recovery resumes observation of the existing
 turn. It never submits the prompt again. Terminal state, cancellation, revocation
-and a missed renewal end access. Token counters remain cumulative. For a confirmed continuous run the normal
-session token threshold is a usage window. Passing it keeps the same turn,
-invocation and service renewal loop active. A later assignment requires its
-own decision. Ordinary runs still stop at the threshold. Sandbox limits,
-cancellation and service revocation remain effective.
+and a missed renewal end access.
+
+Token counters remain cumulative. Crossing the session token threshold keeps
+the same turn and renewal loop active for a confirmed continuous assignment.
+Other runs still stop at the threshold. A later assignment requires its own
+decision. Sandbox limits, cancellation and service revocation remain effective.
+
+### Recovering a model reply
+
+An explicit rejection of `turn/start` allows the worker to retry just the
+last input. It never injects the earlier messages twice. If the selected model
+is unavailable, the worker can use a different model from the same workflow
+with the same masking, gateway, account and credential source. It prefers a
+matching effort and uses catalog order for ties. Without an eligible profile
+the failure stands. This leaves the chat selection unchanged.
+
+After a confirmed transient failure, stream disconnect or empty completion,
+the worker can request the missing answer in the same thread. The original
+run, access decision, readers and accounting stay in place. The worker records
+a single continuation before dispatch. It observes an uncertain start by its
+unique marker instead of retrying it. A second empty result ends recovery.
+A tool call in the current turn or stored history for this run prevents
+automatic replay, including when a file was produced or the outcome is unknown.
+Counsel uses the same worker logic with gateway retries still disabled.
 
 ### Retaining an ordinary assignment
 

@@ -133,12 +133,22 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 			continue
 		}
 		o := starts[r.ID]
-		if o == nil || o.MessageID == nil {
+		if o == nil {
 			continue
 		}
-		initial := byID[*o.MessageID]
-		if initial == nil {
-			continue
+		var initial *MessageRecord
+		var expected string
+		if o.MessageID != nil {
+			initial = byID[*o.MessageID]
+			if initial == nil {
+				continue
+			}
+			expected = initial.Text
+		} else {
+			if snapshot.UnverifiedThread {
+				continue
+			}
+			expected = continuationText(o.ID)
 		}
 		var params deliveryParameters
 		if err := json.Unmarshal(o.Parameters, &params); err != nil {
@@ -146,18 +156,28 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		}
 		candidates := []string{}
 		for _, t := range snapshot.Turns {
-			if !slices.Contains(params.PreviousTurns, t.NativeID) && slices.ContainsFunc(t.Items, func(item harness.Item) bool { return item.Type == "user" && item.Text == initial.Text }) {
+			if !slices.Contains(params.PreviousTurns, t.NativeID) && slices.ContainsFunc(t.Items, func(item harness.Item) bool { return item.Type == "user" && item.Text == expected }) {
 				candidates = append(candidates, t.NativeID)
 			}
 		}
 		if len(candidates) == 1 {
 			r.NativeTurnID = &candidates[0]
 			o.Status = "confirmed"
-			o.Result, _ = json.Marshal(map[string]string{"turn_id": candidates[0]})
+			var result struct {
+				Model  *session.ModelSelection `json:"model,omitzero"`
+				TurnID string                  `json:"turn_id"`
+			}
+			if len(o.Result) > 0 {
+				if err := json.Unmarshal(o.Result, &result); err != nil {
+					return err
+				}
+			}
+			result.TurnID = candidates[0]
+			o.Result, _ = json.Marshal(result)
 			byTurn[candidates[0]] = r
 			for i := range messages {
 				m := &messages[i]
-				if m.RunID != r.ID || m.Role != "user" || m.DeliveryNumber == nil || initial.DeliveryNumber == nil || *m.DeliveryNumber > *initial.DeliveryNumber {
+				if initial == nil || m.RunID != r.ID || m.Role != "user" || m.DeliveryNumber == nil || initial.DeliveryNumber == nil || *m.DeliveryNumber > *initial.DeliveryNumber {
 					continue
 				}
 				if m.DeliveryStatus != nil && slices.Contains([]string{"sending", "uncertain"}, *m.DeliveryStatus) {

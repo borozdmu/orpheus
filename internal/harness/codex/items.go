@@ -163,10 +163,16 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				}
 			}
 		}
+		if status == session.Failed && turn.ErrorCode == "harness_failed" {
+			turn.ModelFailure = modelFailure(native.Error)
+		}
 		items := make([]NativeItem, 0, len(native.Items))
 		for _, item := range native.Items {
 			if item.Type == "userMessage" || item.Type == "agentMessage" || slices.Contains(toolKinds, item.Type) || slices.Contains(internalKinds, item.Type) {
 				items = append(items, item)
+			} else {
+				// A new native tool type must not look like a turn with no actions.
+				turn.UncertainHistory = true
 			}
 		}
 		if len(orders) > 0 {

@@ -2,15 +2,18 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
 func (e *Executor) send(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
@@ -137,8 +140,7 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 			for i, input := range batch {
 				texts[i] = input.Text
 			}
-			id, err := e.driver.Start(ctx, agent, *record.ThreadID, texts)
-			return operationResult{TurnID: id}, err
+			return e.startModel(ctx, record, agent, texts, credentials, o)
 		}
 		return operationResult{}, e.driver.Steer(ctx, *record.ThreadID, *run.NativeTurnID, message.Text)
 	})
@@ -297,6 +299,92 @@ func (e *Executor) forceStop(ctx context.Context, record store.SessionRecord, ru
 		if initialInputs > 1 {
 			return harness.Failure("context_lost", "The batched start outcome could not be confirmed before cancellation.")
 		}
+	}
+	return nil
+}
+
+func (e *Executor) startModel(ctx context.Context, record store.SessionRecord, agent session.AgentConfiguration, texts []string, credentials servicecredentials.State, o store.Operation) (operationResult, error) {
+	id, err := e.driver.Start(ctx, agent, *record.ThreadID, texts)
+	refusal, ok := errors.AsType[*harness.ModelRejection](err)
+	if !ok || (refusal.Failure != harness.ModelTransient && refusal.Failure != harness.ModelUnavailable) || !credentials.ContinuousRun() || credentials.Expired(time.Now()) {
+		return operationResult{TurnID: id}, err
+	}
+	// Only turn/start was rejected. The rest of the batch is already
+	// in the original thread and must not be injected a second time.
+	selected := session.ModelSelection{Profile: agent.Profile, Model: agent.Model, Effort: agent.Codex.Effort}
+	if refusal.Failure == harness.ModelUnavailable {
+		other := config.FallbackModel(e.Store.Profiles, record.Configuration, selected)
+		if other == nil {
+			return operationResult{}, err
+		}
+		selected = *other
+	}
+	retry := false
+	saveErr := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		active, err := store.GetRun(ctx, tx, e.ID, *o.RunID)
+		if err != nil || active.Status.Terminal() || active.CancelRequestedAt != nil || active.AgentStatus != nil || active.NativeTurnID != nil || credentials.Expired(time.Now()) {
+			return err
+		}
+		attempt, err := db.New(tx).GetSessionOperation(ctx, db.GetSessionOperationParams{ID: o.ID, SessionID: e.ID})
+		if err != nil || attempt.Status != "sending" || len(attempt.Result) != 0 {
+			return err
+		}
+		attempt.Result, _ = json.Marshal(operationResult{Model: &selected})
+		retry = true
+		return store.SaveOperation(ctx, tx, &attempt)
+	})
+	if saveErr != nil || !retry {
+		// Preserve the definite rejection, including context retirement for
+		// injected batches, when the fallback cannot be recorded safely.
+		return operationResult{}, errors.Join(err, saveErr)
+	}
+	agent.Model, agent.Codex.Effort = selected.Model, selected.Effort
+	id, err = e.driver.Start(ctx, agent, *record.ThreadID, texts[len(texts)-1:])
+	if len(texts) > 1 && errors.Is(err, harness.ErrRejected) {
+		return operationResult{}, harness.Failure("context_lost", "Harness rejected the batched assignment after context injection.")
+	}
+	return operationResult{TurnID: id, Model: &selected}, err
+}
+
+// The transaction that observed the terminal turn already recorded sending.
+// No user input, injected context, hook or service grant is submitted again.
+func (e *Executor) continueModel(ctx context.Context, record store.SessionRecord, next store.ModelContinuation) error {
+	agent := record.Configuration.Public.Agent
+	agent.Model, agent.Codex.Effort = next.Model.Model, next.Model.Effort
+	id, err := e.driver.Start(ctx, agent, *record.ThreadID, []string{next.Text()})
+	o := next.Operation
+	rejected := errors.Is(err, harness.ErrRejected)
+	confirmed := err == nil && id != ""
+	err = e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+		run, err := store.GetRun(ctx, tx, r.ID, *o.RunID)
+		if err != nil || run.Status.Terminal() || run.AgentStatus != nil {
+			return err
+		}
+		switch {
+		case confirmed:
+			o.Status = "confirmed"
+			o.Result, _ = json.Marshal(operationResult{TurnID: id})
+			run.NativeTurnID = &id
+			run.Observation = new("attached")
+		case rejected:
+			o.Status = "failed"
+		default:
+			// Only observe. The original turn's terminal receipt cannot
+			// settle this attempt, and another send might execute twice.
+			o.Status = "uncertain"
+			return store.SaveOperation(ctx, tx, &o)
+		}
+		if err := store.SaveOperation(ctx, tx, &o); err != nil {
+			return err
+		}
+		if rejected {
+			problem := &session.Error{Code: "harness_failed", Message: "Harness rejected the continuation.", Phase: new("execution"), Details: []session.Detail{}}
+			return store.AgentFinished(ctx, tx, r, &run, session.Failed, problem, nil)
+		}
+		return store.PublishRun(ctx, tx, r, &run)
+	})
+	if err != nil {
+		return errors.Join(errStoreAccess, err)
 	}
 	return nil
 }

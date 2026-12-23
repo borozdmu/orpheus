@@ -93,7 +93,10 @@ func GetSession(ctx context.Context, q db.DBTX, id uuid.UUID, lock bool) (Sessio
 
 // RunModel returns the immutable override if this run selected one.
 func (s *Store) RunModel(ctx context.Context, runID uuid.UUID) (*session.ModelSelection, error) {
-	selection, err := db.New(s.Pool).GetRunModel(ctx, runID)
+	return runModel(ctx, s.Pool, runID)
+}
+func runModel(ctx context.Context, q db.DBTX, runID uuid.UUID) (*session.ModelSelection, error) {
+	selection, err := db.New(q).GetRunModel(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

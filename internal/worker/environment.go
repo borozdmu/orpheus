@@ -388,15 +388,18 @@ func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) erro
 		return err
 	}
 	e.snapshot = snapshot
+	var next *store.ModelContinuation
 	if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-		if err := store.Reconcile(ctx, tx, r, snapshot); err != nil {
-			return err
-		}
-		return e.Store.ApplyUsage(ctx, tx, r, snapshot.Usage)
+		var err error
+		next, err = e.Store.ObserveModel(ctx, tx, r, snapshot)
+		return err
 	}); err != nil {
 		return errors.Join(errStoreAccess, err)
 	}
 	e.driver.Committed()
+	if next != nil {
+		return e.continueModel(ctx, record, *next)
+	}
 	return nil
 }
 

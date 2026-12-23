@@ -97,14 +97,15 @@ func (e *Executor) observation(ctx context.Context, value string) error {
 }
 
 type operationResult struct {
-	SandboxID   string  `json:"sandbox_id,omitzero"`
-	PID         int     `json:"pid,omitzero"`
-	TurnID      string  `json:"turn_id,omitzero"`
-	ID          string  `json:"id,omitzero"`
-	Path        *string `json:"path,omitzero"`
-	Adopted     bool    `json:"adopted,omitzero"`
-	Initialized bool    `json:"initialized,omitzero"`
-	Accepted    *bool   `json:"accepted,omitzero"`
+	Model       *session.ModelSelection `json:"model,omitzero"`
+	SandboxID   string                  `json:"sandbox_id,omitzero"`
+	PID         int                     `json:"pid,omitzero"`
+	TurnID      string                  `json:"turn_id,omitzero"`
+	ID          string                  `json:"id,omitzero"`
+	Path        *string                 `json:"path,omitzero"`
+	Adopted     bool                    `json:"adopted,omitzero"`
+	Initialized bool                    `json:"initialized,omitzero"`
+	Accepted    *bool                   `json:"accepted,omitzero"`
 }
 
 func decodeResult(o store.Operation) (operationResult, error) {
