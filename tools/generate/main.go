@@ -32,15 +32,19 @@ func generateTargets(check, clientOnly bool) error {
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	outputs := map[string][]byte{}
-	for _, target := range []struct{ config, output string }{
-		{"api/oapi-codegen.yaml", "internal/api/generated.go"},
-		{"api/oapi-client.yaml", "client/client.gen.go"},
+	for _, target := range []struct{ config, output, spec string }{
+		{"api/oapi-codegen.yaml", "internal/api/generated.go", "api/openapi.yaml"},
+		{"api/oapi-client.yaml", "client/client.gen.go", "api/openapi.yaml"},
+		{"api/run-authority-codegen.yaml", "internal/runauthorityapi/generated.go", "api/run-authority.yaml"},
 	} {
 		if clientOnly && target.output != "client/client.gen.go" {
 			continue
 		}
-		generated := filepath.Join(dir, filepath.Base(target.output))
-		command := exec.Command("go", "tool", "oapi-codegen", "-config", target.config, "-o", generated, "api/openapi.yaml")
+		generated := filepath.Join(dir, target.output)
+		if err := os.MkdirAll(filepath.Dir(generated), 0755); err != nil {
+			return err
+		}
+		command := exec.Command("go", "tool", "oapi-codegen", "-config", target.config, "-o", generated, target.spec)
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr
 		if err := command.Run(); err != nil {
@@ -92,7 +96,7 @@ func generateTargets(check, clientOnly bool) error {
 	var obsolete []string
 	directories := []string{"client"}
 	if !clientOnly {
-		directories = append(directories, sqlPath, "internal/api")
+		directories = append(directories, sqlPath, "internal/api", "internal/runauthorityapi")
 	}
 	for _, directory := range directories {
 		actualEntries, err := os.ReadDir(directory)

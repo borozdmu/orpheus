@@ -87,6 +87,8 @@ service credentials and finalization hooks. Native command output is marked
 incomplete when only its last chunk is available; existing complete results stay
 intact. The worker logs `Completed turn recovered through file observation` with
 session and run IDs, without message or tool contents.
+If the harness exits after recording a result, the worker keeps that result
+while the pending `after_run` hook finishes.
 The AgentBox plan's maximum uninterrupted sandbox lifetime still applies:
 lease renewal does not extend that limit.
 
@@ -100,7 +102,9 @@ attempts. Cancellation during this stage completes locally even if AgentBox is
 unreachable; an expired attempt fails with `sandbox_provision_timeout`.
 
 Orpheus never automatically repeats a Create with an unknown outcome. It searches
-using the original operation metadata with persisted backoff. A cancelled or
+using the original operation metadata with persisted backoff. If pages overlap,
+the worker counts each sandbox ID once. Different IDs for the same operation
+remain a conflict. A cancelled or
 expired attempt cannot start agent work: a late sandbox is deleted directly,
 including for reusable sessions. The session remains unavailable, with its
 capacity slot reserved until deletion is confirmed. An empty search is not proof
@@ -152,6 +156,11 @@ submit post text, file contents, credentials or remote error details.
 
 ## Release compatibility
 
+The [schedule admission guide](docs/schedule-consumer-readiness.md) describes
+how to bind an agent to a receiver and a workspace without pinning a chat.
+Each protected occurrence requires a separate schedule signature and its
+own confirmed destination. Public sessions do not gain scheduling rights.
+
 After merging into `main`, wait for this project's exact SHA to appear in the
 [latest verified manifest](https://github.com/borozdmu/ai-agents-releases-ci/blob/latest-verified/latest.json)
 before releasing. If it is absent, inspect the
@@ -164,6 +173,26 @@ separate approval.
 
 For shared API restarts, follow the [admission hold procedure](docs/shared-admission.md).
 It requires an operator-owned tenant mount and a separate first-install plan.
+
+### Check schedule history before rollback
+
+Run the candidate binary in the service's existing environment. For a worker,
+use `orpheus check-schedule-rollback`. For `serve-shared`, pass the same tenant
+directory, for example `orpheus check-schedule-rollback /tenants`. The latter
+checks every tenant database, including tenants without schedule configuration.
+
+Require exit code 0, exactly `safe\n` on stdout and empty stderr. Keep the
+compatible binary on `review\n` (exit 1), timeout or any other result.
+The command reads each database in a read-only repeatable-read transaction.
+It checks historical assignments against their sealed grants and original
+signatures locally. An ordinary assignment can pass even after expiry.
+A protected admission blocks rollback even when it has no scheduled text.
+Missing proof of origin, inconsistent history, unfinished revocation or cleanup,
+an unavailable database or an unreadable schema also require review.
+
+Keep admissions closed throughout the check and compare the database routes
+and work snapshots again before replacing the program. The command neither
+locks out other writers nor changes the schema, credentials or running services.
 
 ## Service access
 

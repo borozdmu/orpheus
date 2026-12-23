@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -122,6 +124,120 @@ func TestServeStopsBothServersOnFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type logEventWriter struct{ stopped chan string }
+
+func (w logEventWriter) Write(data []byte) (int, error) {
+	if line := string(data); strings.Contains(line, `"reason":"listener_stopped"`) {
+		select {
+		case w.stopped <- line:
+		default:
+		}
+	}
+	return len(data), nil
+}
+
+func TestServeIsolatesTenantRunAuthorityFailure(t *testing.T) {
+	listen := func() net.Listener {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	broken, neighbor := listen(), listen()
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	exerciseTenantAuthorityFailure(t, broken, neighbor, client, "http://"+broken.Addr().String(), "http://"+neighbor.Addr().String(), broken.Close)
+}
+
+func exerciseTenantAuthorityFailure(t *testing.T, broken, neighbor net.Listener, client *http.Client, brokenURL, neighborURL string, fail func() error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var ready atomic.Bool
+	apiAddress, systemAddress := make(chan string, 1), make(chan string, 1)
+	statusHandler := func(status int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+	}
+	api := &http.Server{Addr: "127.0.0.1:0", Handler: tenantRoutes{
+		sha256.Sum256([]byte("tenant-a-key")): statusHandler(http.StatusAccepted),
+		sha256.Sum256([]byte("tenant-b-key")): statusHandler(http.StatusNoContent),
+	}, BaseContext: func(l net.Listener) context.Context { apiAddress <- l.Addr().String(); return t.Context() }}
+	system := &http.Server{Addr: "127.0.0.1:0", Handler: httpserver.SystemHandler(&ready, emptyAccountLimits),
+		BaseContext: func(l net.Listener) context.Context { systemAddress <- l.Addr().String(); return t.Context() }}
+	entered, handlerDone := make(chan struct{}), make(chan struct{})
+	failing := &privateServer{tenant: "tenant-a", listener: broken, server: &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		close(handlerDone)
+	})}}
+	healthy := &privateServer{tenant: "tenant-b", listener: neighbor, server: &http.Server{Handler: statusHandler(http.StatusNoContent)}}
+	events := logEventWriter{stopped: make(chan string, 1)}
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(events, nil)))
+	t.Cleanup(func() { slog.SetDefault(logger) })
+	stopped := make(chan error, 1)
+	go func() { stopped <- serve(ctx, api, system, &ready, failing, healthy) }()
+	apiURL, systemURL := "http://"+<-apiAddress, "http://"+<-systemAddress
+	go func() {
+		if res, err := client.Get(brokenURL); err == nil {
+			_ = res.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("private request did not start")
+	}
+	if err := fail(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events.stopped:
+		if !strings.Contains(event, `"tenant":"tenant-a"`) || strings.Contains(event, broken.Addr().String()) {
+			t.Fatal("private failure event is not tenant-scoped and redacted")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing tenant-specific failure event")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed listener left a request running")
+	}
+	for key, status := range map[string]int{"tenant-a-key": http.StatusAccepted, "tenant-b-key": http.StatusNoContent} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, apiURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("public route returned %d, want %d", res.StatusCode, status)
+		}
+	}
+	checkProbe(t, client, systemURL+"/ready", http.StatusOK)
+	checkProbe(t, client, neighborURL, http.StatusNoContent)
+	cancel()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal("optional listener failure changed graceful shutdown", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("optional listener blocked graceful shutdown")
+	}
+	if res, err := client.Get(neighborURL); err == nil {
+		_ = res.Body.Close()
+		t.Fatal("private listener still active after shutdown")
 	}
 }
 

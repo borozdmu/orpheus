@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/inputmasker"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
 func (a *Admission) normalize() {
@@ -41,10 +43,35 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if err := a.validate(); err != nil {
 		return session.Acceptance{}, err
 	}
+	if a.Create == nil {
+		// A concurrent script transition commits the new configuration and
+		// its receipt together. Read both from the same preflight snapshot.
+		load := func(q db.DBTX) error {
+			record, err := GetSession(ctx, q, a.SessionID, false)
+			if err != nil {
+				return err
+			}
+			a.policySession = &record
+			_, err = s.scheduleAdmissionOrigin(ctx, q, record, a)
+			return err
+		}
+		var err error
+		if a.ScheduleProof != nil {
+			err = s.Snapshot(ctx, func(tx pgx.Tx) error { return load(tx) })
+		} else {
+			err = load(s.Pool)
+		}
+		if err != nil {
+			return session.Acceptance{}, err
+		}
+	}
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
 		task, err := agentcontract.Decode(*a.AccessContext.Assignment)
 		if err != nil {
 			return session.Acceptance{}, err
+		}
+		if task.ScheduledText != nil && (a.ScheduleProof == nil || !a.ScheduleProof.FullText || len(a.Messages) != 1 || a.Messages[0].Text != task.Text) {
+			return session.Acceptance{}, scheduleAdmissionDenied()
 		}
 		if task.PrivateGroup != nil && (!a.RetainAssignment || a.Create == nil || a.Create.AllowMultipleRuns ||
 			len(a.Messages) != 1 || a.Messages[0].Text != task.Text || a.Create.ExternalKey == nil || *a.Create.ExternalKey != task.Delivery.Thread) {
@@ -59,12 +86,18 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if a.Create != nil {
 		enabled = s.Profiles.Profiles[a.Create.Configuration.Agent.Profile].MaskInput
 	} else {
-		record, err := GetSession(ctx, s.Pool, a.SessionID, false)
-		if err != nil {
-			return session.Acceptance{}, err
+		enabled = a.policySession.Configuration.InputMasked
+	}
+	if a.ScheduleProof != nil {
+		var profile string
+		if a.Create != nil {
+			profile = a.Create.Configuration.Agent.Profile
+		} else {
+			profile = a.policySession.Configuration.Public.Agent.Profile
 		}
-		enabled = record.Configuration.InputMasked
-		a.policySession = &record
+		if profile == "" || s.Schedule.Profile(a.ScheduleProof.Agent) != profile {
+			return session.Acceptance{}, scheduleAdmissionDenied()
+		}
 	}
 	if !enabled {
 		return s.accept(ctx, a)

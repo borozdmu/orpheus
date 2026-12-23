@@ -34,6 +34,7 @@ type remote struct {
 	deleteHook         func()
 	lostDelete         bool
 	harness.Sandbox
+	sandboxID                                                                              string
 	state                                                                                  string
 	metadata                                                                               map[string]string
 	processes                                                                              []harness.Process
@@ -53,7 +54,12 @@ type remote struct {
 	timeouts                                                                               []time.Duration
 }
 
-func (r *remote) ID() string { return "sandbox" }
+func (r *remote) ID() string {
+	if r.sandboxID != "" {
+		return r.sandboxID
+	}
+	return "sandbox"
+}
 func (r *remote) Create(_ context.Context, _ string, timeout time.Duration, meta map[string]string) (harness.Sandbox, error) {
 	r.creates++
 	if err := r.checkTimeout(timeout); err != nil {
@@ -72,7 +78,7 @@ func (r *remote) Create(_ context.Context, _ string, timeout time.Duration, meta
 }
 func (r *remote) Find(_ context.Context, meta map[string]string) ([]string, error) {
 	if maps.Equal(meta, r.metadata) {
-		return []string{"sandbox"}, nil
+		return []string{r.ID()}, nil
 	}
 	return nil, nil
 }
