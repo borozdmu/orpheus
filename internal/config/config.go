@@ -61,23 +61,25 @@ type SkillumPrivate struct {
 	Provider  string `toml:"provider"`
 }
 type Profiles struct {
-	SkillumPrivate   *SkillumPrivate                    `toml:"skillum_private"`
-	InputMasker      InputMasker                        `toml:"input_masker"`
-	Services         map[string]Service                 `toml:"services"`
-	Templates        map[string]Template                `toml:"templates"`
-	Profiles         map[string]Profile                 `toml:"profiles"`
-	CredentialStores map[string]session.CredentialStore `toml:"credential_stores"`
+	FileScriptUpdates []FileScriptUpdate                 `toml:"file_script_updates"`
+	SkillumPrivate    *SkillumPrivate                    `toml:"skillum_private"`
+	InputMasker       InputMasker                        `toml:"input_masker"`
+	Services          map[string]Service                 `toml:"services"`
+	Templates         map[string]Template                `toml:"templates"`
+	Profiles          map[string]Profile                 `toml:"profiles"`
+	CredentialStores  map[string]session.CredentialStore `toml:"credential_stores"`
 }
 
 func ReadProfiles(r io.Reader) (Profiles, error) {
 	// Presence matters: an omitted default and an explicitly empty value are
 	// different, as are forbidden fields in either authentication variant.
 	var source struct {
-		SkillumPrivate *SkillumPrivate     `toml:"skillum_private"`
-		InputMasker    InputMasker         `toml:"input_masker"`
-		Services       map[string]Service  `toml:"services"`
-		Templates      map[string]Template `toml:"templates"`
-		Profiles       map[string]struct {
+		FileScriptUpdates []FileScriptUpdate  `toml:"file_script_updates"`
+		SkillumPrivate    *SkillumPrivate     `toml:"skillum_private"`
+		InputMasker       InputMasker         `toml:"input_masker"`
+		Services          map[string]Service  `toml:"services"`
+		Templates         map[string]Template `toml:"templates"`
+		Profiles          map[string]struct {
 			MaskInput   bool    `toml:"mask_input"`
 			Description *string `toml:"description"`
 			Harness     string  `toml:"harness"`
@@ -109,6 +111,12 @@ func ReadProfiles(r io.Reader) (Profiles, error) {
 	if err := toml.NewDecoder(r).DisallowUnknownFields().Decode(&source); err != nil {
 		return p, err
 	}
+	for _, update := range source.FileScriptUpdates {
+		if err := update.validate(); err != nil {
+			return p, err
+		}
+	}
+	p.FileScriptUpdates = source.FileScriptUpdates
 	p.InputMasker = source.InputMasker
 	if err := p.InputMasker.validate(); err != nil {
 		return p, err

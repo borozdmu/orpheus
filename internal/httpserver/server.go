@@ -120,7 +120,16 @@ func (s *Server) CreateRun(ctx context.Context, r api.CreateRunRequestObject) (a
 	if err != nil {
 		return nil, err
 	}
-	a, err := s.Store.Admit(ctx, store.Admission{AccessContext: access, RetainAssignment: retained, ModelProfile: r.Body.ModelProfile, SessionID: r.Sid, Messages: inputMessages(r.Body.Messages), InputFingerprint: r.Body.InputFingerprint, Env: value(r.Body.Env, nil), EnvFrom: value(r.Body.EnvFrom, nil), Services: value(r.Body.Services, nil), Key: id})
+	admission := store.Admission{AccessContext: access, RetainAssignment: retained, ModelProfile: r.Body.ModelProfile, SessionID: r.Sid, Messages: inputMessages(r.Body.Messages), InputFingerprint: r.Body.InputFingerprint, Env: value(r.Body.Env, nil), EnvFrom: value(r.Body.EnvFrom, nil), Services: value(r.Body.Services, nil), Key: id}
+	if scripts := r.Body.FileScripts; scripts != nil {
+		admission.FileScriptDigest = bodySHA256(ctx)
+		admission.FileScripts = &session.FileScripts{
+			BeforeRun: scripts.BeforeRun, AfterRun: scripts.AfterRun,
+			ExpectedBeforeRunSHA256: scripts.ExpectedBeforeRunSha256,
+			ExpectedAfterRunSHA256:  scripts.ExpectedAfterRunSha256,
+		}
+	}
+	a, err := s.Store.Admit(ctx, admission)
 	if err != nil {
 		return nil, err
 	}

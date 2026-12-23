@@ -228,12 +228,22 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	for _, r := range runViews {
 		bySession[r.SessionID] = r
 	}
+	attempts, err := fileScriptAttempts(ctx, q, records)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range records {
 		r, ok := bySession[s.ID]
 		if !ok {
 			return nil, pgx.ErrNoRows
 		}
-		out := session.Session{AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
+		out := session.Session{FileScriptRefresh: true, AllowMultipleRuns: s.AllowMultipleRuns, Usage: s.Usage(), Namespace: s.Namespace, ExternalKey: s.ExternalKey, ID: s.ID, CreatedAt: s.CreatedAt, Configuration: s.Configuration.Public, Sandbox: s.Sandbox(), LastRunID: r.ID, LastRunCreatedAt: r.CreatedAt, Status: r.Status, Phase: r.Phase, FinalMessage: r.FinalMessage, Error: r.Error}
+		if s.fileScriptConnector() != "" {
+			out.FileScriptBeforeRunSHA256 = config.FileScriptBeforeRunSHA256(s.Configuration.Public)
+		}
+		if entries, ok := attempts[s.ID]; ok {
+			out.FileScriptAttempts = &entries
+		}
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
 		}
@@ -549,6 +559,8 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	FileScriptDigest  [sha256.Size]byte
+	FileScripts       *session.FileScripts
 	RetainAssignment  bool
 	reportInputDigest string
 	ModelProfile      *string
@@ -590,7 +602,8 @@ func fingerprint(a Admission) (string, error) {
 		EnvFrom          []string              `json:"env_from,omitzero"`
 		Services         []string              `json:"services,omitzero"`
 		ModelProfile     *string               `json:"model_profile,omitzero"`
-	}{messages, a.InputFingerprint, runEnvNames, runEnvFrom, runServices, a.ModelProfile}
+		FileScripts      *session.FileScripts  `json:"file_scripts,omitzero"`
+	}{messages, a.InputFingerprint, runEnvNames, runEnvFrom, runServices, a.ModelProfile, a.FileScripts}
 	if a.Create != nil {
 		c := a.Create.Configuration
 		if c.Sandbox.EnvFrom == nil {
@@ -654,6 +667,9 @@ func fingerprint(a Admission) (string, error) {
 }
 
 func (a Admission) validate() error {
+	if a.FileScripts != nil && (a.Create != nil || a.SessionID == uuid.Nil || a.RunID != uuid.Nil) {
+		return session.Problem(422, "validation_error", "File scripts can only be updated with a new run.")
+	}
 	if len(a.Messages) == 0 {
 		problem := session.Problem(422, "validation_error", "At least one message is required.")
 		problem.Problem.Details = []session.Detail{{Path: []any{"body", "messages"}, Code: "required"}}
@@ -690,8 +706,7 @@ func (a Admission) validate() error {
 
 // accept locks idempotency first, then capacity (except steer), then the session
 // row. Mutate follows the same capacity-before-session order.
-func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, error) {
-	var result session.Acceptance
+func (s *Store) accept(ctx context.Context, a Admission) (result session.Acceptance, err error) {
 	if a.Create != nil {
 		a.Messages = a.Create.Messages
 		a.InputFingerprint = a.Create.InputFingerprint
@@ -720,7 +735,32 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 	if prior, found, err := s.replay(ctx, s.Pool, a, op, resource, digest); err != nil || found {
 		return prior, err
 	}
-	credentials, err := s.issueCredentials(ctx, a)
+	input, err := a.scriptInput(ctx, s.Pool)
+	if err != nil {
+		return result, err
+	}
+	if input != nil && input.id != uuid.Nil {
+		defer func() {
+			// A transport or commit error is not proof of rejection.
+			if problem, ok := errors.AsType[*session.APIError](err); ok && problem.Status >= 400 && problem.Status < 500 {
+				var outcome json.RawMessage
+				if problem.Status == 409 && problem.Problem.Code == "service_scope_changed" {
+					outcome = json.RawMessage(`{"reason":"service_scope_changed"}`)
+				}
+				if e := input.transition(ctx, s.Pool, a.SessionID, "sending", "failed", outcome); e != nil {
+					err = e
+				}
+			}
+		}()
+	}
+	var hooks session.HooksConfiguration
+	var credentials servicecredentials.State
+	if a.FileScripts != nil {
+		hooks, err = s.prepareFileScripts(a.policySession, *a.FileScripts)
+	}
+	if err == nil {
+		credentials, err = s.issueCredentials(ctx, a)
+	}
 	if err != nil {
 		if prior, found, replayErr := s.replay(ctx, s.Pool, a, op, resource, digest); replayErr != nil || found {
 			return prior, replayErr
@@ -781,6 +821,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 				return err
 			}
 		}
+		if input != nil {
+			if err := input.verify(ctx, tx, record.ID); err != nil {
+				return err
+			}
+		}
 		if a.Create == nil && a.RunID == uuid.Nil {
 			owner, err := s.sandboxOwner(record.Configuration.Public.Agent.Profile, credentials)
 			if err != nil {
@@ -823,6 +868,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 			}
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
+			}
+			if a.FileScripts != nil {
+				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
+					return err
+				}
 			}
 			if !record.SlotReserved {
 				count, err := db.New(tx).CountReserved(ctx)
@@ -908,6 +958,15 @@ func (s *Store) accept(ctx context.Context, a Admission) (session.Acceptance, er
 			return err
 		}
 		result.SessionID, result.RunID = record.ID, run.ID
+		if input != nil && input.id != uuid.Nil {
+			outcome, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			if err := input.transition(ctx, tx, record.ID, "sending", "confirmed", outcome); err != nil {
+				return err
+			}
+		}
 		err = db.New(tx).InsertIdempotency(ctx, db.InsertIdempotencyParams{
 			Operation:   op,
 			Resource:    resource,

@@ -101,6 +101,19 @@ func SignAssignmentRequest(req *http.Request, secret string) error {
 	return signAssignmentBody(req, secret, path)
 }
 
+func FileScriptAttemptPath(sid uuid.UUID) string {
+	return "/api/v1/sessions/" + sid.String() + "/file-script-attempts"
+}
+
+// SignFileScriptAttemptRequest authenticates the reservation, never the run.
+func SignFileScriptAttemptRequest(req *http.Request, secret string, sid uuid.UUID) error {
+	path := FileScriptAttemptPath(sid)
+	if sid == uuid.Nil || req.URL.Path != path {
+		return errors.New("invalid file script attempt route")
+	}
+	return signAssignmentBody(req, secret, path)
+}
+
 func DeliveryPath(sid, rid uuid.UUID) string {
 	return "/api/v1/sessions/" + sid.String() + "/runs/" + rid.String() + "/deliveries"
 }

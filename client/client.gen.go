@@ -337,6 +337,45 @@ func (e ErrorDetailCode) Valid() bool {
 	}
 }
 
+// Defines values for FileScriptAttemptReason.
+const (
+	FileScriptAttemptReasonServiceScopeChanged FileScriptAttemptReason = "service_scope_changed"
+)
+
+// Valid indicates whether the value is a known member of the FileScriptAttemptReason enum.
+func (e FileScriptAttemptReason) Valid() bool {
+	switch e {
+	case FileScriptAttemptReasonServiceScopeChanged:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FileScriptAttemptStatus.
+const (
+	FileScriptAttemptStatusConfirmed FileScriptAttemptStatus = "confirmed"
+	FileScriptAttemptStatusFailed    FileScriptAttemptStatus = "failed"
+	FileScriptAttemptStatusPending   FileScriptAttemptStatus = "pending"
+	FileScriptAttemptStatusSending   FileScriptAttemptStatus = "sending"
+)
+
+// Valid indicates whether the value is a known member of the FileScriptAttemptStatus enum.
+func (e FileScriptAttemptStatus) Valid() bool {
+	switch e {
+	case FileScriptAttemptStatusConfirmed:
+		return true
+	case FileScriptAttemptStatusFailed:
+		return true
+	case FileScriptAttemptStatusPending:
+		return true
+	case FileScriptAttemptStatusSending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HookResultName.
 const (
 	HookResultNameAfterCreate  HookResultName = "after_create"
@@ -1344,6 +1383,9 @@ type CreateRun struct {
 	// EnvFrom Allowlisted orchestrator environment variable names available only to this run's before_run and after_run hooks. Resolved before each hook; override session sources and are never passed to the harness, after_create, or before_remove.
 	EnvFrom *[]string `json:"env_from,omitempty"`
 
+	// FileScripts Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+	FileScripts *FileScripts `json:"file_scripts,omitempty"`
+
 	// InputFingerprint Opaque input snapshot version for this run; does not deduplicate requests. Opaque identifier, 1–256 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
 	InputFingerprint *string `json:"input_fingerprint,omitempty"`
 
@@ -1474,6 +1516,48 @@ type EventPage struct {
 	HasMore    bool    `json:"has_more"`
 	Items      []Event `json:"items"`
 	NextCursor string  `json:"next_cursor"`
+}
+
+// FileScriptAttempt defines model for FileScriptAttempt.
+type FileScriptAttempt struct {
+	Anchor string `json:"anchor"`
+
+	// Reason Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+	Reason     *FileScriptAttemptReason `json:"reason,omitempty"`
+	RequestKey openapi_types.UUID       `json:"request_key"`
+
+	// Status Only confirmed proves admission. No state permits resubmission.
+	Status         FileScriptAttemptStatus `json:"status"`
+	TriggerPostIds []string                `json:"trigger_post_ids"`
+}
+
+// FileScriptAttemptReason Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+type FileScriptAttemptReason string
+
+// FileScriptAttemptStatus Only confirmed proves admission. No state permits resubmission.
+type FileScriptAttemptStatus string
+
+// FileScriptClaim defines model for FileScriptClaim.
+type FileScriptClaim struct {
+	Anchor string `json:"anchor"`
+
+	// RequestSha256 SHA-256 of the exact serialized CreateRun body.
+	RequestSha256  string   `json:"request_sha256"`
+	TriggerPostIds []string `json:"trigger_post_ids"`
+}
+
+// FileScriptDecision defines model for FileScriptDecision.
+type FileScriptDecision struct {
+	// Submit True only for the transaction creating the first claim.
+	Submit bool `json:"submit"`
+}
+
+// FileScripts Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+type FileScripts struct {
+	AfterRun                string `json:"after_run"`
+	BeforeRun               string `json:"before_run"`
+	ExpectedAfterRunSha256  string `json:"expected_after_run_sha256"`
+	ExpectedBeforeRunSha256 string `json:"expected_before_run_sha256"`
 }
 
 // HistoryPage defines model for HistoryPage.
@@ -1821,9 +1905,18 @@ type Session struct {
 	Error             *Error        `json:"error"`
 
 	// ExternalKey Source-qualified external object key; not unique across sessions. Opaque identifier, 1–512 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
-	ExternalKey  *string            `json:"external_key"`
-	FinalMessage *Message           `json:"final_message"`
-	ID           openapi_types.UUID `json:"id"`
+	ExternalKey *string `json:"external_key"`
+
+	// FileScriptAttempts Mattermost inputs reserved before submitting a script change, including deleted environments. Missing on servers without this journal.
+	FileScriptAttempts *[]FileScriptAttempt `json:"file_script_attempts,omitempty"`
+
+	// FileScriptBeforeRunSha256 SHA-256 of the current connector program alone, excluding frozen service installers. For version comparison only. Use the complete before_run string for expected_before_run_sha256.
+	FileScriptBeforeRunSha256 *string `json:"file_script_before_run_sha256,omitempty"`
+
+	// FileScriptRefresh The server understands CreateRun.file_scripts. This does not authorize a particular transition.
+	FileScriptRefresh bool               `json:"file_script_refresh"`
+	FinalMessage      *Message           `json:"final_message"`
+	ID                openapi_types.UUID `json:"id"`
 
 	// LastRunCreatedAt Creation time of the latest run, not the last activity time.
 	LastRunCreatedAt time.Time          `json:"last_run_created_at"`
@@ -2104,6 +2197,15 @@ type StreamEventsParams struct {
 	LastEventID *string `json:"last-event-id,omitempty"`
 }
 
+// ClaimFileScriptAttemptParams defines parameters for ClaimFileScriptAttempt.
+type ClaimFileScriptAttemptParams struct {
+	// IdempotencyKey Use the exact key of the prepared CreateRun.
+	IdempotencyKey openapi_types.UUID `json:"Idempotency-Key"`
+
+	// XOrpheusAssignmentRequest Required for corporate sessions. Signs the claim path, key and body with the owning connector key.
+	XOrpheusAssignmentRequest *string `json:"X-Orpheus-Assignment-Request,omitempty"`
+}
+
 // GetHistoryParams defines parameters for GetHistory.
 type GetHistoryParams struct {
 	MessageExternalKey *string             `form:"message_external_key,omitempty" json:"message_external_key,omitempty"`
@@ -2162,6 +2264,9 @@ type CheckAssignmentSourceReadJSONRequestBody CheckAssignmentSourceReadJSONBody
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSession
+
+// ClaimFileScriptAttemptJSONRequestBody defines body for ClaimFileScriptAttempt for application/json ContentType.
+type ClaimFileScriptAttemptJSONRequestBody = FileScriptClaim
 
 // CreateRunJSONRequestBody defines body for CreateRun for application/json ContentType.
 type CreateRunJSONRequestBody = CreateRun
@@ -2897,6 +3002,24 @@ type ClientInterface interface {
 	// Corresponds with GET /api/v1/sessions/{sid}/events/stream (the `StreamEvents` operationId).
 	StreamEvents(ctx context.Context, sid openapi_types.UUID, params *StreamEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ClaimFileScriptAttemptWithBody Claim one Mattermost file script submission
+	//
+	// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+	ClaimFileScriptAttemptWithBody(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ClaimFileScriptAttempt Claim one Mattermost file script submission
+	//
+	// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+	ClaimFileScriptAttempt(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, body ClaimFileScriptAttemptJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetHistory History
 	//
 	// Corresponds with GET /api/v1/sessions/{sid}/history (the `GetHistory` operationId).
@@ -3287,6 +3410,44 @@ func (c *Client) GetEvents(ctx context.Context, sid openapi_types.UUID, params *
 // Corresponds with GET /api/v1/sessions/{sid}/events/stream (the `StreamEvents` operationId).
 func (c *Client) StreamEvents(ctx context.Context, sid openapi_types.UUID, params *StreamEventsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewStreamEventsRequest(c.Server, sid, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ClaimFileScriptAttemptWithBody Claim one Mattermost file script submission
+//
+// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+func (c *Client) ClaimFileScriptAttemptWithBody(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewClaimFileScriptAttemptRequestWithBody(c.Server, sid, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ClaimFileScriptAttempt Claim one Mattermost file script submission
+//
+// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+func (c *Client) ClaimFileScriptAttempt(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, body ClaimFileScriptAttemptJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewClaimFileScriptAttemptRequest(c.Server, sid, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -4440,6 +4601,77 @@ func NewStreamEventsRequest(server string, sid openapi_types.UUID, params *Strea
 	return req, nil
 }
 
+// NewClaimFileScriptAttemptRequest calls the generic ClaimFileScriptAttempt builder with application/json body
+func NewClaimFileScriptAttemptRequest(server string, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, body ClaimFileScriptAttemptJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewClaimFileScriptAttemptRequestWithBody(server, sid, params, "application/json", bodyReader)
+}
+
+// NewClaimFileScriptAttemptRequestWithBody constructs an http.Request for the ClaimFileScriptAttempt method, with any body, and a specified content type
+func NewClaimFileScriptAttemptRequestWithBody(server string, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "sid", sid, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/sessions/%s/file-script-attempts", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Idempotency-Key", params.IdempotencyKey, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: "uuid"})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("Idempotency-Key", headerParam0)
+
+		if params.XOrpheusAssignmentRequest != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "X-Orpheus-Assignment-Request", *params.XOrpheusAssignmentRequest, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Orpheus-Assignment-Request", headerParam1)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewGetHistoryRequest constructs an http.Request for the GetHistory method
 func NewGetHistoryRequest(server string, sid openapi_types.UUID, params *GetHistoryParams) (*http.Request, error) {
 	var err error
@@ -5287,6 +5519,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /api/v1/sessions/{sid}/events/stream (the `StreamEvents` operationId).
 	StreamEventsWithResponse(ctx context.Context, sid openapi_types.UUID, params *StreamEventsParams, reqEditors ...RequestEditorFn) (*StreamEventsHTTPResponse, error)
+
+	// ClaimFileScriptAttemptWithBodyWithResponse Claim one Mattermost file script submission
+	//
+	// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+	ClaimFileScriptAttemptWithBodyWithResponse(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClaimFileScriptAttemptHTTPResponse, error)
+
+	// ClaimFileScriptAttemptWithResponse Claim one Mattermost file script submission
+	//
+	// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+	ClaimFileScriptAttemptWithResponse(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, body ClaimFileScriptAttemptJSONRequestBody, reqEditors ...RequestEditorFn) (*ClaimFileScriptAttemptHTTPResponse, error)
 
 	// GetHistoryWithResponse History
 	//
@@ -6442,6 +6692,54 @@ func (r StreamEventsHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r StreamEventsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ClaimFileScriptAttemptHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *FileScriptDecision
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ClaimFileScriptAttemptHTTPResponse) GetJSON200() *FileScriptDecision {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r ClaimFileScriptAttemptHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ClaimFileScriptAttemptHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ClaimFileScriptAttemptHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ClaimFileScriptAttemptHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ClaimFileScriptAttemptHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -7653,6 +7951,36 @@ func (c *ClientWithResponses) StreamEventsWithResponse(ctx context.Context, sid 
 	return ParseStreamEventsHTTPResponse(rsp)
 }
 
+// ClaimFileScriptAttemptWithBodyWithResponse Claim one Mattermost file script submission
+//
+// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+func (c *ClientWithResponses) ClaimFileScriptAttemptWithBodyWithResponse(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClaimFileScriptAttemptHTTPResponse, error) {
+	rsp, err := c.ClaimFileScriptAttemptWithBody(ctx, sid, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClaimFileScriptAttemptHTTPResponse(rsp)
+}
+
+// ClaimFileScriptAttemptWithResponse Claim one Mattermost file script submission
+//
+// Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/sessions/{sid}/file-script-attempts (the `ClaimFileScriptAttempt` operationId).
+func (c *ClientWithResponses) ClaimFileScriptAttemptWithResponse(ctx context.Context, sid openapi_types.UUID, params *ClaimFileScriptAttemptParams, body ClaimFileScriptAttemptJSONRequestBody, reqEditors ...RequestEditorFn) (*ClaimFileScriptAttemptHTTPResponse, error) {
+	rsp, err := c.ClaimFileScriptAttempt(ctx, sid, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseClaimFileScriptAttemptHTTPResponse(rsp)
+}
+
 // GetHistoryWithResponse History
 //
 // Returns a wrapper object for the known response body format(s).
@@ -8677,6 +9005,39 @@ func ParseStreamEventsHTTPResponse(rsp *http.Response) (*StreamEventsHTTPRespons
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseClaimFileScriptAttemptHTTPResponse parses an HTTP response from a ClaimFileScriptAttemptWithResponse call
+func ParseClaimFileScriptAttemptHTTPResponse(rsp *http.Response) (*ClaimFileScriptAttemptHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ClaimFileScriptAttemptHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FileScriptDecision
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
 
 	}
 

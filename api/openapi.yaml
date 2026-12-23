@@ -1246,9 +1246,33 @@ components:
                 - workspace
             title: SandboxState
             type: object
+        FileScripts:
+            description: Replace the connector's file scripts at admission of the next run. Hash both current hook strings from the session exactly as returned, including line endings. Only server-approved transitions are accepted.
+            type: object
+            additionalProperties: false
+            properties:
+                expected_before_run_sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                expected_after_run_sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                before_run:
+                    type: string
+                    minLength: 1
+                after_run:
+                    type: string
+                    minLength: 1
+            required:
+                - expected_before_run_sha256
+                - expected_after_run_sha256
+                - before_run
+                - after_run
         CreateRun:
             additionalProperties: false
             properties:
+                file_scripts:
+                    $ref: '#/components/schemas/FileScripts'
                 model_profile:
                     type: string
                     minLength: 1
@@ -1301,8 +1325,59 @@ components:
                 - messages
             title: SendMessage
             type: object
+        FileScriptClaim:
+            type: object
+            additionalProperties: false
+            required: [anchor, trigger_post_ids, request_sha256]
+            properties:
+                anchor: {type: string, minLength: 1}
+                trigger_post_ids:
+                    type: array
+                    minItems: 1
+                    uniqueItems: true
+                    items: {type: string, minLength: 1}
+                request_sha256:
+                    description: SHA-256 of the exact serialized CreateRun body.
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+        FileScriptAttempt:
+            type: object
+            additionalProperties: false
+            required: [request_key, anchor, trigger_post_ids, status]
+            properties:
+                request_key: {type: string, format: uuid}
+                anchor: {type: string}
+                trigger_post_ids:
+                    type: array
+                    items: {type: string}
+                status:
+                    description: Only confirmed proves admission. No state permits resubmission.
+                    type: string
+                    enum: [pending, sending, confirmed, failed]
+                reason:
+                    description: Only Core's explicit HTTP 409 service_scope_changed sets this field on a failed attempt. A missing reason leaves the cause unknown. Never resubmit the reserved input.
+                    type: string
+                    enum: [service_scope_changed]
+                    x-enum-varnames: [FileScriptAttemptReasonServiceScopeChanged]
+        FileScriptDecision:
+            type: object
+            additionalProperties: false
+            required: [submit]
+            properties:
+                submit: {type: boolean, description: True only for the transaction creating the first claim.}
         Session:
             properties:
+                file_script_attempts:
+                    description: Mattermost inputs reserved before submitting a script change, including deleted environments. Missing on servers without this journal.
+                    type: array
+                    items: {$ref: '#/components/schemas/FileScriptAttempt'}
+                file_script_refresh:
+                    description: The server understands CreateRun.file_scripts. This does not authorize a particular transition.
+                    type: boolean
+                file_script_before_run_sha256:
+                    description: SHA-256 of the current connector program alone, excluding frozen service installers. For version comparison only. Use the complete before_run string for expected_before_run_sha256.
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
                 allow_multiple_runs:
                     description: Immutable policy allowing subsequent runs. False means the sandbox is deleted after the first run terminates; session history remains available.
                     type: boolean
@@ -1360,6 +1435,7 @@ components:
                 status:
                     $ref: '#/components/schemas/RunStatus'
             required:
+                - file_script_refresh
                 - allow_multiple_runs
                 - usage
                 - phase
@@ -1598,7 +1674,12 @@ components:
             scheme: bearer
             type: http
 info:
-    description: Durable agent sessions in AgentBox sandboxes.
+    description: |
+        Durable agent sessions in AgentBox sandboxes.
+        During shared API maintenance, authenticated requests other than GET
+        and HEAD can receive 503 with code admission_paused and Retry-After.
+        This attempt did not reach a tenant handler. Retry with the original
+        idempotency key and unchanged input. An earlier attempt may have succeeded.
     license:
         identifier: MIT
         name: MIT
@@ -2972,6 +3053,40 @@ paths:
                 - HTTPBearer: []
                 - BrowserSession: []
             summary: Read Run
+    /api/v1/sessions/{sid}/file-script-attempts:
+        post:
+            summary: Claim one Mattermost file script submission
+            operationId: claim_file_script_attempt
+            description: Reserve all triggering posts before CreateRun. An unknown outcome never permits another submission.
+            security:
+                - HTTPBearer: []
+            parameters:
+                - {in: path, name: sid, required: true, schema: {type: string, format: uuid}}
+                - in: header
+                  name: Idempotency-Key
+                  required: true
+                  description: Use the exact key of the prepared CreateRun.
+                  schema: {type: string, format: uuid}
+                - in: header
+                  name: X-Orpheus-Assignment-Request
+                  description: Required for corporate sessions. Signs the claim path, key and body with the owning connector key.
+                  schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/FileScriptClaim'}
+            responses:
+                "200":
+                    description: Submission decision
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/FileScriptDecision'}
+                default:
+                    description: No permission to submit
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
     /api/v1/sessions/{sid}/runs/{rid}/deliveries:
         post:
             description: Record a signed Mattermost delivery attempt. Reconcile a lost acknowledgement against the native receipt instead of resending.

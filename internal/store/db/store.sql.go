@@ -615,6 +615,25 @@ func (q *Queries) MessagesByIDs(ctx context.Context, messageIds []uuid.UUID) ([]
 	return items, nil
 }
 
+const refreshSessionFileScripts = `-- name: RefreshSessionFileScripts :exec
+UPDATE sessions
+SET configuration = jsonb_set(
+    jsonb_set(configuration, '{public,hooks,before_run}', to_jsonb($1::text), false),
+    '{public,hooks,after_run}', to_jsonb($2::text), false)
+WHERE id = $3
+`
+
+type RefreshSessionFileScriptsParams struct {
+	BeforeRun string    `json:"before_run"`
+	AfterRun  string    `json:"after_run"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func (q *Queries) RefreshSessionFileScripts(ctx context.Context, arg RefreshSessionFileScriptsParams) error {
+	_, err := q.db.Exec(ctx, refreshSessionFileScripts, arg.BeforeRun, arg.AfterRun, arg.ID)
+	return err
+}
+
 const reservedSessions = `-- name: ReservedSessions :many
 SELECT id
 FROM sessions
