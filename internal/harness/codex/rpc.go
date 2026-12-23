@@ -14,19 +14,25 @@ import (
 )
 
 type RPCError struct {
+	modelFailure  harness.ModelFailure
 	Code          int    `json:"code"`
 	NativeMessage string `json:"-"`
 }
 
 func (e *RPCError) UnmarshalJSON(raw []byte) error {
 	var wire struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return err
 	}
 	e.Code, e.NativeMessage = wire.Code, wire.Message
+	e.modelFailure = harness.NoModelFailure
+	if wire.Code != 401 && wire.Code != 403 {
+		e.modelFailure = modelFailure(wire.Data)
+	}
 	return nil
 }
 

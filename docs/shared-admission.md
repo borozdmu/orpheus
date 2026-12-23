@@ -39,59 +39,121 @@ A valid marker survives process replacement. A malformed, inaccessible or
 writable-by-others marker blocks writes and returns 503 with state `invalid`.
 Treat missing probes, timeouts and mismatched IDs as unknown outcomes.
 
-## Procedure
+## Switch one shared API
 
-Use the trusted Docker host. Hold the deployment lock across the entire
-procedure. Verify the running image, bind mount and direct container address.
-Set `ROOT` to the canonical host directory mounted as the tenant root and
-`IP` to the individual container IP. Do not use a load balancer.
+Use the trusted Docker host. Back up the configuration, verify each candidate
+catalog and database in isolation and record the queue and delivery state.
+Pause clients where needed for reliable retries. Keep these clients paused
+until the original or replacement API confirms that writes are open.
 
-1. Save a private configuration backup. Verify every tenant's database and
-   candidate catalogs in isolation. Record the healthy baseline, queue and
-   delivery state. Pause ingress where required for reliable retries.
-2. Run `python3 tools/shared-admission.py status --address "$IP"`. Require
-   `open` and record its instance as `OLD`. Generate and record a new ID with
-   `HOLD=$(python3 -c 'import uuid; print(uuid.uuid4())')`.
-3. Install the hold once. The helper uses an exclusive directory lock for
-   each update, refuses to replace an existing hold and flushes it to disk.
+Use the canonical host directory mounted read-only as the tenant root and
+the direct container IP. Verify both against the running container. Read
+`OLD` from the `instance` in the status response. Pick an unused receipt
+path in the private operation directory outside the tenant root.
 
-   ```sh
-   python3 tools/shared-admission.py hold --root "$ROOT" --address "$IP" --instance "$OLD" --hold-id "$HOLD"
-   ```
+```sh
+python3 tools/shared-admission.py status --address "$IP"
 
-   If a write is still running, the helper exits unsuccessfully and leaves
-   the hold in place. Inspect status and use the read-only check below until
-   it succeeds. Keep the result with the deployment record.
+python3 tools/shared-admission.py run \
+  --root "$ROOT" --address "$IP" --instance "$OLD" \
+  --receipt "$RECEIPT" --verify "$VERIFY" --target "$TARGET" \
+  -- "$SWITCH" [arguments...]
+```
 
-   ```sh
-   python3 tools/shared-admission.py check --root "$ROOT" --address "$IP" --instance "$OLD" --hold-id "$HOLD"
-   ```
+`VERIFY` and `SWITCH` are absolute paths to the release's trusted read-only
+check and foreground switch command. Supply the approved target snapshot
+digest as `TARGET`. Prepare both checks and the target before starting.
+The switch command must preserve the mount and marker through restart.
+It must finish its work before exiting and must leave the hold to the tool.
+Do not start a second release operator inside this command.
 
-4. Require `drained`, zero active writes and both expected IDs. Check all
-   worker queues, accepted and running jobs, deliveries and unresolved grants
-   separately. A drained HTTP handler may already have queued a job. If work
-   needs a blocked callback, abort the switch and release the original hold
-   under the old instance after checking that its configuration is unchanged.
-5. Immediately before the authorized restart repeat the check. Preserve the
-   mount and marker through restart. Discover the replacement IP, verify its
-   identity, read status and record a different instance as `NEW`. Repeat
-   `check` with that IP and `NEW`, keeping the same `HOLD`. Compare every
-   tenant's profiles, templates and services to the approved plan. Check
-   worker health and the actual connector configuration before releasing.
-6. Only after acceptance, release the matching hold and verify `open`.
+`run` takes the same exclusive `/run/lock/orpheus-shared-core-handoff.lock`
+as core-rollout before checking the baseline. It holds the lock through
+the final probe. Children inherit the lock. A competing operation stops
+before touching the marker. The CLI has no separate hold or release action.
 
-   ```sh
-   python3 tools/shared-admission.py release --root "$ROOT" --address "$IP" --instance "$NEW" --hold-id "$HOLD"
-   ```
+1. Save the original process, address, version and catalog proof, tenant file
+   hashes and permissions, verifier hash, target and new hold ID in the
+   receipt. Publish the hold once. Require the exact process and hold ID,
+   `drained` and zero active writes.
+2. Repeat the release checks under the hold. Check the marker and process
+   again. Persist `switching` **before** starting the command, including
+   its first possible file edit.
+3. After successful exit require a verified replacement on a different
+   instance with the approved snapshot. Check the same hold and zero writes
+   at its actual IP. Record the proof before removing the marker. Confirm
+   `open` on that instance and save the result.
 
-   Resume paused clients and check acceptance, delivery and duplicates.
+Before the switch, a failed check, a lost hold reply or SIGINT, SIGTERM or
+SIGHUP triggers a fresh check of the original state. Only the matching
+original process, catalogs, tenant files, own hold and zero writes allow
+release. A cancelled operation exits unsuccessfully even when it restores
+writes. After the switch starts, any uncertainty requires recovery.
+There is no timer or background process that removes the hold.
+
+## Release check contract
+
+The tool invokes `"$VERIFY" PHASE ROOT HOLD_ID` without a shell. The check
+must inspect the actual container, mount, direct endpoint and live catalogs
+for every tenant. Fail on missing evidence. Exit zero only after all required
+checks pass and print one JSON object with these fields.
+
+| Field | Value |
+| --- | --- |
+| `phase`, `hold_id` | Exact phase and operation UUID supplied to the check |
+| `address`, `instance` | Direct IP and canonical process UUID observed at that IP |
+| `snapshot` | Lowercase SHA-256 of the release's stable version and catalog inventory |
+
+Use the same deterministic inventory for the approved target, observed
+versions and return. Include the actual image and binary, approved settings,
+profiles, services and templates for each tenant. Exclude changing process
+IDs, addresses and queue counts. Never put credentials or raw settings in
+the output. The tool separately fingerprints every tenant's `settings.json`
+and `orpheus.toml`, including owner, group and mode.
+
+| Phase | Required evidence |
+| --- | --- |
+| `before` | Healthy original, expected mount, backups, candidate and original inventory checked |
+| `ready` | Same original under the hold. Check worker queues, accepted and running jobs, deliveries and unresolved grants before the first change |
+| `unchanged` | Original still intact, no partial change. A job waiting for a blocked callback can resume once writes reopen |
+| `applied` | Approved new version, all catalogs, workers and connector settings verified |
+| `restored` | Approved original version and all catalogs restored, workers and connectors verified |
+
+A drained HTTP handler may already have queued a job. Fail `ready` if that
+job prevents a safe switch. Keep all release checks read-only. The tool
+probes the process and matches the hold itself.
 
 ## Recovery
 
-Never auto-release on timeout. If an operator command loses its response,
-inspect the marker and status before deciding what remains. A changed instance
-before the first drained observation invalidates the procedure. Reconcile
-pending operations by their original identifiers. After a failed switch,
-restore the approved snapshot under the same hold, verify the restored
-process and every tenant, then release using its actual instance. An older
-binary without this mechanism requires independent protection before rollback.
+Keep the original receipt and verifier. Check the recorded phase, actual
+marker and direct endpoint. For a held API use the read-only command below
+with its current instance and the receipt's hold ID.
+
+```sh
+python3 tools/shared-admission.py check --root "$ROOT" --address "$CURRENT_IP" \
+  --instance "$CURRENT_INSTANCE" --hold-id "$HOLD"
+python3 tools/shared-admission.py recover --receipt "$RECEIPT" \
+  --verify "$VERIFY" --result "$RESULT"
+```
+
+| Receipt phase | How to select `RESULT` |
+| --- | --- |
+| `prepared` | Use `unchanged` after confirming the original process and no partial changes. This covers a hard kill before the switch |
+| `switching` | Inspect the actual outcome. Use `applied` for the verified target or `restored` after a verified return to the original snapshot under the same hold |
+| `releasing` | Use the recorded `outcome`. The current proof must match. If the marker is gone the tool only checks for `open` |
+| `open` | The tool already confirmed open writes. No recovery command is needed |
+
+`recover` takes the same operation lock and repeats the indicated checks.
+It never runs the switch or rollback. For an interrupted change, perform
+any required return under the deployment lock while preserving the original
+hold. An older binary without this mechanism needs independent protection
+before rollback. If the process, catalogs, hold or active writes cannot be
+verified, keep the receipt and reconcile the discrepancy. Never delete
+the marker manually or retry the switch on an unknown result.
+
+Resume paused clients after confirmation. Reconcile pending work by its
+original identifiers and check acceptance, delivery and duplicates.
+
+The two-API core-rollout operator retains its own lock, receipts and checks
+for both processes. It calls the Python functions `observe`, `check` and
+`change` directly. Its pinned tool digest must match the approved file.

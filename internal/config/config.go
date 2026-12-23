@@ -464,6 +464,27 @@ func ResolveRunModel(p Profiles, current session.ResolvedConfiguration, name str
 	}
 	return &session.ModelSelection{Profile: name, Model: resolved.Public.Agent.Model, Effort: resolved.Public.Agent.Codex.Effort}, nil
 }
+
+// FallbackModel considers only provisioned alternatives in this workflow.
+// ResolveRunModel checks the original masking, gateway and credential source.
+// Prefer the selected effort, then use the same stable order as the catalog.
+func FallbackModel(p Profiles, current session.ResolvedConfiguration, selected session.ModelSelection) *session.ModelSelection {
+	var first *session.ModelSelection
+	for _, name := range slices.Sorted(maps.Keys(p.Profiles)) {
+		candidate, err := ResolveRunModel(p, current, name)
+		if err != nil || candidate.Model == selected.Model {
+			continue
+		}
+		if candidate.Effort == selected.Effort {
+			return candidate
+		}
+		if first == nil {
+			first = candidate
+		}
+	}
+	return first
+}
+
 func Environment(cipher *secret.Cipher, id uuid.UUID, token *string, cfg session.Configuration, allowlist []string) (map[string]string, error) {
 	return MergedEnvironment(cipher, id, token, cfg, allowlist, nil, nil)
 }

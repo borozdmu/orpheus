@@ -20,7 +20,7 @@ import (
 
 // The provider call deliberately runs outside admission's transaction and locks.
 func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecredentials.State, error) {
-	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment}
+	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment, ScheduleProof: a.ScheduleProof}
 	if a.RunID != uuid.Nil {
 		return state, nil
 	}
@@ -61,11 +61,18 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 		if err := a.AccessContext.Validate(); err != nil {
 			return state, err
 		}
-		grant, err := s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, a.RetainAssignment, slices.Concat(codes, a.Services)...)
+		state.Context = *a.AccessContext
+		retained := state.RetainedForService(code)
+		var grant servicecredentials.Grant
+		var err error
+		if code == "kord" && a.ScheduleProof != nil && (retained || a.ScheduleProof.FullText) {
+			grant, err = s.CredentialClient.IssueForScheduleRequest(ctx, *cfg, code, *a.AccessContext, retained, a.ScheduleProof, s.Schedule.Profile(a.ScheduleProof.Agent), slices.Concat(codes, a.Services)...)
+		} else {
+			grant, err = s.CredentialClient.IssueForRequest(ctx, *cfg, code, *a.AccessContext, retained, slices.Concat(codes, a.Services)...)
+		}
 		if err != nil {
 			return state, err
 		}
-		state.Context = *a.AccessContext
 		state.Entries[code] = servicecredentials.Entry{Config: *cfg, Grant: grant}
 	}
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
@@ -139,7 +146,7 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 	compatibleProvider := true
 	for code, previous := range old.Entries {
 		next, ok := state.Entries[code]
-		if !ok || !slices.Equal(previous.Config.ProjectServices, next.Config.ProjectServices) || !maps.Equal(previous.Config.AudienceConnectors, next.Config.AudienceConnectors) || previous.Config.Protocol != next.Config.Protocol || previous.Config.AudienceEndpoint != next.Config.AudienceEndpoint || previous.Config.AudienceSecretEnv != next.Config.AudienceSecretEnv || previous.Config.Endpoint != next.Config.Endpoint || previous.Config.SecretEnv != next.Config.SecretEnv || previous.Config.TokenFile != next.Config.TokenFile || !slices.Equal(slices.Sorted(slices.Values(previous.Config.ContextFields)), slices.Sorted(slices.Values(next.Config.ContextFields))) {
+		if !ok || !slices.Equal(previous.Config.ProjectServices, next.Config.ProjectServices) || !maps.Equal(previous.Config.AudienceConnectors, next.Config.AudienceConnectors) || !maps.Equal(previous.Config.ScheduleWitnesses, next.Config.ScheduleWitnesses) || previous.Config.Protocol != next.Config.Protocol || previous.Config.AudienceEndpoint != next.Config.AudienceEndpoint || previous.Config.AudienceSecretEnv != next.Config.AudienceSecretEnv || previous.Config.Endpoint != next.Config.Endpoint || previous.Config.SecretEnv != next.Config.SecretEnv || previous.Config.TokenFile != next.Config.TokenFile || !slices.Equal(slices.Sorted(slices.Values(previous.Config.ContextFields)), slices.Sorted(slices.Values(next.Config.ContextFields))) {
 			compatibleProvider = false
 		}
 	}
@@ -169,7 +176,29 @@ func (s *Store) sandboxOwner(profile string, state servicecredentials.State) (*s
 	digest := sha256.Sum256(reader)
 	return &session.SandboxOwner{Workspace: scope.Workspace, Role: task.Agent, Dialog: task.Delivery.Chat, Reader: hex.EncodeToString(digest[:])}, nil
 }
-func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID, state servicecredentials.State) error {
+func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record SessionRecord, rid uuid.UUID, state servicecredentials.State) error {
+	sid := record.ID
+	if state.ScheduleProof != nil {
+		proof := *state.ScheduleProof
+		proof.SessionID, proof.RunID = sid, rid
+		var err error
+		proof.SessionConfigSHA256, err = scheduleSessionConfigDigest(record)
+		if err != nil {
+			return err
+		}
+		proof.RunModelSHA256, err = scheduleRunModelDigest(ctx, tx, rid)
+		if err != nil {
+			return err
+		}
+		state.ScheduleProof = &proof
+		if !s.validScheduleProof(state, record, sid, rid) {
+			return scheduleAdmissionDenied()
+		}
+		if err := s.checkScheduleSessionOrigin(ctx, tx, record, state); err != nil {
+			return err
+		}
+	}
+
 	if len(state.Entries) == 0 {
 		return nil
 	}
@@ -232,34 +261,210 @@ func (s *Store) SaveServiceCredentials(ctx context.Context, sid, rid uuid.UUID, 
 	})
 }
 
-// RevokeTerminalCredentials is a durable cleanup pass, independent of sandbox
-// deletion/pause or the next run. Lost replies retry the same revoke request.
+// RevokeTerminalCredentials revokes execution credentials and then attempts
+// delivery classification separately. A failed classification cannot keep a
+// token active or change an unknown cause into an explicit/adverse one.
 func (s *Store) RevokeTerminalCredentials(ctx context.Context) error {
-	rows, err := db.New(s.Pool).PendingCredentialRevocations(ctx)
+	// Always give ordinary and canceled runs their own work budget. A backlog
+	// of slow or unreachable scheduled issuers cannot consume it.
+	ordinaryErr := s.revokeCredentialLane(ctx, false)
+	scheduleErr := s.revokeCredentialLane(ctx, true)
+	return errors.Join(ordinaryErr, scheduleErr, s.ReconcileScheduleCleanup(ctx))
+}
+
+const revokeLaneBudget = 12 * time.Second
+
+func (s *Store) revokeCredentialLane(ctx context.Context, schedule bool) error {
+	lane, cancel := context.WithTimeout(ctx, revokeLaneBudget)
+	defer cancel()
+	q := db.New(s.Pool)
+	rows, err := q.PendingCredentialRevocations(lane, schedule)
 	if err != nil {
 		return err
 	}
-	var failures []error
+	var failures error
 	for _, row := range rows {
-		state, err := s.ServiceCredentials(ctx, row.SessionID, row.RunID)
-		if err != nil {
-			failures = append(failures, err)
-			continue
+		if lane.Err() != nil {
+			break
 		}
-		var revokeErr error
-		for code, entry := range state.Entries {
-			call, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
-			cancel()
-			revokeErr = errors.Join(revokeErr, err)
+		if err := s.revokeStoppedRun(lane, row.SessionID, row.RunID, row.NaturalCompletion != nil && *row.NaturalCompletion); err != nil {
+			// Use the parent context to persist a failed attempt even if its
+			// lane expired. Unattempted rows retain their prior priority.
+			write, done := context.WithTimeout(ctx, time.Second)
+			failures = errors.Join(failures, err, q.DeferCredentialRevocation(write, row.RunID))
+			done()
 		}
-		if revokeErr != nil {
-			failures = append(failures, revokeErr)
-			continue
-		}
-		failures = append(failures, db.New(s.Pool).MarkCredentialsRevoked(ctx, row.RunID))
 	}
-	return errors.Join(failures...)
+	return failures
+}
+
+// RevokeTerminalRunCredentials is also used by sandbox pause. Sharing this
+// path prevents the worker's local cleanup from writing a different remote
+// disposition to a grant before or after background cleanup.
+func (s *Store) RevokeTerminalRunCredentials(ctx context.Context, sid, rid uuid.UUID) error {
+	run, err := GetRun(ctx, s.Pool, sid, rid)
+	if err != nil {
+		return err
+	}
+	if !run.Status.Terminal() {
+		return session.Problem(409, "run_not_terminal", "Run cleanup is not due.")
+	}
+	natural := run.Status == session.Completed && run.StopReason == nil && run.StopMethod == nil && run.CancelRequestedAt == nil
+	return s.revokeStoppedRun(ctx, sid, rid, natural)
+}
+
+func (s *Store) revokeStoppedRun(ctx context.Context, sid, rid uuid.UUID, natural bool) error {
+	q := db.New(s.Pool)
+	row, err := q.GetServiceCredentials(ctx, rid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.RevokedAt != nil {
+		return nil
+	}
+	state, err := s.ServiceCredentials(ctx, sid, rid)
+	if err != nil {
+		return err
+	}
+	var metadata servicecredentials.ScheduleCleanupPending
+	var pending bool
+	if natural {
+		metadata, pending = scheduleCleanupMetadata(state, sid, rid)
+	}
+	var revokeErr error
+	var needsReconciliation bool
+	for code, entry := range state.Entries {
+		if code == "kord" && pending {
+			ack, err := s.revokePendingSchedule(ctx, entry, state.Context.InvocationID, metadata)
+			if err != nil && ctx.Err() == nil {
+				// Provider may already have committed native revocation. A bare
+				// retry would irreversibly erase a legitimate pending disposition.
+				ack, err = s.revokePendingSchedule(ctx, entry, state.Context.InvocationID, metadata)
+			}
+			if err != nil {
+				revokeErr = errors.Join(revokeErr, err)
+				continue
+			}
+			needsReconciliation = ack == servicecredentials.CleanupPending
+			continue
+		}
+		call, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := s.CredentialClient.Revoke(call, entry.Config, code, state.Context.InvocationID, entry.Grant)
+		cancel()
+		revokeErr = errors.Join(revokeErr, err)
+	}
+	if revokeErr != nil {
+		return revokeErr
+	}
+	if needsReconciliation {
+		return s.markScheduleCleanupPending(ctx, rid, state.Context.InvocationID, state.Entries["kord"], metadata)
+	}
+	return q.MarkCredentialsRevoked(ctx, rid)
+}
+
+func (s *Store) revokePendingSchedule(ctx context.Context, entry servicecredentials.Entry, invocation uuid.UUID, metadata servicecredentials.ScheduleCleanupPending) (servicecredentials.CleanupDisposition, error) {
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return s.CredentialClient.RevokePendingSchedule(call, entry.Config, invocation, entry.Grant, metadata)
+}
+
+func (s *Store) markScheduleCleanupPending(ctx context.Context, rid, invocation uuid.UUID, entry servicecredentials.Entry, metadata servicecredentials.ScheduleCleanupPending) error {
+	q := db.New(s.Pool)
+	n, err := q.MarkScheduleCleanupPending(ctx, db.MarkScheduleCleanupPendingParams{RunID: rid, InvocationID: invocation})
+	if err != nil || n == 1 {
+		return err
+	}
+	unknown := session.Problem(503, "schedule_cleanup_unconfirmed", "The durable cleanup disposition could not be confirmed.")
+	current, err := q.GetServiceCredentials(ctx, rid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unknown
+	}
+	if err != nil {
+		return err
+	}
+	if current.InvocationID != invocation || current.RevokedAt == nil {
+		return unknown
+	}
+	if current.ScheduleCleanupRetryAt != nil {
+		return nil
+	}
+	// Never reopen cleared state. The same typed Provider identity can tell
+	// a confirmed/adverse race from an inconsistent local cleanup disposition.
+	ack, err := s.revokePendingSchedule(ctx, entry, invocation, metadata)
+	if err != nil {
+		return err
+	}
+	if ack == servicecredentials.CleanupConfirmed || ack == servicecredentials.CleanupAdverse {
+		return nil
+	}
+	return unknown
+}
+
+// ReconcileScheduleCleanup only reads rows whose native token was already
+// revoked. Unavailable proof never triggers a synthetically adverse revoke;
+// it leaves the occurrence non-deliverable pending a later exact proof.
+func (s *Store) ReconcileScheduleCleanup(ctx context.Context) error {
+	lane, cancel := context.WithTimeout(ctx, revokeLaneBudget)
+	defer cancel()
+	q := db.New(s.Pool)
+	rows, err := q.PendingScheduleCleanup(lane)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, row := range rows {
+		if lane.Err() != nil {
+			break
+		}
+		err := s.reconcileScheduleCleanup(lane, row.SessionID, row.RunID)
+		write, done := context.WithTimeout(ctx, time.Second)
+		if err != nil {
+			failures = errors.Join(failures, err, q.DeferScheduleCleanup(write, row.RunID))
+		} else {
+			failures = errors.Join(failures, q.ClearScheduleCleanup(write, row.RunID))
+		}
+		done()
+	}
+	return failures
+}
+
+func (s *Store) reconcileScheduleCleanup(ctx context.Context, sid, rid uuid.UUID) error {
+	var completion servicecredentials.ScheduleCompletion
+	var state servicecredentials.State
+	if err := s.Snapshot(ctx, func(tx pgx.Tx) error {
+		var err error
+		completion, err = s.completedSchedule(ctx, tx, sid, rid)
+		if err != nil {
+			return err
+		}
+		state, err = s.credentials(ctx, tx, sid, rid)
+		return err
+	}); err != nil {
+		return err
+	}
+	kord, ok := state.Entries["kord"]
+	if !ok || completion.CredentialID != kord.Grant.CredentialID || completion.InvocationID != state.Context.InvocationID.String() {
+		return scheduleAdmissionDenied()
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ack, err := s.CredentialClient.RevokeCompletedSchedule(call, kord.Config, state.Context.InvocationID, kord.Grant, completion)
+	if err != nil {
+		return err
+	}
+	switch ack {
+	case servicecredentials.CleanupConfirmed:
+		return nil
+	case servicecredentials.CleanupAdverse:
+		// The Provider durably denied classification. Retire this work
+		// without treating the result as confirmed or deliverable.
+		return nil
+	default:
+		return session.Problem(503, "schedule_cleanup_pending", "Schedule cleanup classification is still pending.")
+	}
 }
 
 // ConfirmInvocation is server-to-server only. It uses persisted authority and
@@ -280,6 +485,18 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 	if err != nil || state.Expired(time.Now()) || state.Context.InvocationID != invocation {
 		return denied
 	}
+	if digest != nil && state.Context.Assignment != nil {
+		a, err := agentcontract.Decode(*state.Context.Assignment)
+		if err != nil {
+			return denied
+		}
+		if !a.RetainsPermissions() {
+			record, err := GetSession(ctx, s.Pool, row.SessionID, false)
+			if err != nil || !s.validScheduleProof(state, record, row.SessionID, row.ID) || s.checkScheduleSessionOrigin(ctx, s.Pool, record, state) != nil {
+				return denied
+			}
+		}
+	}
 	confirmed := false
 	for code, entry := range state.Entries {
 		if entry.Config.Protocol == "" {
@@ -289,7 +506,12 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 			if !state.RetainedAssignment {
 				return denied
 			}
-			if err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest); err != nil {
+			if state.RetainedForService(code) {
+				err = s.CredentialClient.ConfirmStoredAssignment(entry.Config, state.Context, *digest, state.ScheduleProof)
+			} else {
+				err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context)
+			}
+			if err != nil {
 				return err
 			}
 		} else if err = s.CredentialClient.Confirm(ctx, entry.Config, code, state.Context); err != nil {

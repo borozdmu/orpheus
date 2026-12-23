@@ -160,12 +160,14 @@ type RunModelSelection struct {
 }
 
 type RunServiceCredential struct {
-	RunID         uuid.UUID       `json:"run_id"`
-	InvocationID  uuid.UUID       `json:"invocation_id"`
-	AccessContext json.RawMessage `json:"access_context"`
-	Scopes        json.RawMessage `json:"scopes"`
-	Ciphertext    string          `json:"ciphertext"`
-	RevokedAt     *time.Time      `json:"revoked_at"`
+	RunID                  uuid.UUID       `json:"run_id"`
+	InvocationID           uuid.UUID       `json:"invocation_id"`
+	AccessContext          json.RawMessage `json:"access_context"`
+	Scopes                 json.RawMessage `json:"scopes"`
+	Ciphertext             string          `json:"ciphertext"`
+	RevokedAt              *time.Time      `json:"revoked_at"`
+	ScheduleCleanupRetryAt *time.Time      `json:"schedule_cleanup_retry_at"`
+	RevocationRetryAt      *time.Time      `json:"revocation_retry_at"`
 }
 
 type Session struct {

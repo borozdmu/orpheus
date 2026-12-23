@@ -15,6 +15,11 @@ import (
 )
 
 func execute(ctx context.Context, args []string, out io.Writer) int {
+	if len(args) > 0 && args[0] == "check-schedule-rollback" {
+		// This command has a two-value wire format, including on setup errors.
+		slog.SetDefault(slog.New(slog.DiscardHandler))
+		return checkScheduleRollback(ctx, args[1:], out)
+	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(out, nil)))
 	if err := run(ctx, args, out); err != nil {
 		// run sanitizes external errors at the command boundary.

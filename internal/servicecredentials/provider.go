@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/operatorfile"
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
@@ -27,16 +30,28 @@ type AudienceConnector struct {
 	Endpoint  string `toml:"endpoint" json:"endpoint"`
 	SecretEnv string `toml:"secret_env" json:"secret_env"`
 }
+
+// ScheduleWitnessPeer pins the separate prebody credential for one workspace
+// on a configured Core connector. Secret bytes are never stored in Config.
+type ScheduleWitnessPeer struct {
+	KeyID   string `toml:"key_id" json:"key_id"`
+	Source  string `toml:"source" json:"source"`
+	KeyFile string `toml:"key_file" json:"key_file"`
+	KeyGID  string `toml:"key_gid" json:"key_gid"`
+}
+
 type Config struct {
-	ProjectServices    []string                     `toml:"project_services" json:"project_services,omitzero"`
-	AudienceConnectors map[string]AudienceConnector `toml:"audience_connectors" json:"audience_connectors,omitzero"`
-	Protocol           string                       `toml:"protocol" json:"protocol,omitzero"`
-	AudienceEndpoint   string                       `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
-	AudienceSecretEnv  string                       `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
-	Endpoint           string                       `toml:"endpoint" json:"endpoint"`
-	SecretEnv          string                       `toml:"secret_env" json:"secret_env"`
-	ContextFields      []string                     `toml:"context_fields" json:"context_fields"`
-	TokenFile          string                       `toml:"token_file" json:"token_file"`
+	ScheduleCompletionIssuer string                         `toml:"schedule_completion_issuer" json:"schedule_completion_issuer,omitzero"`
+	ScheduleWitnesses        map[string]ScheduleWitnessPeer `toml:"schedule_witnesses" json:"schedule_witnesses,omitzero"`
+	ProjectServices          []string                       `toml:"project_services" json:"project_services,omitzero"`
+	AudienceConnectors       map[string]AudienceConnector   `toml:"audience_connectors" json:"audience_connectors,omitzero"`
+	Protocol                 string                         `toml:"protocol" json:"protocol,omitzero"`
+	AudienceEndpoint         string                         `toml:"audience_endpoint" json:"audience_endpoint,omitzero"`
+	AudienceSecretEnv        string                         `toml:"audience_secret_env" json:"audience_secret_env,omitzero"`
+	Endpoint                 string                         `toml:"endpoint" json:"endpoint"`
+	SecretEnv                string                         `toml:"secret_env" json:"secret_env"`
+	ContextFields            []string                       `toml:"context_fields" json:"context_fields"`
+	TokenFile                string                         `toml:"token_file" json:"token_file"`
 }
 
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
@@ -44,7 +59,20 @@ var tokenPath = regexp.MustCompile(`^~/\.[a-z][a-z0-9_-]*/run\.token$`)
 var serviceCode = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 var projection = []string{"subject", "scope_context", "context_observed_at"}
 
+// ScheduleWitness resolves the protected workspace and the exact transport.
+// The original bare workspace key is valid only on its Telegram source.
+func (c Config) ScheduleWitness(workspace, connector, source string) (ScheduleWitnessPeer, bool) {
+	p, ok := c.ScheduleWitnesses[workspace+"/"+connector+"/"+source]
+	if !ok && connector == "telegram" {
+		p, ok = c.ScheduleWitnesses[workspace]
+	}
+	return p, ok && p.Source == source
+}
+
 func (c Config) Validate() error {
+	if c.ScheduleCompletionIssuer != "" && (c.Protocol != agentcontract.Version || len(c.ScheduleCompletionIssuer) > 128 || !validSelector(c.ScheduleCompletionIssuer)) {
+		return errors.New("invalid schedule completion issuer")
+	}
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !envName.MatchString(c.SecretEnv) || !tokenPath.MatchString(c.TokenFile) {
 		return errors.New("invalid credentials provider configuration")
@@ -83,6 +111,28 @@ func (c Config) Validate() error {
 		}
 	} else if c.AudienceEndpoint != "" || c.AudienceSecretEnv != "" || len(c.AudienceConnectors) > 0 {
 		return errors.New("confirmation requires corporate assignment protocol")
+	}
+	if len(c.ScheduleWitnesses) > 64 || (len(c.ScheduleWitnesses) > 0 && (c.Protocol != agentcontract.Version || len(c.AudienceConnectors) == 0)) {
+		return errors.New("invalid schedule witness enrollment")
+	}
+	ids, paths := map[string]bool{}, map[string]bool{}
+	for selector, p := range c.ScheduleWitnesses {
+		workspace, route, qualified := strings.Cut(selector, "/")
+		if !qualified {
+			route = "telegram/" + p.Source
+			if _, duplicate := c.ScheduleWitnesses[workspace+"/"+route]; duplicate {
+				return errors.New("overlapping schedule witness enrollment")
+			}
+		}
+		_, gidErr := operatorfile.Group(p.KeyGID)
+		_, connector := c.AudienceConnectors[route]
+		if route != "telegram/"+p.Source && route != "mattermost/"+p.Source {
+			return errors.New("invalid schedule witness route")
+		}
+		if !validID(workspace, false) || !connector || !ValidScheduleKeyID(p.KeyID) || !validSelector(p.Source) || !filepath.IsAbs(p.KeyFile) || filepath.Clean(p.KeyFile) != p.KeyFile || gidErr != nil || ids[p.KeyID] || paths[p.KeyFile] {
+			return errors.New("invalid schedule witness enrollment")
+		}
+		ids[p.KeyID], paths[p.KeyFile] = true, true
 	}
 	seen := map[string]bool{}
 	for _, field := range c.ContextFields {
@@ -127,10 +177,20 @@ type Entry struct {
 	Config Config `json:"config"`
 	Grant  Grant  `json:"grant"`
 }
+
+// ScheduleOriginScripts is local to the sealed run state. It reconstructs
+// the first receipt after an approved replacement, never an executable hook.
+type ScheduleOriginScripts struct {
+	BeforeRun string `json:"before_run"`
+	AfterRun  string `json:"after_run"`
+}
+
 type State struct {
-	RetainedAssignment bool                  `json:"retained_assignment,omitzero"`
-	Context            session.AccessContext `json:"context"`
-	Entries            map[string]Entry      `json:"entries"`
+	OriginScripts      *ScheduleOriginScripts  `json:"schedule_origin_scripts,omitzero"`
+	ScheduleProof      *ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
+	RetainedAssignment bool                    `json:"retained_assignment,omitzero"`
+	Context            session.AccessContext   `json:"context"`
+	Entries            map[string]Entry        `json:"entries"`
 }
 type Client struct {
 	HTTP *http.Client
@@ -222,6 +282,14 @@ func (c Client) Issue(ctx context.Context, cfg Config, service string, access se
 }
 
 func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, services ...string) (Grant, error) {
+	return c.issueForRequest(ctx, cfg, service, access, retained, nil, "", services)
+}
+
+func (c Client) IssueForScheduleRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof *ScheduleAdmissionProof, profile string, services ...string) (Grant, error) {
+	return c.issueForRequest(ctx, cfg, service, access, retained, proof, profile, services)
+}
+
+func (c Client) issueForRequest(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof *ScheduleAdmissionProof, profile string, services []string) (Grant, error) {
 	body := map[string]any{"operation": "issue", "request_id": uuid.New(), "service": service, "invocation_id": access.InvocationID}
 	if len(cfg.ProjectServices) > 0 {
 		selected := []string{}
@@ -254,10 +322,16 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 			deadline = a.Confirmation.ObservedAt.Add(time.Duration(a.RunWindowSeconds) * time.Second)
 		}
 		if retained {
-			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest); err != nil {
+			if err := c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest, proof); err != nil {
 				return Grant{}, err
 			}
 			body["retain_assignment"] = true
+			if !a.RetainsPermissions() {
+				if service != "kord" || !validSelector(profile) || !proof.AllowsGenericRetention(cfg, a) {
+					return Grant{}, session.Problem(403, "active_assignment_unconfirmed", "Schedule retention enrollment could not be confirmed.")
+				}
+				body["schedule_retention"] = proof.retention(profile)
+			}
 		}
 		body["operation"] = "issue_assignment"
 		audience, author, readers := a.Audience, a.Author, a.Readers
@@ -269,6 +343,13 @@ func (c Client) IssueForRequest(ctx context.Context, cfg Config, service string,
 		}
 		body["assignment"] = map[string]any{"schema": "corporate-access.v1", "audience": audience, "invocation_id": a.InvocationID, "agent": a.Agent, "author": author, "readers": readers, "provider_context": a.ProviderContext, "confirmation": map[string]any{"observed_at": a.Confirmation.ObservedAt, "digest": a.Confirmation.Digest}}
 		body["context_observed_at"] = witness.ObservedAt
+		if service == "kord" && proof != nil && proof.FullText {
+			occurrence, ok := proof.occurrence(a, profile)
+			if !ok {
+				return Grant{}, session.Problem(403, "schedule_admission_unconfirmed", "Schedule occurrence could not be confirmed.")
+			}
+			body["schedule_occurrence"] = occurrence
+		}
 		if a.ReportJob != nil && service == "kord" {
 			if !c.VerifyReportAssignment(cfg, a) {
 				return Grant{}, session.Problem(403, "report_job_unconfirmed", "Report assignment could not be confirmed.")
@@ -388,7 +469,28 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 	if service == "kord" && a.ReportJob != nil && (!issuing || a.ReportJob.PreviousInvocationID != nil) {
 		witnessFn = agentcontract.ConfirmReportStage
 	}
-	witness, err := witnessFn(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
+	var witness agentcontract.Witness
+	if m := a.ScheduledText; m != nil {
+		p, ok := cfg.ScheduleWitness(m.WorkspaceID, a.Delivery.Connector, a.Delivery.Source)
+		if !ok {
+			return a, witness, denied
+		}
+		gid, err := operatorfile.Group(p.KeyGID)
+		if err != nil {
+			return a, witness, denied
+		}
+		raw, err := operatorfile.Read(p.KeyFile, gid, 32, 32)
+		if err != nil {
+			return a, witness, denied
+		}
+		defer clear(raw)
+		witness, err = agentcontract.ConfirmOccurrence(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a, agentcontract.OccurrenceWitnessConfig{Source: p.Source, WorkspaceID: m.WorkspaceID, KeyID: p.KeyID, Key: [32]byte(raw)})
+		if err != nil {
+			return a, witness, denied
+		}
+		return a, witness, nil
+	}
+	witness, err = witnessFn(ctx, client, connector.Endpoint, lookup(connector.SecretEnv), a)
 	if err != nil {
 		return a, witness, denied
 	}
@@ -397,7 +499,26 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 
 // ConfirmLease uses only the signed assignment already admitted to the running
 // invocation. New admissions and explicit audience/disclosure checks use Confirm.
-func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool) error {
+// GenericScheduleRetention is separate from legacy retained assignment. A
+// malformed opted-in assignment stays on the strict verification path.
+func (s State) GenericScheduleRetention() bool {
+	if !s.RetainedAssignment || s.ScheduleProof == nil {
+		return false
+	}
+	if s.Context.Assignment == nil {
+		return true
+	}
+	a, err := agentcontract.Decode(*s.Context.Assignment)
+	return err != nil || !a.RetainsPermissions()
+}
+
+// Kord owns the new retained grant. Other services continue through their own
+// existing live audience policy; they never receive a Kord-specific proof.
+func (s State) RetainedForService(code string) bool {
+	return s.RetainedAssignment && (code == "kord" || !s.GenericScheduleRetention())
+}
+
+func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, access session.AccessContext, retained bool, proof ...*ScheduleAdmissionProof) error {
 	if retained {
 		if access.Assignment == nil {
 			return session.Problem(403, "active_assignment_unconfirmed", "Missing admitted assignment.")
@@ -406,19 +527,19 @@ func (c Client) ConfirmLease(ctx context.Context, cfg Config, service string, ac
 		if err != nil {
 			return session.Problem(403, "active_assignment_unconfirmed", "Invalid admitted assignment.")
 		}
-		return c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest)
+		return c.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest, proof...)
 	}
 	return c.Confirm(ctx, cfg, service, access)
 }
 
 // ConfirmStoredAssignment is called only with the authority persisted by successful admission.
-func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext, digest string) error {
+func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext, digest string, proof ...*ScheduleAdmissionProof) error {
 	denied := session.Problem(403, "active_assignment_unconfirmed", "Active assignment could not be confirmed.")
 	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || access.Assignment == nil {
 		return denied
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
-	if err != nil || !a.RetainsPermissions() || a.InvocationID != access.InvocationID ||
+	if err != nil || (!a.RetainsPermissions() && (len(proof) != 1 || !proof[0].AllowsGenericRetention(cfg, a))) || a.InvocationID != access.InvocationID ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID ||
 		a.Confirmation.Digest != digest || a.VerifyActive(c.connectorKey(cfg, a.Delivery), time.Now()) != nil {
 		return denied
@@ -426,9 +547,9 @@ func (c Client) ConfirmStoredAssignment(cfg Config, access session.AccessContext
 	return nil
 }
 
-func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant, retained bool) (Grant, error) {
+func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, access session.AccessContext, previous Grant, retained bool, proof ...*ScheduleAdmissionProof) (Grant, error) {
 	if cfg.Protocol == agentcontract.Version {
-		if err := c.ConfirmLease(ctx, cfg, service, access, retained); err != nil {
+		if err := c.ConfirmLease(ctx, cfg, service, access, retained, proof...); err != nil {
 			return Grant{}, err
 		}
 		if retained {
@@ -446,23 +567,92 @@ func (c Client) RenewConfirmed(ctx context.Context, cfg Config, service string, 
 	return c.Renew(ctx, cfg, service, access.InvocationID, previous)
 }
 func (c Client) Revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant) error {
+	_, err := c.revoke(ctx, cfg, service, invocation, previous, nil, nil)
+	return err
+}
+
+func (c Client) RevokeCompletedSchedule(ctx context.Context, cfg Config, invocation uuid.UUID, previous Grant, completion ScheduleCompletion) (CleanupDisposition, error) {
+	return c.revoke(ctx, cfg, "kord", invocation, previous, &completion, nil)
+}
+
+// RevokePendingSchedule revokes immediately, without classifying the run as
+// deliverable. RevokeCompletedSchedule uses the same durable lifecycle UUID.
+func (c Client) RevokePendingSchedule(ctx context.Context, cfg Config, invocation uuid.UUID, previous Grant, pending ScheduleCleanupPending) (CleanupDisposition, error) {
+	return c.revoke(ctx, cfg, "kord", invocation, previous, nil, &pending)
+}
+
+func (c Client) revoke(ctx context.Context, cfg Config, service string, invocation uuid.UUID, previous Grant, completion *ScheduleCompletion, pending *ScheduleCleanupPending) (CleanupDisposition, error) {
+	typed := completion != nil || pending != nil
 	if cfg.Protocol != agentcontract.Version {
-		return nil
+		if typed {
+			return "", unconfirmedRevocation()
+		}
+		return "", nil
 	}
-	raw, err := c.request(ctx, cfg, map[string]any{"operation": "revoke", "request_id": uuid.NewSHA1(invocation, []byte("revoke:"+service+":"+previous.CredentialID)), "service": service, "invocation_id": invocation, "credential_id": previous.CredentialID})
+	requestID := uuid.NewSHA1(invocation, []byte("revoke:"+service+":"+previous.CredentialID))
+	if typed {
+		requestID = uuid.NewSHA1(invocation, []byte("schedule-completion-cleanup:"+previous.CredentialID))
+	}
+	body := map[string]any{"operation": "revoke", "request_id": requestID, "service": service, "invocation_id": invocation, "credential_id": previous.CredentialID}
+	if completion != nil {
+		body["completion"] = completion
+	}
+	if pending != nil {
+		body["cleanup_pending"] = pending
+	}
+	raw, err := c.request(ctx, cfg, body)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if typed {
+		var result struct {
+			Revoked bool               `json:"revoked"`
+			Cleanup CleanupDisposition `json:"cleanup"`
+		}
+		if jsonv2.Unmarshal(raw, &result, jsonv2.RejectUnknownMembers(true)) != nil || !result.Revoked || !result.Cleanup.valid() {
+			return "", unconfirmedRevocation()
+		}
+		return result.Cleanup, nil
 	}
 	var result struct {
 		Revoked bool `json:"revoked"`
 	}
 	if json.Unmarshal(raw, &result) != nil || !result.Revoked {
-		return session.Problem(503, "service_credentials_unavailable", "Revocation is unconfirmed.")
+		return "", unconfirmedRevocation()
 	}
-	return nil
+	return "", nil
+}
+
+func unconfirmedRevocation() error {
+	return session.Problem(503, "service_credentials_unavailable", "Revocation is unconfirmed.")
 }
 
 func (c Client) Confirm(ctx context.Context, cfg Config, service string, access session.AccessContext) error {
 	_, _, err := c.confirm(ctx, cfg, service, access, false)
 	return err
+}
+
+// VerifyAssignment verifies the signed immutable assignment against its owning connector.
+func (c Client) VerifyAssignment(cfg Config, a agentcontract.Assignment) error {
+	return c.verifyAssignmentAt(cfg, a, time.Now())
+}
+
+// VerifyHistoricalAssignment checks the signature at its signed observation
+// time. Only an independently verified accepted/terminal read may use it;
+// it does not confirm a live audience or extend an active grant.
+func (c Client) VerifyHistoricalAssignment(cfg Config, a agentcontract.Assignment) error {
+	return c.verifyAssignmentAt(cfg, a, a.Confirmation.ObservedAt)
+}
+
+func (c Client) verifyAssignmentAt(cfg Config, a agentcontract.Assignment, now time.Time) error {
+	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || a.Verify(c.connectorKey(cfg, a.Delivery), now) != nil {
+		return session.Problem(403, "audience_unconfirmed", "Connector did not confirm the run audience.")
+	}
+	return nil
+}
+
+// ConfirmRunAuthority returns the fresh witness for a previously admitted assignment.
+func (c Client) ConfirmRunAuthority(ctx context.Context, cfg Config, service string, access session.AccessContext) (agentcontract.Witness, error) {
+	_, witness, err := c.confirm(ctx, cfg, service, access, false)
+	return witness, err
 }

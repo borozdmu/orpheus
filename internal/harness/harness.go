@@ -36,18 +36,39 @@ type Item struct {
 	Completeness     string
 	TruncationReason *string
 }
+type ModelFailure int
+
+const (
+	NoModelFailure ModelFailure = iota
+	ModelUnavailable
+	ModelTransient
+)
+
+// ModelRejection is a definitive refusal of turn/start before a turn exists.
+// Earlier batched messages may already have been injected into the thread.
+type ModelRejection struct {
+	Failure ModelFailure
+	Cause   error
+}
+
+func (e *ModelRejection) Error() string { return e.Cause.Error() }
+func (e *ModelRejection) Unwrap() error { return e.Cause }
+
 type Turn struct {
-	NativeID     string
-	Status       session.Status
-	Items        []Item
-	ErrorCode    string
-	ErrorMessage string
+	ModelFailure     ModelFailure `json:"-"`
+	UncertainHistory bool         `json:"-"`
+	NativeID         string
+	Status           session.Status
+	Items            []Item
+	ErrorCode        string
+	ErrorMessage     string
 }
 type Snapshot struct {
-	Usage  []UsageReport
-	Turns  []Turn
-	Path   *string
-	Offset int64
+	UnverifiedThread bool `json:"-"`
+	Usage            []UsageReport
+	Turns            []Turn
+	Path             *string
+	Offset           int64
 }
 
 // UsageReport carries cumulative counters for a native context, attributed to

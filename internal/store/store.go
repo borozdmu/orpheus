@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +30,9 @@ const CapacityLock int64 = 4857668146151
 const WorkerLock int64 = 4857668146152
 
 type Store struct {
+	Schedule         *servicecredentials.ScheduleVerifier
 	CredentialClient servicecredentials.Client
+	RunAuthority     *RunAuthorityConfig
 	Pool             *pgxpool.Pool
 	Settings         config.Settings
 	Profiles         config.Profiles
@@ -93,7 +96,10 @@ func GetSession(ctx context.Context, q db.DBTX, id uuid.UUID, lock bool) (Sessio
 
 // RunModel returns the immutable override if this run selected one.
 func (s *Store) RunModel(ctx context.Context, runID uuid.UUID) (*session.ModelSelection, error) {
-	selection, err := db.New(s.Pool).GetRunModel(ctx, runID)
+	return runModel(ctx, s.Pool, runID)
+}
+func runModel(ctx context.Context, q db.DBTX, runID uuid.UUID) (*session.ModelSelection, error) {
+	selection, err := db.New(q).GetRunModel(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -539,6 +545,14 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 	for i := range messages {
 		m := &messages[i]
 		if m.Role == "assistant" && m.Kind != nil && *m.Kind == "answer" {
+			// A later placeholder must not hide an earlier answer from the
+			// same run. Keep the usual ordering for file-only results.
+			if answer != nil && (strings.TrimSpace(m.Text) == "") != (strings.TrimSpace(answer.Text) == "") {
+				if strings.TrimSpace(m.Text) != "" {
+					answer = m
+				}
+				continue
+			}
 			index := func(m *MessageRecord) int {
 				if m.Position == nil {
 					return -1
@@ -559,6 +573,7 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
 	FileScriptDigest  [sha256.Size]byte
 	FileScripts       *session.FileScripts
 	RetainAssignment  bool
@@ -652,11 +667,12 @@ func fingerprint(a Admission) (string, error) {
 			access = &canonical
 		}
 		value = struct {
-			Value            any                     `json:"value"`
-			AccessContext    *session.AccessContext  `json:"access_context,omitzero"`
-			InputSubjects    []session.AccessSubject `json:"input_subjects,omitzero"`
-			RetainAssignment bool                    `json:"retain_assignment,omitzero"`
-		}{value, access, a.InputSubjects, a.RetainAssignment}
+			Value            any                                        `json:"value"`
+			AccessContext    *session.AccessContext                     `json:"access_context,omitzero"`
+			InputSubjects    []session.AccessSubject                    `json:"input_subjects,omitzero"`
+			RetainAssignment bool                                       `json:"retain_assignment,omitzero"`
+			ScheduleProof    *servicecredentials.ScheduleAdmissionProof `json:"schedule_proof,omitzero"`
+		}{value, access, a.InputSubjects, a.RetainAssignment, a.ScheduleProof}
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -821,6 +837,12 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				return err
 			}
 		}
+		if a.Create == nil {
+			credentials.OriginScripts, err = s.scheduleAdmissionOrigin(ctx, tx, record, a)
+			if err != nil {
+				return err
+			}
+		}
 		if input != nil {
 			if err := input.verify(ctx, tx, record.ID); err != nil {
 				return err
@@ -842,7 +864,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			return session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
 		}
 		var run RunRecord
-		if BudgetExhausted(record) {
+		// A new assignment needs its own confirmed renewal mode even in an
+		// existing thread. A previous run's admission never carries over.
+		if BudgetExhausted(record) && !credentials.ContinuousRun() {
 			return session.Problem(409, "token_limit_exceeded", "Session token budget is exhausted.")
 		}
 		if a.RunID != uuid.Nil {
@@ -868,8 +892,17 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				return err
 			}
 			if a.FileScripts != nil {
+				previous := record.Configuration.Public.Hooks
 				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
 					return err
+				}
+				// Save only after the pinned transition and the locked pair check.
+				// A verified return to the first pair needs no historical copy.
+				if credentials.ScheduleProof != nil && credentials.OriginScripts == nil {
+					credentials.OriginScripts = &servicecredentials.ScheduleOriginScripts{BeforeRun: *previous.BeforeRun, AfterRun: *previous.AfterRun}
+				}
+				if pair := credentials.OriginScripts; pair != nil && *hooks.BeforeRun == pair.BeforeRun && *hooks.AfterRun == pair.AfterRun {
+					credentials.OriginScripts = nil
 				}
 			}
 			if !record.SlotReserved {
@@ -911,7 +944,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 					return err
 				}
 			}
-			if err := s.insertCredentials(ctx, tx, record.ID, run.ID, credentials); err != nil {
+			if err := s.insertCredentials(ctx, tx, record, run.ID, credentials); err != nil {
 				return err
 			}
 			record.NextRunNumber++

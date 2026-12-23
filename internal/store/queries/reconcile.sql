@@ -25,3 +25,18 @@ ORDER BY delivery_number, registered_sequence;
 SELECT t.*
 FROM tool_calls t
 WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: RecoverableModelStart :one
+-- A shortened terminal snapshot can omit an earlier tool or answer. A start
+-- without a user message is the existing continuation of this same run.
+SELECT o.result
+FROM operations o
+WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
+  AND o.message_id IS NOT NULL AND o.status = 'confirmed'
+  AND o.result->>'turn_id' = sqlc.arg(turn_id)::text
+  AND NOT EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = o.run_id)
+  AND NOT EXISTS (SELECT 1 FROM operations c WHERE c.session_id = o.session_id
+      AND c.run_id = o.run_id AND c.kind = 'start' AND c.message_id IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
+      ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
+       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')));
