@@ -107,16 +107,17 @@ func (a Assignment) Validate() error {
 			return fail
 		}
 	}
-	if a.Delivery.Connector == "secretary" || a.Audience.ChannelType == "secretary-private" ||
-		strings.HasPrefix(a.Audience.Instance, "secretary:") || strings.HasPrefix(a.Author.Namespace, "secretary:") || secretaryQuestion {
+	switch {
+	case a.Delivery.Connector == "secretary" || a.Audience.ChannelType == "secretary-private" ||
+		strings.HasPrefix(a.Audience.Instance, "secretary:") || strings.HasPrefix(a.Author.Namespace, "secretary:") || secretaryQuestion:
 		if !a.validSecretaryDialog() {
 			return fail
 		}
-	} else if a.Delivery.Connector == "skillum" || a.Audience.ChannelType == "skillum-private" {
+	case a.Delivery.Connector == "skillum" || a.Audience.ChannelType == "skillum-private":
 		if !a.validSkillumDialog() {
 			return fail
 		}
-	} else if a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost" {
+	case a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost":
 		return fail
 	}
 	if !plain(a.Delivery.Source) || !plain(a.Delivery.Chat) || !plain(a.Delivery.Message) {
