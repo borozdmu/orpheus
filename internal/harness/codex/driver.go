@@ -458,11 +458,12 @@ func (d *Driver) snapshot(ctx context.Context, thread string, path *string, offs
 	if err := d.confirmInterruptions(ctx, path, notifications); err != nil {
 		return harness.Snapshot{}, err
 	}
-	// A durable completion must not be hidden by an item/started placeholder.
-	// Keep unfinished tools only when the journal has no completion for them.
+	// A completion in the journal wins over a placeholder with the same ID,
+	// including an empty reply returned by a full thread/read.
 	for i := range d.thread.Turns {
 		d.thread.Turns[i].Items = slices.DeleteFunc(d.thread.Turns[i].Items, func(item NativeItem) bool {
-			return item.Status == "inProgress" && d.journalIDs[item.ID] && slices.Contains(toolKinds, item.Type)
+			return d.journalIDs[item.ID] && (item.Status == "inProgress" && slices.Contains(toolKinds, item.Type) ||
+				item.Type == "agentMessage" && strings.TrimSpace(item.Text) == "")
 		})
 	}
 	d.mergeRecovered()

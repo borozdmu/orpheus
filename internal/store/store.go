@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -542,6 +543,14 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 	for i := range messages {
 		m := &messages[i]
 		if m.Role == "assistant" && m.Kind != nil && *m.Kind == "answer" {
+			// A later placeholder must not hide an earlier answer from the
+			// same run. Keep the usual ordering for file-only results.
+			if answer != nil && (strings.TrimSpace(m.Text) == "") != (strings.TrimSpace(answer.Text) == "") {
+				if strings.TrimSpace(m.Text) != "" {
+					answer = m
+				}
+				continue
+			}
 			index := func(m *MessageRecord) int {
 				if m.Position == nil {
 					return -1

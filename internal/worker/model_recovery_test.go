@@ -64,6 +64,14 @@ func modelTask(t *testing.T, agent, connector string, batch ...session.TextMessa
 			t.Fatal(err)
 		}
 	}
+	grantModelTask(t, s, r, a, agent, connector)
+	d := &recordingDriver{fakeDriver: &fakeDriver{r: r}}
+	e.NewDriver = func(harness.Sandbox) harness.Driver { return d }
+	return s, r, a, e, d
+}
+
+func grantModelTask(t *testing.T, s *store.Store, r *remote, a session.Acceptance, agent, connector string) {
+	t.Helper()
 	key := strings.Repeat("x", 40)
 	t.Setenv("WORKER_PROVIDER_KEY", key)
 	now := time.Now().UTC()
@@ -93,9 +101,6 @@ func modelTask(t *testing.T, agent, connector string, batch ...session.TextMessa
 		}
 		return []byte("/home/template/workspace"), nil
 	}
-	d := &recordingDriver{fakeDriver: &fakeDriver{r: r}}
-	e.NewDriver = func(harness.Sandbox) harness.Driver { return d }
-	return s, r, a, e, d
 }
 
 const missingModel = `{"code":"model_not_found","message":"Unavailable"}`

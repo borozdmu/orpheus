@@ -212,7 +212,9 @@ func Normalize(thread Thread, completed map[string]bool, outputs map[string]Outp
 				projected.Type = "assistant"
 				projected.Text = item.Text
 				projected.Kind = new("answer")
-				if item.Phase == "commentary" {
+				// A broken stream can end after item/completed. Only an
+				// unfinished message is a draft in a retryable failed turn.
+				if item.Phase == "commentary" || turn.ModelFailure != harness.NoModelFailure && !completed[item.ID] {
 					projected.Kind = new("progress")
 				}
 			default:

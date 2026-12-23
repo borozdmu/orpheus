@@ -191,26 +191,19 @@ WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
       AND c.run_id = o.run_id AND c.kind = 'start' AND c.message_id IS NULL)
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
       ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
-       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]'
-           AND NOT (m.native_key = ANY($4::text[])))))
+       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')))
 `
 
 type RecoverableModelStartParams struct {
-	SessionID   uuid.UUID  `json:"session_id"`
-	RunID       *uuid.UUID `json:"run_id"`
-	TurnID      string     `json:"turn_id"`
-	PartialKeys []string   `json:"partial_keys"`
+	SessionID uuid.UUID  `json:"session_id"`
+	RunID     *uuid.UUID `json:"run_id"`
+	TurnID    string     `json:"turn_id"`
 }
 
 // A shortened terminal snapshot can omit an earlier tool or answer. A start
 // without a user message is the existing continuation of this same run.
 func (q *Queries) RecoverableModelStart(ctx context.Context, arg RecoverableModelStartParams) (json.RawMessage, error) {
-	row := q.db.QueryRow(ctx, recoverableModelStart,
-		arg.SessionID,
-		arg.RunID,
-		arg.TurnID,
-		arg.PartialKeys,
-	)
+	row := q.db.QueryRow(ctx, recoverableModelStart, arg.SessionID, arg.RunID, arg.TurnID)
 	var result json.RawMessage
 	err := row.Scan(&result)
 	return result, err

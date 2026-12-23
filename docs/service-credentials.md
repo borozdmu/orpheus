@@ -341,8 +341,13 @@ the worker can request the missing answer in the same thread. The original
 run, access decision, readers and accounting stay in place. The worker records
 a single continuation before dispatch. It observes an uncertain start by its
 unique marker instead of retrying it. A second empty result ends recovery.
-A tool call in the current turn or stored history for this run prevents
-automatic replay, including when a file was produced or the outcome is unknown.
+A lost first receipt must match a single new turn before recovery. The worker
+checks for cancellation again immediately before requesting a continuation.
+A recorded answer or tool call prevents replay. A blank placeholder with the
+same ID as a completed journal item goes through normal journal recovery.
+For Mattermost and Telegram file hooks, the sandbox reports only whether the
+current run's outbox is empty. A nonempty or unreadable outbox blocks the
+extra model call. The connector still owns file collection and delivery.
 Counsel uses the same worker logic with gateway retries still disabled.
 
 ### Retaining an ordinary assignment

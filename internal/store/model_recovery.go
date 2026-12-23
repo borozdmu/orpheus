@@ -29,7 +29,11 @@ func continuationText(id uuid.UUID) string {
 
 func (c ModelContinuation) Text() string { return continuationText(c.Operation.ID) }
 
-func recoverableTurn(t harness.Turn) bool {
+func ModelRecoveryCandidate(snapshot harness.Snapshot) bool {
+	if snapshot.UnverifiedThread || len(snapshot.Turns) == 0 {
+		return false
+	}
+	t := snapshot.Turns[len(snapshot.Turns)-1]
 	if t.UncertainHistory || t.NativeID == "" {
 		return false
 	}
@@ -51,7 +55,7 @@ func recoverableTurn(t harness.Turn) bool {
 		case "user":
 			user = true
 		case "assistant":
-			if t.Status == session.Completed && (item.Kind == nil || *item.Kind != "progress") && strings.TrimSpace(item.Text) != "" {
+			if (item.Kind == nil || *item.Kind != "progress") && strings.TrimSpace(item.Text) != "" {
 				return false
 			}
 		default:
@@ -62,26 +66,35 @@ func recoverableTurn(t harness.Turn) bool {
 	return user
 }
 
-func (s *Store) continuation(ctx context.Context, tx pgx.Tx, r *SessionRecord, t harness.Turn) (*ModelContinuation, error) {
+func (s *Store) continuation(ctx context.Context, tx pgx.Tx, r *SessionRecord, snapshot harness.Snapshot) (*ModelContinuation, error) {
+	last := len(snapshot.Turns) - 1
+	t := snapshot.Turns[last]
 	run, err := ActiveRun(ctx, tx, r.ID)
-	if err != nil || run == nil || run.Status != session.Running || run.CancelRequestedAt != nil || run.AgentStatus != nil ||
-		run.NativeTurnID == nil || *run.NativeTurnID != t.NativeID {
+	if err != nil || run == nil || run.ExecutionStartedAt == nil || run.CancelRequestedAt != nil || run.AgentStatus != nil {
 		return nil, err
 	}
 	state, err := s.credentials(ctx, tx, r.ID, run.ID)
 	if err != nil || !state.ContinuousRun() || state.Expired(time.Now()) {
 		return nil, err
 	}
-	q := db.New(tx)
-	partial := []string{}
-	if t.Status == session.Failed {
-		for _, item := range t.Items {
-			if item.Type == "assistant" && strings.TrimSpace(item.Text) != "" {
-				partial = append(partial, *r.ThreadID+":"+t.NativeID+":"+item.NativeID)
-			}
+	if run.NativeTurnID == nil && run.Status == session.Starting {
+		// The first observation after losing turn/start can already be
+		// terminal. Match the receipt by the normal unique-input rule before
+		// projecting that outcome. Never resubmit the original prompt.
+		receipt := snapshot
+		receipt.Turns = slices.Clone(snapshot.Turns)
+		receipt.Turns[last].Status = session.Running
+		receipt.Turns[last].Items = slices.DeleteFunc(slices.Clone(t.Items), func(i harness.Item) bool { return i.Type != "user" })
+		if err := Reconcile(ctx, tx, r, receipt); err != nil {
+			return nil, err
 		}
+		run, err = ActiveRun(ctx, tx, r.ID)
 	}
-	raw, err := q.RecoverableModelStart(ctx, db.RecoverableModelStartParams{SessionID: r.ID, RunID: &run.ID, TurnID: t.NativeID, PartialKeys: partial})
+	if err != nil || run == nil || run.Status != session.Running || run.NativeTurnID == nil || *run.NativeTurnID != t.NativeID {
+		return nil, err
+	}
+	q := db.New(tx)
+	raw, err := q.RecoverableModelStart(ctx, db.RecoverableModelStartParams{SessionID: r.ID, RunID: &run.ID, TurnID: t.NativeID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -130,12 +143,12 @@ func (s *Store) continuation(ctx context.Context, tx pgx.Tx, r *SessionRecord, t
 
 // ObserveModel commits the old turn's usage, its partial output and the send
 // boundary atomically. Rollback makes the same snapshot safe to process again.
-func (s *Store) ObserveModel(ctx context.Context, tx pgx.Tx, r *SessionRecord, snapshot harness.Snapshot) (*ModelContinuation, error) {
+func (s *Store) ObserveModel(ctx context.Context, tx pgx.Tx, r *SessionRecord, snapshot harness.Snapshot, outputClear bool) (*ModelContinuation, error) {
 	var next *ModelContinuation
 	last := len(snapshot.Turns) - 1
-	if last >= 0 && !snapshot.UnverifiedThread && r.ThreadID != nil && recoverableTurn(snapshot.Turns[last]) {
+	if outputClear && r.ThreadID != nil && ModelRecoveryCandidate(snapshot) {
 		var err error
-		next, err = s.continuation(ctx, tx, r, snapshot.Turns[last])
+		next, err = s.continuation(ctx, tx, r, snapshot)
 		if err != nil {
 			return nil, err
 		}

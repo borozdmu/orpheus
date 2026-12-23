@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -256,6 +257,12 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 					}
 				}
 				created := message == nil
+				// A shortened read after reconnect cannot erase an answer
+				// already observed through item/completed.
+				if !created && message.Role == "assistant" && message.Kind != nil && *message.Kind == "answer" &&
+					strings.TrimSpace(message.Text) != "" && (strings.TrimSpace(item.Text) == "" || turn.Status == session.Failed) {
+					continue
+				}
 				if created {
 					if item.Type == "user" {
 						continue

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
 	"github.com/orpheus-agents/orpheus/internal/harness"
@@ -379,6 +380,44 @@ func (e *Executor) recoverDead(ctx context.Context, record store.SessionRecord, 
 		return store.AgentFinished(ctx, tx, r, &current, session.Failed, &session.Error{Code: "harness_failed", Message: "Harness exited before completion.", Phase: new("execution"), Details: []session.Detail{}}, nil)
 	})
 }
+
+// Inspect only the current run's connector outbox. Never follow links, open
+// an artifact, or transfer filenames. An unknown result cannot authorize Start.
+const checkOutbox = `import os, sys
+flags = os.O_DIRECTORY | os.O_NOFOLLOW
+fd = os.open(sys.argv[1], flags)
+try:
+    for part in (".orpheus", sys.argv[2], "output", sys.argv[3], "outbox"):
+        fd = os.open(part, flags, dir_fd=fd)
+except FileNotFoundError:
+    print("empty")
+else:
+    with os.scandir(fd) as entries:
+        print("empty" if next(entries, None) is None else "occupied")
+`
+
+func (e *Executor) outboxEmpty(ctx context.Context, record store.SessionRecord) bool {
+	run, err := store.ActiveRun(ctx, e.Store.Pool, record.ID)
+	if err != nil || run == nil || run.CancelRequestedAt != nil || record.Workspace == nil {
+		return false
+	}
+	state, err := e.Store.ServiceCredentials(ctx, record.ID, run.ID)
+	if err != nil || !state.ContinuousRun() || state.Expired(time.Now()) {
+		return false
+	}
+	task, err := agentcontract.Decode(*state.Context.Assignment)
+	if err != nil {
+		return false
+	}
+	connector := task.Delivery.Connector
+	if connector != "mattermost" && connector != "telegram" {
+		return true
+	}
+	command := "python3 -I -S -c " + harness.Quote(checkOutbox) + " " + harness.Quote(*record.Workspace) + " " + connector + " " + run.ID.String()
+	out, err := e.sandbox.Run(ctx, command)
+	return err == nil && strings.TrimSpace(string(out)) == "empty"
+}
+
 func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) error {
 	if !e.driver.HasUpdates() {
 		return nil
@@ -388,10 +427,13 @@ func (e *Executor) refresh(ctx context.Context, record store.SessionRecord) erro
 		return err
 	}
 	e.snapshot = snapshot
+	// Connector files are collected by after_run. Keep sandbox I/O outside
+	// the transaction and leave the normal finalization path intact.
+	outputClear := record.Configuration.Public.Hooks.AfterRun == nil || !store.ModelRecoveryCandidate(snapshot) || e.outboxEmpty(ctx, record)
 	var next *store.ModelContinuation
 	if err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
 		var err error
-		next, err = e.Store.ObserveModel(ctx, tx, r, snapshot)
+		next, err = e.Store.ObserveModel(ctx, tx, r, snapshot, outputClear)
 		return err
 	}); err != nil {
 		return errors.Join(errStoreAccess, err)

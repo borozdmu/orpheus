@@ -39,5 +39,4 @@ WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
       AND c.run_id = o.run_id AND c.kind = 'start' AND c.message_id IS NULL)
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
       ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
-       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]'
-           AND NOT (m.native_key = ANY(sqlc.arg(partial_keys)::text[])))));
+       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')));

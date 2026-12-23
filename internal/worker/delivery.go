@@ -351,8 +351,30 @@ func (e *Executor) startModel(ctx context.Context, record store.SessionRecord, a
 func (e *Executor) continueModel(ctx context.Context, record store.SessionRecord, next store.ModelContinuation) error {
 	agent := record.Configuration.Public.Agent
 	agent.Model, agent.Codex.Effort = next.Model.Model, next.Model.Effort
-	id, err := e.driver.Start(ctx, agent, *record.ThreadID, []string{next.Text()})
 	o := next.Operation
+	// Cancellation may have committed between ObserveModel and dispatch.
+	// There is no live turn to interrupt if this start was never sent.
+	current, err := store.GetRun(ctx, e.Store.Pool, e.ID, *o.RunID)
+	if err != nil {
+		return errors.Join(errStoreAccess, err)
+	}
+	if current.CancelRequestedAt != nil && current.AgentStatus == nil && !current.Status.Terminal() {
+		return e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
+			run, err := store.GetRun(ctx, tx, r.ID, *o.RunID)
+			if err != nil || run.Status.Terminal() || run.AgentStatus != nil || run.NativeTurnID != nil {
+				return err
+			}
+			o.Status = "failed"
+			if err := store.SaveOperation(ctx, tx, &o); err != nil {
+				return err
+			}
+			return store.AgentFinished(ctx, tx, r, &run, session.Cancelled, nil, nil)
+		})
+	}
+	if current.Status != session.Running || current.AgentStatus != nil || current.NativeTurnID != nil {
+		return nil
+	}
+	id, err := e.driver.Start(ctx, agent, *record.ThreadID, []string{next.Text()})
 	rejected := errors.Is(err, harness.ErrRejected)
 	confirmed := err == nil && id != ""
 	err = e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
