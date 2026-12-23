@@ -82,3 +82,50 @@ func TestSingleRunAdmissionAndReplay(t *testing.T) {
 	_, err = s.Accept(t.Context(), req)
 	requireCode(t, err, "idempotency_conflict")
 }
+
+func TestServiceActivity(t *testing.T) {
+	s := fixture(t)
+	ctx := t.Context()
+	a, err := s.Accept(ctx, request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		status session.Status
+		cancel bool
+		want   bool
+	}{
+		{session.Accepted, false, true},
+		{session.Starting, false, true},
+		{session.Running, false, true},
+		{session.Running, true, false},
+		{session.Cancelling, false, false},
+		{session.Running, false, true},
+		{session.Finalizing, false, true},
+		{session.Finalizing, true, false},
+		{session.Completed, false, false},
+		{session.Failed, false, false},
+		{session.Cancelled, false, false},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			_, err := s.Pool.Exec(ctx, `UPDATE runs SET status=$2, created_at=now()-interval '3 hours',
+				cancel_requested_at=CASE WHEN $3::boolean THEN now() END WHERE id=$1`, a.RunID, tc.status, tc.cancel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := s.Run(ctx, a.SessionID, a.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.ServiceActive == nil || *r.ServiceActive != tc.want {
+				t.Fatalf("status %s, cancel requested %t, want service_active=%t", tc.status, tc.cancel, tc.want)
+			}
+		})
+	}
+	if _, err := s.Pool.Exec(ctx, "DROP VIEW orpheus_service_active_runs"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.Run(ctx, a.SessionID, a.RunID); err == nil || r.ServiceActive != nil {
+		t.Fatal("lookup without lifecycle evidence must fail")
+	}
+}

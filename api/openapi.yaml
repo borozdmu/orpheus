@@ -1015,6 +1015,9 @@ components:
                     anyOf:
                         - type: string
                         - type: "null"
+                service_active:
+                    type: boolean
+                    description: Present on a single run lookup. True only while the run can use its assigned services. This is a lifecycle check. Services still verify the caller, service assignment and resource permissions. Missing or false never confirms access.
                 cancel_requested_at:
                     anyOf:
                         - format: date-time

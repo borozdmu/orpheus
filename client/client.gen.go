@@ -1790,6 +1790,9 @@ type Run struct {
 	Observation      *RunObservation `json:"observation"`
 	Phase            *RunPhase       `json:"phase"`
 
+	// ServiceActive Present on a single run lookup. True only while the run can use its assigned services. This is a lifecycle check. Services still verify the caller, service assignment and resource permissions. Missing or false never confirms access.
+	ServiceActive *bool `json:"service_active,omitempty"`
+
 	// Services Immutable service descriptions and environment names resolved when accepted.
 	Services  []Service          `json:"services"`
 	SessionID openapi_types.UUID `json:"session_id"`

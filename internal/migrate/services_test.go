@@ -61,3 +61,38 @@ func TestServiceMigrations(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceActivityMigration(t *testing.T) {
+	ctx := t.Context()
+	pool := testutil.Database(t)
+	db := stdlib.OpenDB(*pool.Config().ConnConfig)
+	defer func() { _ = db.Close() }()
+	p, err := migrate.Provider(db, "../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var safe bool
+		err := pool.QueryRow(ctx, `SELECT array_agg(column_name::text ORDER BY ordinal_position) = ARRAY['session_id','run_id']
+			AND NOT has_table_privilege('public', 'orpheus_service_active_runs', 'SELECT')
+			FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orpheus_service_active_runs'`).Scan(&safe)
+		if err != nil || !safe {
+			t.Fatal("unexpected service view permissions or columns", err)
+		}
+		if _, err := pool.Exec(ctx, "CREATE VIEW consumer AS SELECT run_id FROM orpheus_service_active_runs"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.DownTo(ctx, 31); err == nil {
+			t.Fatal("rollback must not remove dependent views")
+		}
+		if _, err := pool.Exec(ctx, "DROP VIEW consumer"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.DownTo(ctx, 31); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Up(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

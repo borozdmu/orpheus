@@ -196,6 +196,15 @@ locks out other writers nor changes the schema, credentials or running services.
 
 ## Service access
 
+A single `GET /api/v1/sessions/{sid}/runs/{rid}` reports `service_active`
+from the same read-only snapshot as the run. The database view
+`orpheus_service_active_runs` excludes a run once cancellation is requested,
+even while the worker still occupies the session. A long run stays eligible
+until cancellation or completion. Services must require an explicit true
+value and independently authorize the requested resource. A missing response
+or field cannot authorize access. Restore dependent service views before
+rolling back the migration.
+
 Define named groups of worker ENV names in `orpheus.toml`:
 
 ```toml

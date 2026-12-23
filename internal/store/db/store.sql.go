@@ -818,6 +818,25 @@ func (q *Queries) SaveSession(ctx context.Context, arg SaveSessionParams) error 
 	return err
 }
 
+const serviceRunActive = `-- name: ServiceRunActive :one
+SELECT EXISTS (
+    SELECT 1 FROM orpheus_service_active_runs
+    WHERE session_id = $1 AND run_id = $2
+) AS service_active
+`
+
+type ServiceRunActiveParams struct {
+	SessionID uuid.UUID `json:"session_id"`
+	RunID     uuid.UUID `json:"run_id"`
+}
+
+func (q *Queries) ServiceRunActive(ctx context.Context, arg ServiceRunActiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, serviceRunActive, arg.SessionID, arg.RunID)
+	var service_active bool
+	err := row.Scan(&service_active)
+	return service_active, err
+}
+
 const tryWorkerLock = `-- name: TryWorkerLock :one
 SELECT pg_try_advisory_lock($1::bigint)
 `
