@@ -17,8 +17,8 @@ func TestModelCatalogIsScopedToWorkflow(t *testing.T) {
 	if name != "" || !strings.Contains(msg, "Текущая настройка: beta low") || strings.Contains(msg, "other") {
 		t.Fatal(name, msg)
 	}
-	name, _ = Select(items, "mark", "mark", []string{"beta", "low"})
-	if name != "mark--fast" {
+	name, msg = Select(items, "mark", "mark", []string{"beta", "low"})
+	if name != "mark--fast" || !strings.Contains(msg, "новых разговоров") || !strings.Contains(msg, "beta low") {
 		t.Fatal(name)
 	}
 	for _, args := range [][]string{{"beta", "high"}, {"other", "default"}, {"beta"}} {
@@ -62,12 +62,12 @@ func TestGPTVersionFloorOnlyAffectsDisplay(t *testing.T) {
 		}
 	}
 	name, msg := SelectGPT(items, "bot", "bot", []string{"gpt-5.99-old", "default"}, 6)
-	if name != "bot" || strings.Contains(hint+msg, "gpt-5.99-old") || !strings.Contains(hint, "скрыта") {
+	if name != "bot" || !strings.Contains(msg, "следующего задания") || strings.Contains(hint+msg, "gpt-5.99-old") || !strings.Contains(hint, "скрыта") {
 		t.Fatal(name, hint, msg)
 	}
 	for _, p := range items[1:4] {
-		name, _ := SelectGPT(items, "bot", "bot", []string{*p.Model, "default"}, 6)
-		if name != p.Name || !strings.Contains(hint, *p.Model) {
+		name, reply := SelectGPT(items, "bot", "bot", []string{*p.Model, "default"}, 6)
+		if name != p.Name || !strings.Contains(hint, *p.Model) || !strings.Contains(reply, "следующего задания") || !strings.Contains(reply, *p.Model) {
 			t.Fatal(p.Name, name, hint)
 		}
 	}

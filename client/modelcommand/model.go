@@ -67,10 +67,13 @@ func selectProfile(items []api.Profile, base, current string, args []string, min
 		}
 	}
 	if hiddenChoice {
-		return profile, "Настройка модели для новых разговоров сохранена."
+		return profile, "Модель изменится со следующего задания в этом чате."
 	}
 	if profile != "" {
-		return profile, "Для новых разговоров в этом чате установлено: " + strings.Join(args, " ")
+		if minimumMajor == 0 {
+			return profile, "Для новых разговоров в этом чате установлено: " + strings.Join(args, " ")
+		}
+		return profile, "Со следующего задания в этом чате использую " + strings.Join(args, " ")
 	}
 	if len(options) == 0 {
 		return "", "В списке нет моделей для отображения."
