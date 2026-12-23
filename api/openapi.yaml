@@ -1694,7 +1694,12 @@ components:
             scheme: bearer
             type: http
 info:
-    description: Durable agent sessions in AgentBox sandboxes.
+    description: |
+        Durable agent sessions in AgentBox sandboxes.
+        During shared API maintenance, authenticated requests other than GET
+        and HEAD can receive 503 with code admission_paused and Retry-After.
+        This attempt did not reach a tenant handler. Retry with the original
+        idempotency key and unchanged input. An earlier attempt may have succeeded.
     license:
         identifier: MIT
         name: MIT
