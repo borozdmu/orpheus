@@ -84,6 +84,8 @@ service credentials and finalization hooks. Native command output is marked
 incomplete when only its last chunk is available; existing complete results stay
 intact. The worker logs `Completed turn recovered through file observation` with
 session and run IDs, without message or tool contents.
+If the harness exits after recording a result, the worker keeps that result
+while the pending `after_run` hook finishes.
 The AgentBox plan's maximum uninterrupted sandbox lifetime still applies:
 lease renewal does not extend that limit.
 
@@ -97,7 +99,9 @@ attempts. Cancellation during this stage completes locally even if AgentBox is
 unreachable; an expired attempt fails with `sandbox_provision_timeout`.
 
 Orpheus never automatically repeats a Create with an unknown outcome. It searches
-using the original operation metadata with persisted backoff. A cancelled or
+using the original operation metadata with persisted backoff. If pages overlap,
+the worker counts each sandbox ID once. Different IDs for the same operation
+remain a conflict. A cancelled or
 expired attempt cannot start agent work: a late sandbox is deleted directly,
 including for reusable sessions. The session remains unavailable, with its
 capacity slot reserved until deletion is confirmed. An empty search is not proof
