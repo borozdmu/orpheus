@@ -94,7 +94,7 @@ func TestTokenBudgetHTTPProjectionAndIdempotency(t *testing.T) {
 	}
 	want := session.Usage{InputTokens: 90, OutputTokens: 10, TotalTokens: 100}
 	if err := s.Mutate(t.Context(), a.SessionID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
-		return store.ApplyUsage(t.Context(), tx, r, []harness.UsageReport{{ContextID: "thread", TurnID: "turn", Total: want, CachedInputTokens: new(int64(80)), ReasoningOutputTokens: new(int64(7))}})
+		return s.ApplyUsage(t.Context(), tx, r, []harness.UsageReport{{ContextID: "thread", TurnID: "turn", Total: want, CachedInputTokens: new(int64(80)), ReasoningOutputTokens: new(int64(7))}})
 	}); err != nil {
 		t.Fatal(err)
 	}

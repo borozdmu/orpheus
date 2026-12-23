@@ -180,6 +180,35 @@ func (q *Queries) ReconcileRuns(ctx context.Context, arg ReconcileRunsParams) ([
 	return items, nil
 }
 
+const recoverableModelStart = `-- name: RecoverableModelStart :one
+SELECT o.result
+FROM operations o
+WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
+  AND o.message_id IS NOT NULL AND o.status = 'confirmed'
+  AND o.result->>'turn_id' = $3::text
+  AND NOT EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = o.run_id)
+  AND NOT EXISTS (SELECT 1 FROM operations c WHERE c.session_id = o.session_id
+      AND c.run_id = o.run_id AND c.kind = 'start' AND c.message_id IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
+      ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
+       OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')))
+`
+
+type RecoverableModelStartParams struct {
+	SessionID uuid.UUID  `json:"session_id"`
+	RunID     *uuid.UUID `json:"run_id"`
+	TurnID    string     `json:"turn_id"`
+}
+
+// A shortened terminal snapshot can omit an earlier tool or answer. A start
+// without a user message is the existing continuation of this same run.
+func (q *Queries) RecoverableModelStart(ctx context.Context, arg RecoverableModelStartParams) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, recoverableModelStart, arg.SessionID, arg.RunID, arg.TurnID)
+	var result json.RawMessage
+	err := row.Scan(&result)
+	return result, err
+}
+
 const toolMetadata = `-- name: ToolMetadata :many
 SELECT id, session_id, run_id, name, input, status, output_completeness, truncation_reason, native_key, registered_sequence, position, created_at,(result IS NOT NULL)::boolean AS has_result, result_digest
 FROM tool_calls

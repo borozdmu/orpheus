@@ -105,16 +105,23 @@ func identities(s harness.Snapshot) []string {
 	return out
 }
 func TestPersistentNativeOmissionsRecover(t *testing.T) {
-	for _, omission := range []string{"turn", "commandExecution", "agentMessage"} {
+	for _, omission := range []string{"turn", "commandExecution", "agentMessage", "blank-answer"} {
 		t.Run(omission, func(t *testing.T) {
 			thread, path, size := historyFixture(t)
 			expected, err := recoverHistory(t.Context(), &testBox{}, nil, &path, nil, 524288)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if omission == "turn" {
+			switch omission {
+			case "turn":
 				thread.Turns = nil
-			} else {
+			case "blank-answer":
+				for i, item := range thread.Turns[0].Items {
+					if item.Type == "agentMessage" {
+						thread.Turns[0].Items[i].Text = "  "
+					}
+				}
+			default:
 				thread.Turns[0].Items = slices.DeleteFunc(thread.Turns[0].Items, func(item NativeItem) bool { return item.Type == omission })
 			}
 			d, box, _ := fixtureDriver(t, &thread)

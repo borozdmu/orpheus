@@ -320,7 +320,43 @@ measured from issue or the latest successful renewal. The worker saves the
 renewed credential state before atomically updating `run.json`. A lost response
 uses the original renewal key. Recovery resumes observation of the existing
 turn. It never submits the prompt again. Terminal state, cancellation, revocation
-and a missed renewal end access. Normal token budgets and sandbox limits apply.
+and a missed renewal end access.
+
+Token counters remain cumulative. Crossing the session token threshold keeps
+the same turn and renewal loop active for a confirmed continuous assignment.
+Other runs still stop at the threshold. A later assignment requires its own
+decision. Sandbox limits, cancellation and service revocation remain effective.
+
+### Recovering a model reply
+
+An explicit rejection of `turn/start` allows the worker to retry just the
+last input. It never injects the earlier messages twice. If the selected model
+is unavailable, the worker can use a different model from the same workflow
+with the same masking, gateway, account and credential source. It prefers a
+matching effort and uses catalog order for ties. Without an eligible profile
+the failure stands. This leaves the chat selection unchanged.
+
+After a confirmed transient failure, stream disconnect or empty completion,
+the worker can request the missing answer in the same thread. The original
+run, access decision, readers and accounting stay in place. The worker records
+a single continuation before dispatch. It observes an uncertain start by its
+unique marker instead of retrying it. A second empty result ends recovery.
+A lost first receipt must match a single new turn before recovery. The worker
+checks for cancellation again immediately before requesting a continuation.
+A recorded answer or tool call prevents replay. An unrecognized item marks
+the original start receipt as unsafe to repeat, even if a shorter snapshot
+omits that item after a reconnect. A blank placeholder with the same ID as
+a completed journal item goes through normal journal recovery.
+
+Late usage reports for the original turn still count toward the same run
+while the continuation is pending or active. Both turns share the session's
+cumulative counters. A repeated report adds no usage and cannot confirm a
+pending start.
+
+For Mattermost and Telegram file hooks, the sandbox reports only whether the
+current run's outbox is empty. A nonempty or unreadable outbox blocks the
+extra model call. The connector still owns file collection and delivery.
+Counsel uses the same worker logic with gateway retries still disabled.
 
 ### Retaining an ordinary assignment
 
