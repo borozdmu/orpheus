@@ -78,7 +78,7 @@ UPDATE run_service_credentials SET schedule_cleanup_retry_at = NULL
 WHERE run_id = $1 AND schedule_cleanup_retry_at IS NOT NULL;
 
 -- name: InvocationRun :one
-SELECT r.session_id, r.id, r.status, r.cancel_requested_at
+SELECT r.session_id, r.id, r.status, r.created_at, r.cancel_requested_at
 FROM runs r JOIN run_service_credentials c ON c.run_id=r.id
 WHERE c.invocation_id=$1 AND c.revoked_at IS NULL;
 

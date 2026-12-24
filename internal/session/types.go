@@ -273,6 +273,7 @@ type Run struct {
 	ExecutionStartedAt *time.Time        `json:"execution_started_at"`
 	DeadlineAt         *time.Time        `json:"deadline_at"`
 	FinishedAt         *time.Time        `json:"finished_at"`
+	ServiceActive      *bool             `json:"service_active,omitempty"`
 	CancelRequestedAt  *time.Time        `json:"cancel_requested_at"`
 	StopReason         *string           `json:"stop_reason"`
 	StopMethod         *string           `json:"stop_method"`

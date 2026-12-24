@@ -214,17 +214,22 @@ func (s *Store) ResolveRunAuthority(ctx context.Context, runID, invocation uuid.
 		PolicyAudience: a.Audience, Delivery: RunAuthorityRoute{Connector: route.Delivery.Connector, Source: route.Delivery.Source, Chat: route.Delivery.Chat, Thread: *route.Delivery.Thread}, ExpiresAt: expires}, nil
 }
 
-// Renew may extend a lease for each service, but must not change any other
-// authority. The output remains bounded by the initial Core and Provider leases.
+// Only a confirmed continuous run moves its planning horizon along with the
+// lease. All other authority, including every service's token, stays fixed.
 func sameAuthorityState(original, fresh servicecredentials.State) bool {
 	if len(original.Entries) == 0 || len(original.Entries) != len(fresh.Entries) {
 		return false
 	}
+	continuous := original.ContinuousRun()
 	copyEntries := make(map[string]servicecredentials.Entry, len(original.Entries))
 	for code, before := range original.Entries {
 		after, ok := fresh.Entries[code]
 		if !ok || after.Grant.ExpiresAt.Before(before.Grant.ExpiresAt) {
 			return false
+		}
+		if continuous {
+			extension := after.Grant.ExpiresAt.Sub(before.Grant.ExpiresAt)
+			before.Grant.RunExpiresAt = before.Grant.RunExpiresAt.Add(extension)
 		}
 		before.Grant.ExpiresAt = after.Grant.ExpiresAt
 		copyEntries[code] = before

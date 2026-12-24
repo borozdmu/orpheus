@@ -467,15 +467,38 @@ func (s *Store) reconcileScheduleCleanup(ctx context.Context, sid, rid uuid.UUID
 	}
 }
 
+// A cancelling run occupies the session but cannot start new service work.
+// Keep the existing clock-skew allowance without limiting long-running tasks.
+func serviceActive(status session.Status, created time.Time, cancelled *time.Time) bool {
+	return status.Valid() && !status.Terminal() && status != session.Cancelling && cancelled == nil &&
+		created.After(time.Time{}) && !created.After(time.Now().Add(time.Minute))
+}
+
+// For a fixed audience Kord verifies the token, readers and memory permissions.
+// Core can attest the binding of its sealed grant, never a corporate assignment.
+func fixedAudienceKordGrant(state servicecredentials.State) bool {
+	kord, ok := state.Entries["kord"]
+	if !ok || state.Context.Assignment != nil || state.RetainedAssignment || state.ScheduleProof != nil ||
+		state.Context.Validate() != nil || len(state.Context.ScopeContext) == 0 ||
+		kord.Config.Protocol != "" || kord.Config.Validate() != nil {
+		return false
+	}
+	fields, grant := kord.Config.ContextFields, kord.Grant
+	return len(fields) == 2 && slices.Contains(fields, "scope_context") && slices.Contains(fields, "context_observed_at") &&
+		grant.CredentialID != "" && grant.AccessToken != "" && grant.ScopeKey != "" &&
+		!grant.ContinuousRun && !grant.RunExpiresAt.Before(grant.ExpiresAt)
+}
+
 // ConfirmInvocation is server-to-server only. It uses persisted authority and
 // trusted connector endpoints; the caller cannot choose readers or delivery.
-func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, digest *string) error {
+func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, digest *string, sid, rid *uuid.UUID) error {
 	denied := session.Problem(403, "audience_unconfirmed", "Current run audience could not be confirmed.")
 	row, err := db.New(s.Pool).InvocationRun(ctx, invocation)
 	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
 	}
-	if err != nil || row.CancelRequestedAt != nil || row.Status == "completed" || row.Status == "failed" || row.Status == "cancelled" {
+	if err != nil || !serviceActive(row.Status, row.CreatedAt, row.CancelRequestedAt) ||
+		(sid == nil) != (rid == nil) || (sid != nil && (*sid != row.SessionID || *rid != row.ID || *sid == uuid.Nil || *rid == uuid.Nil)) {
 		return denied
 	}
 	state, err := s.ServiceCredentials(ctx, row.SessionID, row.ID)
@@ -520,14 +543,31 @@ func (s *Store) ConfirmInvocation(ctx context.Context, invocation uuid.UUID, dig
 		}
 		confirmed = true
 	}
-	if !confirmed {
+	if !confirmed && (sid == nil || digest != nil || !fixedAudienceKordGrant(state)) {
 		return denied
 	}
-	current, err := db.New(s.Pool).InvocationRun(ctx, invocation)
-	if digest != nil && err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
-	}
-	if err != nil || current.CancelRequestedAt != nil || current.Status == "completed" || current.Status == "failed" || current.Status == "cancelled" {
+	// Serialize only the final local reads with cancellation and renewal.
+	// A connector can reply after the original lease has already expired.
+	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, _ *SessionRecord) error {
+		fresh, err := s.credentials(ctx, tx, row.SessionID, row.ID)
+		if err != nil {
+			return err
+		}
+		current, err := db.New(tx).InvocationRun(ctx, invocation)
+		if err != nil {
+			return err
+		}
+		if current.ID != row.ID || current.SessionID != row.SessionID ||
+			!serviceActive(current.Status, current.CreatedAt, current.CancelRequestedAt) ||
+			!sameAuthorityState(state, fresh) || fresh.Expired(time.Now()) {
+			return denied
+		}
+		return nil
+	})
+	if err != nil {
+		if digest != nil && !errors.Is(err, denied) && !errors.Is(err, pgx.ErrNoRows) {
+			return session.Problem(503, "service_credentials_unavailable", "Active assignment storage is unavailable.")
+		}
 		return denied
 	}
 	return nil

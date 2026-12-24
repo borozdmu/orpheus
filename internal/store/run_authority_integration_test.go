@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +257,211 @@ func TestRunAuthorityRejectsInvalidEvidenceAndRaces(t *testing.T) {
 				t.Fatalf("accepted %s", tc)
 			}
 		})
+	}
+}
+
+type afterAudienceCheck struct {
+	http.RoundTripper
+	after func()
+}
+
+func (c afterAudienceCheck) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusOK {
+		c.after()
+	}
+	return resp, err
+}
+
+func TestServiceActivityBindsInvocation(t *testing.T) {
+	s, a, assignment, _ := runAuthorityFixture(t, false)
+	ctx := t.Context()
+	other, err := s.Accept(ctx, request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]*uuid.UUID{
+		{&a.SessionID, nil}, {nil, &a.RunID}, {&a.SessionID, &other.RunID},
+		{&other.SessionID, &a.RunID}, {&other.SessionID, &other.RunID},
+	} {
+		requireCode(t, s.ConfirmInvocation(ctx, assignment.InvocationID, nil, pair[0], pair[1]), "audience_unconfirmed")
+	}
+	if _, err := s.Pool.Exec(ctx, "UPDATE runs SET created_at=now()-interval '3 hours' WHERE id=$1", a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	confirm := func() error {
+		return s.ConfirmInvocation(ctx, assignment.InvocationID, nil, &a.SessionID, &a.RunID)
+	}
+	if err := confirm(); err != nil {
+		t.Fatal(err)
+	}
+	// Register cancellation after a successful connector response but before
+	// Core returns its decision. No sleeps or timing assumptions.
+	cancelled := false
+	client := s.CredentialClient.HTTP
+	client.Transport = afterAudienceCheck{client.Transport, func() {
+		if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+			t.Error(err)
+		}
+		cancelled = true
+	}}
+	requireCode(t, confirm(), "audience_unconfirmed")
+	if !cancelled {
+		t.Fatal("test did not reach the connector")
+	}
+	requireCode(t, confirm(), "audience_unconfirmed")
+}
+
+func TestConfirmInvocationDuringRenewal(t *testing.T) {
+	for _, change := range []string{"renew", "continuous", "credential", "scope", "token", "deadline", "assignment", "revoked"} {
+		t.Run(change, func(t *testing.T) {
+			s, a, assignment, _ := runAuthorityFixture(t, false)
+			ctx := t.Context()
+			state, err := s.ServiceCredentials(ctx, a.SessionID, a.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := state.Entries["kord"]
+			save := func() {
+				state.Entries["kord"] = entry
+				if err := s.SaveServiceCredentials(ctx, a.SessionID, a.RunID, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "renew" {
+				entry.Grant.ExpiresAt = time.Now().UTC().Add(2 * time.Second)
+				save()
+			}
+			if change == "continuous" {
+				assignment.Agent, assignment.ContinuousRun = "mark", true
+				if err := assignment.Seal(os.Getenv("RUN_AUTHORITY_TEST_OWNER")); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(assignment)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.Context.Assignment = new(json.RawMessage(raw))
+				state.RetainedAssignment = true
+				entry.Grant.ContinuousRun = true
+				entry.Grant.RunExpiresAt = entry.Grant.ExpiresAt.Add(15 * time.Minute)
+				save()
+			}
+			checked := false
+			client := s.CredentialClient.HTTP
+			client.Transport = afterAudienceCheck{client.Transport, func() {
+				checked = true
+				oldExpiry := entry.Grant.ExpiresAt
+				entry.Grant.ExpiresAt = oldExpiry.Add(time.Minute)
+				switch change {
+				case "credential":
+					entry.Grant.CredentialID = "another"
+				case "scope":
+					entry.Grant.ScopeKey = "another"
+				case "token":
+					entry.Grant.AccessToken = "another"
+				case "deadline", "continuous":
+					entry.Grant.RunExpiresAt = entry.Grant.RunExpiresAt.Add(time.Minute)
+				case "assignment":
+					state.Context.Assignment = nil
+				case "revoked":
+					if err := db.New(s.Pool).MarkCredentialsRevoked(ctx, a.RunID); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				save()
+				if change == "renew" {
+					// The worker saved the renewal while the connector was replying.
+					time.Sleep(time.Until(oldExpiry))
+				}
+			}}
+			err = s.ConfirmInvocation(ctx, assignment.InvocationID, nil, &a.SessionID, &a.RunID)
+			if !checked {
+				t.Fatal("did not reach audience confirmation")
+			}
+			if change != "renew" && change != "continuous" {
+				requireCode(t, err, "audience_unconfirmed")
+			} else if err != nil {
+				t.Fatal("the same renewed grant should remain active", err)
+			}
+		})
+	}
+}
+
+func TestConfirmBoundKordWithoutAssignment(t *testing.T) {
+	ctx := t.Context()
+	s, req, calls, _, _ := protectedFixture(t)
+	s.Profiles.Services["kord"].Provider.ContextFields = []string{"scope_context", "context_observed_at"}
+	access := req.Create.AccessContext
+	access.ScopeContext = session.AccessScopeContext{
+		"actor_user_id": json.RawMessage("1"), "reader_user_ids": json.RawMessage("[1]"),
+		"agent_id": json.RawMessage(`"devkord"`), "policy_space_id": json.RawMessage(`"dm"`),
+	}
+	a, err := s.Accept(ctx, req)
+	if err != nil || calls.Load() != 1 {
+		t.Fatal("expected a grant from the test issuer", err)
+	}
+	confirm := func() error {
+		return s.ConfirmInvocation(ctx, access.InvocationID, nil, &a.SessionID, &a.RunID)
+	}
+	if err := confirm(); err != nil {
+		t.Fatal("bound Kord grant rejected", err)
+	}
+	requireCode(t, s.ConfirmInvocation(ctx, access.InvocationID, nil, nil, nil), "audience_unconfirmed")
+	requireCode(t, s.ConfirmInvocation(ctx, access.InvocationID, new(strings.Repeat("a", 64)), &a.SessionID, &a.RunID), "audience_unconfirmed")
+	otherAccess := *access
+	otherAccess.InvocationID = uuid.New()
+	req.Key, req.Create.AccessContext = uuid.New(), &otherAccess
+	other, err := s.Accept(ctx, req)
+	if err != nil || calls.Load() != 2 {
+		t.Fatal("expected a second independent grant", err)
+	}
+	requireCode(t, s.ConfirmInvocation(ctx, access.InvocationID, nil, &a.SessionID, &other.RunID), "audience_unconfirmed")
+	requireCode(t, s.ConfirmInvocation(ctx, otherAccess.InvocationID, nil, &a.SessionID, &a.RunID), "audience_unconfirmed")
+	requireCode(t, s.ConfirmInvocation(ctx, access.InvocationID, nil, &other.SessionID, &other.RunID), "audience_unconfirmed")
+	state, err := s.ServiceCredentials(ctx, a.SessionID, a.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := state.Entries["kord"]
+	for _, change := range []string{"other-service", "missing-id", "missing-scope", "missing-token", "expired", "no-context", "retained", "assignment"} {
+		t.Run(change, func(t *testing.T) {
+			changed, entry := state, original
+			service := "kord"
+			switch change {
+			case "other-service":
+				service = "other"
+			case "missing-id":
+				entry.Grant.CredentialID = ""
+			case "missing-scope":
+				entry.Grant.ScopeKey = ""
+			case "missing-token":
+				entry.Grant.AccessToken = ""
+			case "expired":
+				entry.Grant.ExpiresAt = time.Now().Add(-time.Minute)
+			case "no-context":
+				entry.Config.ContextFields = nil
+			case "retained":
+				changed.RetainedAssignment = true
+			case "assignment":
+				changed.Context.Assignment = new(json.RawMessage(`{}`))
+			}
+			changed.Entries = map[string]servicecredentials.Entry{service: entry}
+			if err := s.SaveServiceCredentials(ctx, a.SessionID, a.RunID, changed); err != nil {
+				t.Fatal(err)
+			}
+			requireCode(t, confirm(), "audience_unconfirmed")
+		})
+	}
+	if err := s.SaveServiceCredentials(ctx, a.SessionID, a.RunID, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Cancel(ctx, a.SessionID, a.RunID); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, confirm(), "audience_unconfirmed")
+	if err := s.ConfirmInvocation(ctx, otherAccess.InvocationID, nil, &other.SessionID, &other.RunID); err != nil {
+		t.Fatal("cancelling the first run affected the other grant", err)
 	}
 }
