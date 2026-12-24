@@ -18,16 +18,17 @@ func InFamily(base, name string) bool {
 
 // Select returns the selected profile and reply, or an empty profile and a catalog hint.
 func Select(items []api.Profile, base, current string, args []string) (profile, message string) {
-	return selectProfile(items, base, current, args, 0)
+	return selectProfile(items, base, current, args, false)
 }
 
-// SelectGPT limits the displayed GPT versions. Manual choices are still
-// matched against all provisioned profiles for this workflow.
-func SelectGPT(items []api.Profile, base, current string, args []string, minimumMajor int) (string, string) {
-	return selectProfile(items, base, current, args, minimumMajor)
+// SelectGPT lists participant choices. The GPT floor affects display only.
+// An exact match can still select a provisioned older GPT without naming it.
+func SelectGPT(items []api.Profile, base, current string, args []string) (string, string) {
+	return selectProfile(items, base, current, args, true)
 }
 
-func selectProfile(items []api.Profile, base, current string, args []string, minimumMajor int) (profile, message string) {
+func selectProfile(items []api.Profile, base, current string, args []string, participant bool) (profile, message string) {
+	const minimumGPTMajor = 6
 	var options []string
 	var hiddenChoice bool
 	active := "не настроена"
@@ -42,7 +43,7 @@ func selectProfile(items []api.Profile, base, current string, args []string, min
 		choice := *p.Model + " " + effort
 		hidden := false
 		model := strings.ToLower(*p.Model)
-		if minimumMajor > 0 && strings.HasPrefix(model, "gpt-") {
+		if participant && strings.HasPrefix(model, "gpt-") {
 			version := gptVersion.FindStringSubmatch(model)
 			if version == nil {
 				continue
@@ -51,7 +52,7 @@ func selectProfile(items []api.Profile, base, current string, args []string, min
 			if err != nil {
 				continue
 			}
-			hidden = major < minimumMajor
+			hidden = major < minimumGPTMajor
 		}
 		if !hidden {
 			options = append(options, choice)
@@ -67,10 +68,13 @@ func selectProfile(items []api.Profile, base, current string, args []string, min
 		}
 	}
 	if hiddenChoice {
-		return profile, "Настройка модели для новых разговоров сохранена."
+		return profile, "Модель изменится со следующего задания в этом чате."
 	}
 	if profile != "" {
-		return profile, "Для новых разговоров в этом чате установлено: " + strings.Join(args, " ")
+		if !participant {
+			return profile, "Для новых разговоров в этом чате установлено: " + strings.Join(args, " ")
+		}
+		return profile, "Со следующего задания в этом чате использую " + strings.Join(args, " ")
 	}
 	if len(options) == 0 {
 		return "", "В списке нет моделей для отображения."
