@@ -145,7 +145,7 @@ func writeJSON(path string, v any) error {
 	return writeAtomic(path, b, 0600)
 }
 
-func run(operationID, dir, script, workspace string, limit int) error {
+func run(operationID, dir, script, workspace string, limit int, skillDigest string) error {
 	if operationID == "" || dir == "" || script == "" || workspace == "" || limit < 2 {
 		return errors.New("invalid runner arguments")
 	}
@@ -165,6 +165,15 @@ func run(operationID, dir, script, workspace string, limit int) error {
 	}
 
 	output := &boundedOutput{limit: limit}
+	var manifest string
+	if skillDigest != "" {
+		raw, err := os.ReadFile(filepath.Join(dir, "skills.json"))
+		manifest = string(raw)
+		if err != nil || installSkills(filepath.Dir(workspace), manifest, skillDigest) != nil {
+			_, _ = output.Write([]byte("Skill bundle verification or installation failed."))
+			return writeResult(dir, operationID, nil, errors.New("skill refresh failed"), output)
+		}
+	}
 	cmd := exec.Command(script)
 	cmd.Dir = workspace
 	cmd.Stdout, cmd.Stderr = output, output
@@ -181,6 +190,12 @@ func run(operationID, dir, script, workspace string, limit int) error {
 		return err
 	}
 	waitErr := cmd.Wait()
+	// A service installer runs after the update. Never advertise a successful
+	// refresh if that installer replaced any approved file.
+	if waitErr == nil && manifest != "" && verifySkills(filepath.Dir(workspace), manifest) != nil {
+		_, _ = output.Write([]byte("Skill files changed during preparation."))
+		return writeResult(dir, operationID, nil, errors.New("skill verification failed"), output)
+	}
 	return writeResult(dir, operationID, cmd.ProcessState, waitErr, output)
 }
 
@@ -234,15 +249,16 @@ func writeResult(dir, operationID string, state *os.ProcessState, waitErr error,
 }
 
 func main() {
-	var operationID, dir, script, workspace string
+	var operationID, dir, script, workspace, skillDigest string
 	var limit int
 	flag.StringVar(&operationID, "operation-id", "", "hook operation UUID")
 	flag.StringVar(&dir, "operation-dir", "", "private operation directory")
 	flag.StringVar(&script, "script", "", "executable hook script")
 	flag.StringVar(&workspace, "workspace", "", "working directory")
+	flag.StringVar(&skillDigest, "skills-sha256", "", "expected skill manifest digest")
 	flag.IntVar(&limit, "max-output-bytes", 524288, "maximum retained output bytes")
 	flag.Parse()
-	if err := run(operationID, dir, script, workspace, limit); err != nil {
+	if err := run(operationID, dir, script, workspace, limit, skillDigest); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

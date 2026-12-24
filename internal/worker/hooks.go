@@ -17,6 +17,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/skills"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
@@ -206,6 +207,18 @@ func (e *Executor) launchHook(ctx context.Context, record store.SessionRecord, r
 	command := "exec " + harness.Quote(runner) + " -operation-id " + harness.Quote(h.ID.String()) +
 		" -operation-dir " + harness.Quote(dir) + " -script " + harness.Quote(script) +
 		" -workspace " + harness.Quote(*record.Workspace) + " -max-output-bytes " + strconv.Itoa(e.Store.Settings.MaxHookOutputBytes)
+	if name == "before_run" {
+		manifest, err := e.Store.Profiles.SessionSkills(record.Namespace, record.Configuration.Public)
+		if err != nil {
+			return e.failHook(ctx, run, name, hookProblem(name, "hook_environment_unavailable", "The approved skill bundle is unavailable."))
+		}
+		if manifest != "" {
+			if err := e.sandbox.Write(ctx, path.Join(dir, "skills.json"), []byte(manifest)); err != nil {
+				return err
+			}
+			command += " -skills-sha256 " + skills.Digest(manifest)
+		}
+	}
 	stream, _, err := e.sandbox.Start(ctx, command, env, *record.Workspace)
 	if stream != nil {
 		_ = stream.Close()

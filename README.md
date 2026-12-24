@@ -279,9 +279,59 @@ reverse transition and send the previous pair with the next run.
    existing session.
 
 Admission commits both scripts with the run. The worker uses the existing hook
-journal and sandbox. Frozen service installers, hook timeout, history, owner
-and access checks stay in place. The update accepts no path or install command
-outside the two pinned programs.
+journal and sandbox. A file-only update keeps the frozen service installers.
+The hook timeout, history, owner and access checks stay in place.
+
+### Refresh skills in an existing sandbox
+
+Use the same file-script transition for Telegram and Mattermost. Only use
+public skill files intended for every session with the specified binding.
+Keep credentials and private data out of the manifest. Roll out the API and
+worker together before enabling a marked connector pair.
+
+1. Prepare the exact UTF-8 manifest string. Each path is relative to
+   `~/.agents/skills`. Pin the previous file's SHA-256 or use an empty
+   string for a new file. Use the same manifest for compatible transports.
+2. Insert `# orpheus-skills-sha256=<lowercase SHA-256 of the manifest>`
+   as the second line of both scripts, ending the line with LF. Pin the
+   resulting connector hashes in the regular `file_script_updates` rule.
+3. Configure each allowed binding on both the API and worker. Use the
+   physical template of the existing session. A new template needs its own
+   binding. The example below adds a file.
+
+```toml
+[[skill_bundles]]
+namespace = "telegram/example"
+profile = "default"
+template = "codex"
+before_run_sha256 = "<marked connector installer hash>"
+after_run_sha256 = "<marked connector exporter hash>"
+manifest = '{"files":[{"path":"report/SKILL.md","previous_sha256":"","content":"---\nname: report\ndescription: Report\n---\nReport instructions\n"}]}'
+```
+
+For a simultaneous change of a selected service installer, pin both
+`previous_combined_before_run_sha256` and `combined_before_run_sha256`
+in the same bundle. These cover the full previous and proposed wrappers,
+including the selected service programs in order. Omitting both preserves
+the previous service programs. The transition never selects a service.
+To update both original and rolled-back sessions, allow each exact prior
+wrapper in a separate binding. Both bindings must name the same target
+wrapper and manifest. Also authorize each source pair in `file_script_updates`.
+
+After the previous run finishes, admission checks the route and access scope
+as usual. The hook runner checks the manifest and all predecessors before
+replacing individual files. It accepts files already at the target, so the
+next preparation can finish an interrupted installation. A conflict stops
+preparation before model input. The worker refreshes the Codex skill catalog
+in the existing workspace before the next turn. Every updated `SKILL.md`
+must appear at its exact path as an enabled skill. Supporting files do
+not require separate catalog entries. No session or database migration
+is required.
+
+For rollback, keep both bundles available and authorize a distinct marked
+return pair with the previous content and the new files' digests. Added
+files remain in place. Removing the marker cannot restore file contents.
+Keep a compatible worker while any session uses a marked pair.
 
 ### Reserve a Mattermost file script submission
 

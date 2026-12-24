@@ -20,7 +20,7 @@ func TestRunRecordsResultWithoutReexecution(t *testing.T) {
 	if err := os.WriteFile(script, []byte(content), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("operation-1", dir, script, root, 32); err != nil {
+	if err := run("operation-1", dir, script, root, 32, ""); err != nil {
 		t.Fatal(err)
 	}
 	var got result
@@ -41,7 +41,7 @@ func TestRunRecordsResultWithoutReexecution(t *testing.T) {
 	if string(output) != "hello world" {
 		t.Fatalf("unexpected output %q", output)
 	}
-	if err := run("operation-1", dir, script, root, 32); err == nil {
+	if err := run("operation-1", dir, script, root, 32, ""); err == nil {
 		t.Fatal("claimed hook operation ran again")
 	}
 	calls, err := os.ReadFile(filepath.Join(root, "calls"))
@@ -57,7 +57,7 @@ func TestRunKeepsOnlyOutputEdges(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'abcdefghijklmnopqrstuvwxyz'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("operation-2", dir, script, root, 10); err != nil {
+	if err := run("operation-2", dir, script, root, 10, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "result.json"))
@@ -121,7 +121,7 @@ func TestMissingInterpreterRecordsLaunchFailure(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/no-such-hook-interpreter\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("missing-interpreter", dir, script, root, 32); err != nil {
+	if err := run("missing-interpreter", dir, script, root, 32, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "result.json"))
@@ -145,7 +145,7 @@ func TestLargeOutputContinuesAfterLimit(t *testing.T) {
 	if err := os.WriteFile(script, []byte(content), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := run("large-output", dir, script, root, 10); err != nil {
+	if err := run("large-output", dir, script, root, 10, ""); err != nil {
 		t.Fatal(err)
 	}
 	if marker, err := os.ReadFile(filepath.Join(root, "marker")); err != nil || string(marker) != "done" {
@@ -172,7 +172,7 @@ func TestRunDoesNotWaitForBackgroundChildOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	startedAt := time.Now()
-	if err := run("background-child", dir, script, root, 32); err != nil {
+	if err := run("background-child", dir, script, root, 32, ""); err != nil {
 		t.Fatal(err)
 	}
 	child, err := os.ReadFile(filepath.Join(root, "child.pid"))

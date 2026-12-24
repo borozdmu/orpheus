@@ -905,6 +905,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 					credentials.OriginScripts = nil
 				}
 			}
+			if _, err := s.Profiles.SessionSkills(record.Namespace, record.Configuration.Public); err != nil {
+				return err
+			}
 			if !record.SlotReserved {
 				count, err := db.New(tx).CountReserved(ctx)
 				if err != nil {
