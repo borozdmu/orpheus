@@ -961,9 +961,33 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest); err != nil {
+	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest, nil, nil); err != nil {
 		t.Fatal("stored generic retained reconfirmation failed", err)
 	}
+	confirm := map[string]string{
+		"invocation_id": a.InvocationID.String(), "assignment_digest": a.Confirmation.Digest,
+		"session_id": generic.SessionID.String(), "run_id": generic.RunID.String(),
+	}
+	checkBinding := func(want int) {
+		t.Helper()
+		body, err := json.Marshal(confirm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := externalRequest(t, server, "POST", "/api/v1/agent-access/confirm", string(body), "", want)
+		if want == 200 {
+			got := decodeHTTP[map[string]string](t, raw)
+			if len(got) != 4 || got["session_id"] != confirm["session_id"] || got["run_id"] != confirm["run_id"] ||
+				got["invocation"] != confirm["invocation_id"] || got["assignment_digest"] != confirm["assignment_digest"] {
+				t.Fatal("confirmation did not bind the exact run")
+			}
+		}
+	}
+	checkBinding(200)
+	delete(confirm, "run_id")
+	checkBinding(403)
+	confirm["run_id"] = uuid.NewString()
+	checkBinding(403)
 	genericState, err := s.ServiceCredentials(t.Context(), generic.SessionID, generic.RunID)
 	if err != nil {
 		t.Fatal(err)
@@ -976,7 +1000,7 @@ func TestScheduleAdmissionRealAnchorAndPostgres(t *testing.T) {
 	if err := s.VerifyWorkerRetainedSchedule(t.Context(), generic.SessionID, generic.RunID, genericState); err == nil {
 		t.Fatal("worker refresh accepted rotated/removed enrollment")
 	}
-	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest); err == nil {
+	if err := s.ConfirmInvocation(t.Context(), a.InvocationID, &a.Confirmation.Digest, nil, nil); err == nil {
 		t.Fatal("generic retained reconfirmation accepted obsolete enrollment")
 	}
 	s.Schedule = approvedMixed

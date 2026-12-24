@@ -125,7 +125,7 @@ func TestContinuousWorkerKeepsOneTurnAndPublishesRenewals(t *testing.T) {
 	if err != nil || run.DeadlineAt != nil || r.starts != 1 || keys != 1 {
 		t.Fatal("unexpected first dispatch", err, run.DeadlineAt, r.starts, keys)
 	}
-	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest); err != nil {
+	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Usage can cross multiple session windows while a protected turn is active.
@@ -169,7 +169,7 @@ func TestContinuousWorkerKeepsOneTurnAndPublishesRenewals(t *testing.T) {
 	if err != nil || run.Status != session.Failed || run.Error == nil || run.Error.Code != "service_credentials_expired" || r.starts != 1 {
 		t.Fatal("refusal did not stop the original task", run, err)
 	}
-	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest); err == nil {
+	if err := s.ConfirmInvocation(t.Context(), task.InvocationID, &task.Confirmation.Digest, nil, nil); err == nil {
 		t.Fatal("terminal invocation confirmed")
 	}
 }

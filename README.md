@@ -196,6 +196,18 @@ locks out other writers nor changes the schema, credentials or running services.
 
 ## Service access
 
+A single `GET /api/v1/sessions/{sid}/runs/{rid}` reports `service_active`
+from the same read-only snapshot as the run. Cancellation stops new service
+work even while the worker still occupies the session. Long tasks remain
+eligible until cancellation or completion. Services require an explicit true
+value and independently authorize each requested resource.
+
+For memory access, send both `session_id` and `run_id` with `invocation_id`
+to the authenticated `POST /api/v1/agent-access/confirm`. The server matches
+the active run before and after the audience check. Require the exact identifiers
+in the response. A missing or mismatched identifier cannot confirm access.
+This uses existing credential records and requires no schema changes.
+
 Define named groups of worker ENV names in `orpheus.toml`:
 
 ```toml

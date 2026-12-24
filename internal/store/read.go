@@ -88,6 +88,7 @@ func (s *Store) Run(ctx context.Context, sid, rid uuid.UUID) (session.Run, error
 			return err
 		}
 		out = views[0]
+		out.ServiceActive = new(serviceActive(r.Status, r.CreatedAt, r.CancelRequestedAt))
 		return nil
 	})
 	return out, err
