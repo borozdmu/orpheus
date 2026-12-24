@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"strings"
 	"time"
@@ -49,7 +48,7 @@ func currentDecisionTurn(ctx context.Context, s *store.Store, sid uuid.UUID, req
 // The driver binds the exact command or patch to the native item. Do not
 // copy arbitrary arguments, file paths or text into a prompt or a receipt.
 func decisionAction(req codex.ServerRequest, raw json.RawMessage) (method, action string) {
-	if sha256.Sum256(raw) != req.ParamsSHA256 || !jsontext.Value(raw).IsValid() {
+	if sha256.Sum256(raw) != req.ParamsSHA256 || !raw.IsValid() {
 		return "", ""
 	}
 	switch req.Method {
