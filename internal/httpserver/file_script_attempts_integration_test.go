@@ -25,17 +25,9 @@ import (
 
 func claimSignedFileScripts(t *testing.T, server *httptest.Server, sid uuid.UUID, key string, body map[string]any, secret string) {
 	t.Helper()
-	access := body["access_context"].(session.AccessContext)
-	task, err := agentcontract.Decode(*access.Assignment)
-	if err != nil {
-		t.Fatal(err)
-	}
-	anchor := task.Delivery.Message
-	metadata, err := json.Marshal(map[string]any{"source": "source", "workflow": "test", "channel": "room", "root": "thread", "anchor": anchor, "trigger_post_ids": []string{anchor}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body["messages"] = []session.TextMessage{{Text: "task", ExternalKey: new("mm:v1:source:thread:" + anchor), Metadata: metadata}}
+	message := signedScriptMessage(t, body["access_context"].(session.AccessContext))
+	anchor := strings.TrimPrefix(*message.ExternalKey, "mm:v1:source:thread:")
+	body["messages"] = []session.TextMessage{message}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
@@ -236,4 +228,19 @@ func checkScriptRefusal(t *testing.T, s *store.Store, first session.Acceptance, 
 	if err != nil || !exact {
 		t.Fatal("unexpected refusal data in journal", err)
 	}
+}
+
+func signedScriptMessage(t *testing.T, access session.AccessContext) session.TextMessage {
+	t.Helper()
+	task, err := agentcontract.Decode(*access.Assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := task.Delivery.Message
+	metadata, err := json.Marshal(map[string]any{"source": "source", "workflow": "test", "channel": "room", "root": "thread", "anchor": anchor, "trigger_post_ids": []string{anchor},
+		"revision": "1:9c96d108040d6bbad9e06ed69f350cc3c3fce0730c649260852ab302d399747c", "versions": []session.RefusedVersion{{ID: anchor, EditAt: 123, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("edited")))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session.TextMessage{Text: "task", ExternalKey: new("mm:v1:source:thread:" + anchor), Metadata: metadata}
 }
