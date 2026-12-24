@@ -295,7 +295,22 @@ type FileScriptAttempt struct {
 	Reason         string    `json:"reason,omitzero"`
 }
 
+type RefusedVersion struct {
+	ID     string `json:"id"`
+	EditAt int64  `json:"edit_at"`
+	SHA256 string `json:"sha256"`
+}
+
+type ModelRefusal struct {
+	RequestKey uuid.UUID        `json:"request_key"`
+	Anchor     string           `json:"anchor"`
+	Revision   string           `json:"revision"`
+	InputHash  string           `json:"input_hash"`
+	Versions   []RefusedVersion `json:"versions"`
+}
+
 type Session struct {
+	ModelRefusals             []ModelRefusal       `json:"model_refusals,omitzero"`
 	FileScriptAttempts        *[]FileScriptAttempt `json:"file_script_attempts,omitzero"`
 	FileScriptBeforeRunSHA256 *string              `json:"file_script_before_run_sha256,omitzero"`
 	FileScriptRefresh         bool                 `json:"file_script_refresh"`

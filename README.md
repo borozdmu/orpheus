@@ -283,6 +283,19 @@ journal and sandbox. Frozen service installers, hook timeout, history, owner
 and access checks stay in place. The update accepts no path or install command
 outside the two pinned programs.
 
+### Recover a Mattermost model refusal
+
+A protected Mattermost follow-up can select a model that the existing session
+cannot use. Core records a final `incompatible_model_profile` refusal in the
+operations journal before returning HTTP 422. It creates no run and leaves
+the session's file scripts unchanged.
+
+Read `model_refusals` in the session history after a restart. Match the request
+key, thread and exact trigger versions. Use the revision and input hash to
+reconcile the original notice. The receipt contains no text or attachments.
+A later independent question can start normally. A file script reservation
+still protects its original input. Never infer a refusal from a timeout.
+
 ### Reserve a Mattermost file script submission
 
 Deploy Core before the receiver. On restart, read all sessions for the

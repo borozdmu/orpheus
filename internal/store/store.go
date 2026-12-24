@@ -238,6 +238,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	if err != nil {
 		return nil, err
 	}
+	refusals, err := modelRefusals(ctx, q, records)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range records {
 		r, ok := bySession[s.ID]
 		if !ok {
@@ -250,6 +254,7 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 		if entries, ok := attempts[s.ID]; ok {
 			out.FileScriptAttempts = &entries
 		}
+		out.ModelRefusals = refusals[s.ID]
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
 		}
@@ -578,6 +583,7 @@ type Admission struct {
 	FileScripts       *session.FileScripts
 	RetainAssignment  bool
 	reportInputDigest string
+	modelInputHash    string
 	ModelProfile      *string
 	policySession     *SessionRecord
 	inputMasked       bool
@@ -755,8 +761,13 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 	if err != nil {
 		return result, err
 	}
+	var refusalErr error
 	if input != nil && input.id != uuid.Nil {
 		defer func() {
+			if refusalErr != nil {
+				// The file claim and refusal share the same commit outcome.
+				return
+			}
 			// A transport or commit error is not proof of rejection.
 			if problem, ok := errors.AsType[*session.APIError](err); ok && problem.Status >= 400 && problem.Status < 500 {
 				var outcome json.RawMessage
@@ -880,6 +891,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
 			}
+			if err := input.checkModelRefusals(ctx, tx, a); err != nil {
+				return err
+			}
 		} else {
 			active, err := ActiveRun(ctx, tx, record.ID)
 			if err != nil {
@@ -891,9 +905,19 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
 			}
+			// Keep the original admission order. Only a signed Mattermost
+			// continuation can commit a refusal instead of the provisional run.
+			runTx := tx
+			canRecordRefusal := a.modelRefusalCandidate()
+			if canRecordRefusal {
+				runTx, err = tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+			}
 			if a.FileScripts != nil {
 				previous := record.Configuration.Public.Hooks
-				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
+				if err := refreshFileScripts(ctx, runTx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
 					return err
 				}
 				// Save only after the pinned transition and the locked pair check.
@@ -906,7 +930,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				}
 			}
 			if !record.SlotReserved {
-				count, err := db.New(tx).CountReserved(ctx)
+				count, err := db.New(runTx).CountReserved(ctx)
 				if err != nil {
 					return err
 				}
@@ -924,14 +948,32 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if envNames == nil {
 				envNames = []string{}
 			}
-			run, err = runRecord(db.New(tx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvCiphertext: token, EnvNames: envNames, EnvFrom: runEnvFrom, Services: runServices}))
+			run, err = runRecord(db.New(runTx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvCiphertext: token, EnvNames: envNames, EnvFrom: runEnvFrom, Services: runServices}))
 			if err != nil {
+				return err
+			}
+			if err := input.checkModelRefusals(ctx, runTx, a); err != nil {
 				return err
 			}
 			if a.ModelProfile != nil {
 				selection, err := config.ResolveRunModel(s.Profiles, record.Configuration, *a.ModelProfile)
 				if err != nil {
-					return err
+					if !canRecordRefusal || !incompatibleModel(err) {
+						return err
+					}
+					if rollbackErr := runTx.Rollback(ctx); rollbackErr != nil {
+						return rollbackErr
+					}
+					if saveErr := s.recordModelRefusal(ctx, tx, record, a, credentials, input); saveErr != nil {
+						return saveErr
+					}
+					refusalErr = err
+					return nil
+				}
+				if canRecordRefusal {
+					if err := runTx.Commit(ctx); err != nil {
+						return err
+					}
 				}
 				owner, err := s.sandboxOwner(*a.ModelProfile, credentials)
 				if err != nil {
@@ -1009,6 +1051,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 		})
 		return err
 	})
+	if err == nil {
+		err = refusalErr
+	}
 	return result, err
 }
 func (s *Store) Cancel(ctx context.Context, sid, rid uuid.UUID) (session.Cancellation, error) {

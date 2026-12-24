@@ -156,7 +156,11 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			}
 			actor := agentcontract.Principal{Namespace: "users", ID: "one", PrincipalID: "42"}
 			access := func(source string) session.AccessContext {
-				task := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: true, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: connector, Source: source, Chat: "room", Thread: "thread", Message: uuid.NewString()}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: channelType, Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}, Text: "task"}
+				postID := uuid.NewString()
+				if connector == "mattermost" {
+					postID = strings.ReplaceAll(postID, "-", "")[:26]
+				}
+				task := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: true, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: connector, Source: source, Chat: "room", Thread: "thread", Message: postID}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: channelType, Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}, Text: "task"}
 				if previous && issues.Load() == 0 {
 					task.ContinuousRun = false
 				}
@@ -252,6 +256,61 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 				send(path, scopeKey, body, false, 409)
 				scopeChanged.Store(false)
 				checkScriptRefusal(t, s, first, scopeKey)
+				if !previous {
+					// Fail at COMMIT, after INSERT succeeded. Only the test's
+					// private schema contains this deferred trigger.
+					if _, err := s.Pool.Exec(ctx, `
+                        CREATE FUNCTION fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+                        BEGIN RAISE EXCEPTION 'fixture commit failure'; END; $$;
+                        CREATE CONSTRAINT TRIGGER fail_receipt AFTER INSERT ON operations
+                        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                        WHEN (NEW.kind = 'mattermost_model_refusal') EXECUTE FUNCTION fail_receipt();`); err != nil {
+						t.Fatal(err)
+					}
+					g := access("source")
+					send(path, uuid.NewString(), map[string]any{"access_context": g, "messages": []session.TextMessage{signedScriptMessage(t, g)}, "model_profile": "default--removed"}, false, 503)
+					if _, err := s.Pool.Exec(ctx, "DROP TRIGGER fail_receipt ON operations"); err != nil {
+						t.Fatal(err)
+					}
+					initialView := decodeHTTP[api.Session](t, externalRequest(t, server, "GET", strings.TrimSuffix(path, "/runs"), "", "", 200))
+					if initialView.LastRunID != first.RunID || initialView.ModelRefusals == nil || len(*initialView.ModelRefusals) != 0 {
+						t.Fatal("uncommitted refusal changed history")
+					}
+					// Simulate losing the 422 at the receiver. Read the journal
+					// through a separate request before admitting fresh input.
+					for _, refresh := range []bool{false, true} {
+						grant := access("source")
+						msg := signedScriptMessage(t, grant)
+						refused := map[string]any{"access_context": grant, "messages": []session.TextMessage{msg}, "model_profile": "default--removed"}
+						id := uuid.NewString()
+						if refresh {
+							refused["file_scripts"] = change
+							claimSignedFileScripts(t, server, first.SessionID, id, refused, secret)
+						}
+						send(path, id, refused, false, 422)
+						if !refresh {
+							// Even a different key and compatible profile cannot
+							// turn the same refused post version into a run.
+							delete(refused, "model_profile")
+							send(path, uuid.NewString(), refused, false, 409)
+						}
+						expected := 1
+						if refresh {
+							expected++
+						}
+						for range 2 {
+							view := decodeHTTP[api.Session](t, externalRequest(t, server, "GET", strings.TrimSuffix(path, "/runs"), "", "", 200))
+							if view.LastRunID != first.RunID || view.FileScriptBeforeRunSha256 == nil || *view.FileScriptBeforeRunSha256 != hash(oldBefore) || view.ModelRefusals == nil || len(*view.ModelRefusals) != expected {
+								t.Fatal("missing durable refusal or partial run/script change", refresh)
+							}
+							r := (*view.ModelRefusals)[expected-1]
+							if r.RequestKey.String() != id || r.Revision != "1:9c96d108040d6bbad9e06ed69f350cc3c3fce0730c649260852ab302d399747c" || r.InputHash != hash(msg.Text) || "mm:v1:source:thread:"+r.Anchor != *msg.ExternalKey ||
+								len(r.Versions) != 1 || r.Versions[0].ID != r.Anchor || r.Versions[0].EditAt != 123 || r.Versions[0].Sha256 != hash("edited") {
+								t.Fatal("refusal was not bound to the exact post version")
+							}
+						}
+					}
+				}
 			}
 			nextAccess := access("source")
 			body["access_context"] = nextAccess
@@ -265,7 +324,11 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			}
 			if connector == "mattermost" {
 				entries := decodeHTTP[api.Session](t, externalRequest(t, server, "GET", strings.TrimSuffix(path, "/runs"), "", "", 200)).FileScriptAttempts
-				if entries == nil || len(*entries) != 5 || (*entries)[4].Status != "confirmed" || (*entries)[4].RequestKey.String() != key || (*entries)[4].Reason != nil {
+				count := 5
+				if !previous {
+					count++
+				}
+				if entries == nil || len(*entries) != count || (*entries)[count-1].Status != "confirmed" || (*entries)[count-1].RequestKey.String() != key || (*entries)[count-1].Reason != nil {
 					t.Fatal("missing failure or confirmed admission")
 				}
 			}
