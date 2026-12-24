@@ -17,9 +17,10 @@ import (
 )
 
 type FileScriptClaim struct {
-	Anchor         string   `json:"anchor"`
-	TriggerPostIDs []string `json:"trigger_post_ids"`
-	RequestSHA256  string   `json:"request_sha256"`
+	RefusalInput   *session.ModelRefusal `json:"-"`
+	Anchor         string                `json:"anchor"`
+	TriggerPostIDs []string              `json:"trigger_post_ids"`
+	RequestSHA256  string                `json:"request_sha256"`
 }
 
 type fileScriptReservation struct {
@@ -47,7 +48,7 @@ func lockScriptRoute(ctx context.Context, tx pgx.Tx, match db.MatchingFileScript
 // Only the transaction inserting the reservation may tell the connector to
 // submit. A commit error or a lost response leaves no second permission.
 func (s *Store) ClaimFileScriptAttempt(ctx context.Context, sid, key uuid.UUID, claim FileScriptClaim, digest [sha256.Size]byte, signature string) (bool, error) {
-	submit := false
+	submit, refused := false, false
 	err := s.Mutate(ctx, sid, false, func(tx pgx.Tx, record *SessionRecord) error {
 		denied := session.Problem(403, "file_script_attempt_denied", "The connector does not own this conversation.")
 		if record.fileScriptConnector() != "mattermost" {
@@ -75,7 +76,7 @@ func (s *Store) ClaimFileScriptAttempt(ctx context.Context, sid, key uuid.UUID, 
 				!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, owner, agentcontract.FileScriptAttemptPath(sid), key, digest, signature) {
 				return denied
 			}
-		} else if signature != "" {
+		} else if signature != "" || claim.RefusalInput != nil {
 			return denied
 		}
 		match := db.MatchingFileScriptAttemptsParams{Namespace: *record.Namespace, ExternalKey: *record.ExternalKey, RequestKey: key.String(), TriggerIds: claim.TriggerPostIDs}
@@ -90,11 +91,38 @@ func (s *Store) ClaimFileScriptAttempt(ctx context.Context, sid, key uuid.UUID, 
 		if err != nil || accepted {
 			return err
 		}
+		if r := claim.RefusalInput; r != nil {
+			invalid := session.Problem(422, "invalid_file_script_attempt", "Invalid Mattermost skill input.")
+			if r.RequestKey != key || r.Anchor != claim.Anchor || r.Reason != "" || !strings.Contains(r.Revision, ":skills:") || len(r.Versions) != len(claim.TriggerPostIDs) || !validModelRefusal(*r) {
+				return invalid
+			}
+			for i, v := range r.Versions {
+				if v.ID != claim.TriggerPostIDs[i] {
+					return invalid
+				}
+			}
+			rows, err := q.MatchingModelRefusals(ctx, db.MatchingModelRefusalsParams{Namespace: match.Namespace, ExternalKey: match.ExternalKey, TriggerIds: match.TriggerIds})
+			if err != nil {
+				return err
+			}
+			if err := (&scriptInput{match: match}).checkRefusedVersions(*r, rows); err != nil {
+				return err
+			}
+		}
 		if !last.Status.Terminal() {
 			return session.Problem(409, "session_busy", "Session already has an unfinished run.")
 		}
 		if !record.AllowMultipleRuns || record.SandboxState == "deleted" || record.SandboxState == "deleting" || record.SandboxState == "unavailable" {
-			return attemptConflict()
+			if claim.RefusalInput == nil {
+				return attemptConflict()
+			}
+			r := *claim.RefusalInput
+			r.Reason = "file_script_attempt_conflict"
+			if err := insertModelRefusal(ctx, q, sid, r); err != nil {
+				return err
+			}
+			refused = true
+			return nil
 		}
 		raw, err := json.Marshal(reservation)
 		if err != nil {
@@ -104,6 +132,9 @@ func (s *Store) ClaimFileScriptAttempt(ctx context.Context, sid, key uuid.UUID, 
 		submit = err == nil
 		return err
 	})
+	if refused && err == nil {
+		return false, attemptConflict()
+	}
 	return submit && err == nil, err
 }
 
@@ -186,10 +217,7 @@ func (a Admission) scriptInput(ctx context.Context, q db.DBTX) (*scriptInput, er
 	}
 	check := &scriptInput{match: match}
 	if a.FileScripts == nil {
-		if len(rows) != 0 {
-			return nil, attemptConflict()
-		}
-		return check, nil
+		return check, check.verifyPriorAttempts(ctx, q, a, rows)
 	}
 	var r fileScriptReservation
 	if len(rows) != 1 || rows[0].SessionID != a.SessionID || rows[0].Status != "pending" ||
@@ -224,8 +252,68 @@ func (c *scriptInput) transition(ctx context.Context, q db.DBTX, sid uuid.UUID, 
 	return nil
 }
 
+// A failed reservation alone is ambiguous. Only an exact, durable refusal
+// permits an edited post to enter a replacement session. Admission also
+// reconciles every version under the route lock before creating work.
+func (c *scriptInput) verifyPriorAttempts(ctx context.Context, q db.DBTX, a Admission, rows []db.Operation) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if a.Create == nil || !a.RetainAssignment || a.AccessContext == nil || a.AccessContext.Assignment == nil {
+		return attemptConflict()
+	}
+	current, err := a.modelReceipt(c.match)
+	if err != nil {
+		return err
+	}
+	// Use the same version identity as every other refusal. A timestamp
+	// alone cannot establish that the previously rejected post is unchanged.
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		if row.Status != "failed" {
+			return attemptConflict()
+		}
+		ids[i] = row.SessionID
+	}
+	receipts, err := db.New(q).ModelRefusals(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var prior fileScriptReservation
+		if json.Unmarshal(row.Parameters, &prior) != nil || !prior.valid() || prior.Key == a.Key {
+			return attemptConflict()
+		}
+		confirmed := false
+		for _, receipt := range receipts {
+			if receipt.SessionID != row.SessionID {
+				continue
+			}
+			r, err := decodeModelRefusal(receipt.Parameters)
+			if err != nil {
+				return err
+			}
+			if r.RequestKey != prior.Key || r.Reason != "session_unavailable" || r.Anchor != prior.Anchor {
+				continue
+			}
+			if !slices.EqualFunc(prior.TriggerPostIDs, r.Versions, func(id string, v session.RefusedVersion) bool { return id == v.ID }) {
+				return attemptConflict()
+			}
+			if err := c.checkRefusedVersions(current, []json.RawMessage{receipt.Parameters}); err != nil {
+				return err
+			}
+			confirmed = true
+			break
+		}
+		if !confirmed {
+			return attemptConflict()
+		}
+	}
+	return nil
+}
+
 // Called with the session locked, before inserting the new run.
-func (c *scriptInput) verify(ctx context.Context, tx pgx.Tx, sid uuid.UUID) error {
+func (c *scriptInput) verify(ctx context.Context, tx pgx.Tx, sid uuid.UUID, a Admission) error {
 	if err := lockScriptRoute(ctx, tx, c.match); err != nil {
 		return err
 	}
@@ -234,10 +322,7 @@ func (c *scriptInput) verify(ctx context.Context, tx pgx.Tx, sid uuid.UUID) erro
 		if err != nil {
 			return err
 		}
-		if len(rows) != 0 {
-			return attemptConflict()
-		}
-		return nil
+		return c.verifyPriorAttempts(ctx, tx, a, rows)
 	}
 	last, err := db.New(tx).LastSessionRun(ctx, sid)
 	if err != nil {

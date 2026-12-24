@@ -238,6 +238,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	if err != nil {
 		return nil, err
 	}
+	refusals, err := modelRefusals(ctx, q, records)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range records {
 		r, ok := bySession[s.ID]
 		if !ok {
@@ -250,6 +254,7 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 		if entries, ok := attempts[s.ID]; ok {
 			out.FileScriptAttempts = &entries
 		}
+		out.ModelRefusals = refusals[s.ID]
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
 		}
@@ -578,6 +583,7 @@ type Admission struct {
 	FileScripts       *session.FileScripts
 	RetainAssignment  bool
 	reportInputDigest string
+	modelInputHash    string
 	ModelProfile      *string
 	policySession     *SessionRecord
 	inputMasked       bool
@@ -755,8 +761,13 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 	if err != nil {
 		return result, err
 	}
+	var refusalErr error
 	if input != nil && input.id != uuid.Nil {
 		defer func() {
+			if refusalErr != nil {
+				// The file claim and refusal share the same commit outcome.
+				return
+			}
 			// A transport or commit error is not proof of rejection.
 			if problem, ok := errors.AsType[*session.APIError](err); ok && problem.Status >= 400 && problem.Status < 500 {
 				var outcome json.RawMessage
@@ -844,7 +855,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			}
 		}
 		if input != nil {
-			if err := input.verify(ctx, tx, record.ID); err != nil {
+			if err := input.verify(ctx, tx, record.ID, a); err != nil {
 				return err
 			}
 		}
@@ -861,7 +872,21 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			return session.Problem(409, "multiple_runs_not_allowed", "This session allows only one run. Create a new session for another run, or set allow_multiple_runs=true when creating a session that must support continuation.")
 		}
 		if a.RunID == uuid.Nil && (record.SandboxState == "unavailable" || record.SandboxState == "deleting" || record.SandboxState == "deleted") {
-			return session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
+			problem := session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
+			if !a.skillRefusalCandidate() || input == nil || input.id == uuid.Nil {
+				return problem
+			}
+			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
+				return err
+			}
+			if err := input.checkModelRefusals(ctx, tx, a); err != nil {
+				return err
+			}
+			if err := s.recordModelRefusal(ctx, tx, record, a, credentials, input, "session_unavailable"); err != nil {
+				return err
+			}
+			refusalErr = problem
+			return nil
 		}
 		var run RunRecord
 		// A new assignment needs its own confirmed renewal mode even in an
@@ -880,6 +905,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
 			}
+			if err := input.checkModelRefusals(ctx, tx, a); err != nil {
+				return err
+			}
 		} else {
 			active, err := ActiveRun(ctx, tx, record.ID)
 			if err != nil {
@@ -891,9 +919,19 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
 				return err
 			}
+			// Keep the original admission order. Only a signed Mattermost
+			// continuation can commit a refusal instead of the provisional run.
+			runTx := tx
+			canRecordRefusal := a.modelRefusalCandidate()
+			if canRecordRefusal {
+				runTx, err = tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+			}
 			if a.FileScripts != nil {
 				previous := record.Configuration.Public.Hooks
-				if err := refreshFileScripts(ctx, tx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
+				if err := refreshFileScripts(ctx, runTx, &record, a.policySession.Configuration.Public.Hooks, hooks); err != nil {
 					return err
 				}
 				// Save only after the pinned transition and the locked pair check.
@@ -906,7 +944,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				}
 			}
 			if !record.SlotReserved {
-				count, err := db.New(tx).CountReserved(ctx)
+				count, err := db.New(runTx).CountReserved(ctx)
 				if err != nil {
 					return err
 				}
@@ -924,14 +962,32 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if envNames == nil {
 				envNames = []string{}
 			}
-			run, err = runRecord(db.New(tx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvCiphertext: token, EnvNames: envNames, EnvFrom: runEnvFrom, Services: runServices}))
+			run, err = runRecord(db.New(runTx).CreateRun(ctx, db.CreateRunParams{InputFingerprint: a.InputFingerprint, ID: runID, SessionID: record.ID, Number: record.NextRunNumber, EnvCiphertext: token, EnvNames: envNames, EnvFrom: runEnvFrom, Services: runServices}))
 			if err != nil {
+				return err
+			}
+			if err := input.checkModelRefusals(ctx, runTx, a); err != nil {
 				return err
 			}
 			if a.ModelProfile != nil {
 				selection, err := config.ResolveRunModel(s.Profiles, record.Configuration, *a.ModelProfile)
 				if err != nil {
-					return err
+					if !canRecordRefusal || !incompatibleModel(err) {
+						return err
+					}
+					if rollbackErr := runTx.Rollback(ctx); rollbackErr != nil {
+						return rollbackErr
+					}
+					if saveErr := s.recordModelRefusal(ctx, tx, record, a, credentials, input, ""); saveErr != nil {
+						return saveErr
+					}
+					refusalErr = err
+					return nil
+				}
+				if canRecordRefusal {
+					if err := runTx.Commit(ctx); err != nil {
+						return err
+					}
 				}
 				owner, err := s.sandboxOwner(*a.ModelProfile, credentials)
 				if err != nil {
@@ -1009,6 +1065,9 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 		})
 		return err
 	})
+	if err == nil {
+		err = refusalErr
+	}
 	return result, err
 }
 func (s *Store) Cancel(ctx context.Context, sid, rid uuid.UUID) (session.Cancellation, error) {
