@@ -53,6 +53,13 @@ func (d *Driver) StateDir(ctx context.Context) (string, error) {
 	}
 	return home, nil
 }
+func approvalPolicy(ctx context.Context) string {
+	if decisionHandler(ctx) != nil {
+		return "on-request"
+	}
+	return "never"
+}
+
 func (d *Driver) Launch(ctx context.Context, env map[string]string, cwd string, source session.Credentials) (int, error) {
 	custom := source.Mode == "api_key" && source.BaseURL != ""
 	if custom {
@@ -76,7 +83,7 @@ func (d *Driver) Launch(ctx context.Context, env map[string]string, cwd string, 
 	var command strings.Builder
 	command.WriteString("exec codex")
 	options := []string{
-		`approval_policy="never"`,
+		`approval_policy="` + approvalPolicy(ctx) + `"`,
 		`sandbox_mode="danger-full-access"`,
 	}
 	if !custom {
@@ -155,7 +162,7 @@ func (d *Driver) readAccountLimitsResponse(ctx context.Context) (json.RawMessage
 	return raw, nil
 }
 func (d *Driver) OpenContext(ctx context.Context, agent session.AgentConfiguration, cwd string, id *string) (harness.Context, error) {
-	params := map[string]any{"model": agent.Model, "cwd": cwd, "approvalPolicy": "never", "sandbox": "danger-full-access"}
+	params := map[string]any{"model": agent.Model, "cwd": cwd, "approvalPolicy": approvalPolicy(ctx), "sandbox": "danger-full-access"}
 	if agent.Instructions != "" {
 		params["developerInstructions"] = agent.Instructions
 	}
@@ -221,6 +228,12 @@ func (d *Driver) Start(ctx context.Context, agent session.AgentConfiguration, th
 		Turn NativeTurn `json:"turn"`
 	}
 	params := map[string]any{"threadId": thread, "input": []map[string]string{{"type": "text", "text": texts[len(texts)-1]}}}
+	// An initialized process can be attached without another thread/resume.
+	// A later tick uses a new context. The decision handler belongs to
+	// the attached stream and revalidates the live turn for each operation.
+	if d.rpc.decisions != nil {
+		params["approvalPolicy"] = "on-request"
+	}
 	if agent.Model != "" {
 		params["model"] = agent.Model
 	}
@@ -259,6 +272,9 @@ func (d *Driver) Steer(ctx context.Context, thread, turn, text string) error {
 	return d.rpc.Call(ctx, "turn/steer", map[string]any{"threadId": thread, "expectedTurnId": turn, "input": []map[string]string{{"type": "text", "text": text}}}, nil)
 }
 func (d *Driver) Interrupt(ctx context.Context, thread, turn string) error {
+	if d.rpc.decisions != nil {
+		d.rpc.decisions.finishTurn(decisionTurn{thread, turn})
+	}
 	return d.rpc.Call(ctx, "turn/interrupt", map[string]string{"threadId": thread, "turnId": turn}, nil)
 }
 func (d *Driver) Close() error { return d.rpc.Close() }
@@ -292,6 +308,9 @@ func (d *Driver) mergeRecovered() {
 func (d *Driver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
 	snapshot, err := d.snapshot(ctx, thread, path, offset)
 	if err == nil {
+		if d.rpc.decisions != nil {
+			d.rpc.decisions.reconcile(thread, snapshot.Turns)
+		}
 		snapshot.Usage = slices.Clone(d.usage)
 		// Journal-only history may have no thread ID. It can still project
 		// earlier results but cannot authorize a new model turn.

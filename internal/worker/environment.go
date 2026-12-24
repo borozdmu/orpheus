@@ -180,6 +180,7 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 	if repair && process != nil {
 		return e.sandbox.Kill(ctx, process.PID)
 	}
+	ctx = e.decisionContext(ctx, record, run)
 	driver := e.NewDriver(e.sandbox)
 	adopted := false
 	var unregisterLimits func()

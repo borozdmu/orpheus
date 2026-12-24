@@ -60,7 +60,9 @@ type sourceCheck struct {
 }
 
 // Provider's existing check_assignment contract hashes sorted, ASCII-escaped JSON.
-func (c sourceCheck) digest() string {
+func (c sourceCheck) digest() string { return checkDigest(c) }
+
+func checkDigest(c any) string {
 	var b bytes.Buffer
 	encoder := json.NewEncoder(&b)
 	encoder.SetEscapeHTML(false)
@@ -99,28 +101,43 @@ func (c Client) CheckSourceRead(ctx context.Context, entry Entry, access session
 		return false, denied
 	}
 	check := sourceCheck{"mcp_source_read", r.Source, r.Revision}
-	// The issuer resolves the stored grant and audits this specific transfer.
+	return c.checkAssignment(ctx, entry, r.Request, r.Invocation, r.Assignment, check, denied, nil)
+}
+
+// checkAssignment sends a single resource decision to the issuer. The issuer
+// must echo the identity of this request and the digest of the exact check.
+func (c Client) checkAssignment(ctx context.Context, entry Entry, request, invocation uuid.UUID, assignment string, check any, denied error, description *string) (bool, error) {
 	raw, err := c.request(ctx, entry.Config, map[string]any{
-		"operation": "check_assignment", "service": "kord", "request_id": r.Request,
-		"invocation_id": r.Invocation, "credential_id": entry.Grant.CredentialID,
-		"assignment_digest": r.Assignment, "check": check,
+		"operation": "check_assignment", "service": "kord", "request_id": request,
+		"invocation_id": invocation, "credential_id": entry.Grant.CredentialID,
+		"assignment_digest": assignment, "check": check,
 	})
 	if err != nil {
 		return false, err
 	}
 	var result struct {
-		Request    uuid.UUID `json:"request_id"`
-		Invocation uuid.UUID `json:"invocation_id"`
-		Assignment string    `json:"assignment_digest"`
-		Check      string    `json:"check_sha256"`
-		Allowed    *bool     `json:"allowed"`
+		Request     uuid.UUID `json:"request_id"`
+		Invocation  uuid.UUID `json:"invocation_id"`
+		Assignment  string    `json:"assignment_digest"`
+		Check       string    `json:"check_sha256"`
+		Allowed     *bool     `json:"allowed"`
+		Description *string   `json:"description,omitempty"`
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if d.Decode(&result) != nil || !errors.Is(d.Decode(new(any)), io.EOF) || result.Allowed == nil ||
-		result.Request != r.Request || result.Invocation != r.Invocation || result.Assignment != r.Assignment ||
-		result.Check != check.digest() {
+		result.Request != request || result.Invocation != invocation || result.Assignment != assignment ||
+		result.Check != checkDigest(check) {
 		return false, denied
+	}
+	if description == nil && result.Description != nil {
+		return false, denied
+	}
+	if description != nil && *result.Allowed {
+		if result.Description == nil || !validText(*result.Description, len(raw)) || strings.TrimSpace(*result.Description) == "" {
+			return false, denied
+		}
+		*description = *result.Description
 	}
 	return *result.Allowed, nil
 }

@@ -1451,6 +1451,35 @@ type CreateSession struct {
 	Services *ServiceCodes `json:"services,omitempty"`
 }
 
+// DecisionRequest defines model for DecisionRequest.
+type DecisionRequest struct {
+	Actor struct {
+		ID          string `json:"id"`
+		Namespace   string `json:"namespace"`
+		PrincipalID string `json:"principal_id"`
+	} `json:"actor"`
+	AssignmentDigest string             `json:"assignment_digest"`
+	Decision         string             `json:"decision"`
+	InvocationID     openapi_types.UUID `json:"invocation_id"`
+	QuestionID       openapi_types.UUID `json:"question_id"`
+	RequestID        openapi_types.UUID `json:"request_id"`
+	Route            struct {
+		Chat      string `json:"chat"`
+		Connector string `json:"connector"`
+		Message   string `json:"message"`
+		Source    string `json:"source"`
+		Thread    string `json:"thread"`
+	} `json:"route"`
+	Signature string `json:"signature"`
+}
+
+// DecisionResponse defines model for DecisionResponse.
+type DecisionResponse struct {
+	InvocationID openapi_types.UUID `json:"invocation_id"`
+	RequestID    openapi_types.UUID `json:"request_id"`
+	Requests     []PendingDecision  `json:"requests"`
+}
+
 // DeliveryAttempt Latest native delivery attempt for one immutable response part. A sending or uncertain result is not permission to retry.
 type DeliveryAttempt struct {
 	AttemptID openapi_types.UUID    `json:"attempt_id"`
@@ -1736,6 +1765,12 @@ type MessageItem struct {
 
 // MessageItemType defines model for MessageItem.Type.
 type MessageItemType string
+
+// PendingDecision defines model for PendingDecision.
+type PendingDecision struct {
+	Action string             `json:"action"`
+	ID     openapi_types.UUID `json:"id"`
+}
 
 // Position defines model for Position.
 type Position struct {
@@ -2332,6 +2367,12 @@ type ConfirmAgentAccessJSONRequestBody ConfirmAgentAccessJSONBody
 
 // CloseReportJobJSONRequestBody defines body for CloseReportJob for application/json ContentType.
 type CloseReportJobJSONRequestBody CloseReportJobJSONBody
+
+// ListAssignmentRequestsJSONRequestBody defines body for ListAssignmentRequests for application/json ContentType.
+type ListAssignmentRequestsJSONRequestBody = DecisionRequest
+
+// ReplyAssignmentRequestJSONRequestBody defines body for ReplyAssignmentRequest for application/json ContentType.
+type ReplyAssignmentRequestJSONRequestBody = DecisionRequest
 
 // CheckAssignmentSourceReadJSONRequestBody defines body for CheckAssignmentSourceRead for application/json ContentType.
 type CheckAssignmentSourceReadJSONRequestBody CheckAssignmentSourceReadJSONBody
@@ -2995,6 +3036,34 @@ type ClientInterface interface {
 	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
 	CloseReportJob(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListAssignmentRequestsWithBody List requests awaiting the original author’s decision
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+	ListAssignmentRequestsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListAssignmentRequests List requests awaiting the original author’s decision
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+	ListAssignmentRequests(ctx context.Context, body ListAssignmentRequestsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplyAssignmentRequestWithBody Record the original author’s decision for a single operation
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+	ReplyAssignmentRequestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ReplyAssignmentRequest Record the original author’s decision for a single operation
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+	ReplyAssignmentRequest(ctx context.Context, body ReplyAssignmentRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// CheckAssignmentSourceReadWithBody Check a current source permission for a connector-owned artifact
 	//
 	// Takes any type of body and a specified content type.
@@ -3273,6 +3342,74 @@ func (c *Client) CloseReportJobWithBody(ctx context.Context, contentType string,
 // Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
 func (c *Client) CloseReportJob(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCloseReportJobRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListAssignmentRequestsWithBody List requests awaiting the original author’s decision
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+func (c *Client) ListAssignmentRequestsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAssignmentRequestsRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListAssignmentRequests List requests awaiting the original author’s decision
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+func (c *Client) ListAssignmentRequests(ctx context.Context, body ListAssignmentRequestsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListAssignmentRequestsRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplyAssignmentRequestWithBody Record the original author’s decision for a single operation
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+func (c *Client) ReplyAssignmentRequestWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplyAssignmentRequestRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ReplyAssignmentRequest Record the original author’s decision for a single operation
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+func (c *Client) ReplyAssignmentRequest(ctx context.Context, body ReplyAssignmentRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewReplyAssignmentRequestRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3873,6 +4010,86 @@ func NewCloseReportJobRequestWithBody(server string, contentType string, body io
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/agent-access/report-job/close")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListAssignmentRequestsRequest calls the generic ListAssignmentRequests builder with application/json body
+func NewListAssignmentRequestsRequest(server string, body ListAssignmentRequestsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewListAssignmentRequestsRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewListAssignmentRequestsRequestWithBody constructs an http.Request for the ListAssignmentRequests method, with any body, and a specified content type
+func NewListAssignmentRequestsRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/agent-access/requests")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReplyAssignmentRequestRequest calls the generic ReplyAssignmentRequest builder with application/json body
+func NewReplyAssignmentRequestRequest(server string, body ReplyAssignmentRequestJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewReplyAssignmentRequestRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewReplyAssignmentRequestRequestWithBody constructs an http.Request for the ReplyAssignmentRequest method, with any body, and a specified content type
+func NewReplyAssignmentRequestRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/agent-access/requests/reply")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -5627,6 +5844,34 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /api/v1/agent-access/report-job/close (the `CloseReportJob` operationId).
 	CloseReportJobWithResponse(ctx context.Context, body CloseReportJobJSONRequestBody, reqEditors ...RequestEditorFn) (*CloseReportJobHTTPResponse, error)
 
+	// ListAssignmentRequestsWithBodyWithResponse List requests awaiting the original author’s decision
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+	ListAssignmentRequestsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ListAssignmentRequestsHTTPResponse, error)
+
+	// ListAssignmentRequestsWithResponse List requests awaiting the original author’s decision
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+	ListAssignmentRequestsWithResponse(ctx context.Context, body ListAssignmentRequestsJSONRequestBody, reqEditors ...RequestEditorFn) (*ListAssignmentRequestsHTTPResponse, error)
+
+	// ReplyAssignmentRequestWithBodyWithResponse Record the original author’s decision for a single operation
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+	ReplyAssignmentRequestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplyAssignmentRequestHTTPResponse, error)
+
+	// ReplyAssignmentRequestWithResponse Record the original author’s decision for a single operation
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+	ReplyAssignmentRequestWithResponse(ctx context.Context, body ReplyAssignmentRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplyAssignmentRequestHTTPResponse, error)
+
 	// CheckAssignmentSourceReadWithBodyWithResponse Check a current source permission for a connector-owned artifact
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -6029,6 +6274,102 @@ func (r CloseReportJobHTTPResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r CloseReportJobHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListAssignmentRequestsHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DecisionResponse
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListAssignmentRequestsHTTPResponse) GetJSON200() *DecisionResponse {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r ListAssignmentRequestsHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ListAssignmentRequestsHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListAssignmentRequestsHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListAssignmentRequestsHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListAssignmentRequestsHTTPResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ReplyAssignmentRequestHTTPResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *DecisionResponse
+	// JSONDefault the response for an HTTP default `application/json` response
+	JSONDefault *ErrorResponse
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ReplyAssignmentRequestHTTPResponse) GetJSON200() *DecisionResponse {
+	return r.JSON200
+}
+
+// GetJSONDefault returns the response for an HTTP default `application/json` response
+func (r ReplyAssignmentRequestHTTPResponse) GetJSONDefault() *ErrorResponse {
+	return r.JSONDefault
+}
+
+// GetBody returns the raw response body bytes
+func (r ReplyAssignmentRequestHTTPResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ReplyAssignmentRequestHTTPResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ReplyAssignmentRequestHTTPResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ReplyAssignmentRequestHTTPResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -7980,6 +8321,58 @@ func (c *ClientWithResponses) CloseReportJobWithResponse(ctx context.Context, bo
 	return ParseCloseReportJobHTTPResponse(rsp)
 }
 
+// ListAssignmentRequestsWithBodyWithResponse List requests awaiting the original author’s decision
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+func (c *ClientWithResponses) ListAssignmentRequestsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ListAssignmentRequestsHTTPResponse, error) {
+	rsp, err := c.ListAssignmentRequestsWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListAssignmentRequestsHTTPResponse(rsp)
+}
+
+// ListAssignmentRequestsWithResponse List requests awaiting the original author’s decision
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/requests (the `ListAssignmentRequests` operationId).
+func (c *ClientWithResponses) ListAssignmentRequestsWithResponse(ctx context.Context, body ListAssignmentRequestsJSONRequestBody, reqEditors ...RequestEditorFn) (*ListAssignmentRequestsHTTPResponse, error) {
+	rsp, err := c.ListAssignmentRequests(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListAssignmentRequestsHTTPResponse(rsp)
+}
+
+// ReplyAssignmentRequestWithBodyWithResponse Record the original author’s decision for a single operation
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+func (c *ClientWithResponses) ReplyAssignmentRequestWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ReplyAssignmentRequestHTTPResponse, error) {
+	rsp, err := c.ReplyAssignmentRequestWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplyAssignmentRequestHTTPResponse(rsp)
+}
+
+// ReplyAssignmentRequestWithResponse Record the original author’s decision for a single operation
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /api/v1/agent-access/requests/reply (the `ReplyAssignmentRequest` operationId).
+func (c *ClientWithResponses) ReplyAssignmentRequestWithResponse(ctx context.Context, body ReplyAssignmentRequestJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplyAssignmentRequestHTTPResponse, error) {
+	rsp, err := c.ReplyAssignmentRequest(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseReplyAssignmentRequestHTTPResponse(rsp)
+}
+
 // CheckAssignmentSourceReadWithBodyWithResponse Check a current source permission for a connector-owned artifact
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -8496,6 +8889,72 @@ func ParseCloseReportJobHTTPResponse(rsp *http.Response) (*CloseReportJobHTTPRes
 			JobID         openapi_types.UUID `json:"job_id"`
 			RequestID     openapi_types.UUID `json:"request_id"`
 		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListAssignmentRequestsHTTPResponse parses an HTTP response from a ListAssignmentRequestsWithResponse call
+func ParseListAssignmentRequestsHTTPResponse(rsp *http.Response) (*ListAssignmentRequestsHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListAssignmentRequestsHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DecisionResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSONDefault = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseReplyAssignmentRequestHTTPResponse parses an HTTP response from a ReplyAssignmentRequestWithResponse call
+func ParseReplyAssignmentRequestHTTPResponse(rsp *http.Response) (*ReplyAssignmentRequestHTTPResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ReplyAssignmentRequestHTTPResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest DecisionResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
