@@ -1353,6 +1353,8 @@ components:
             additionalProperties: false
             required: [anchor, trigger_post_ids, request_sha256]
             properties:
+                refusal_input:
+                    $ref: '#/components/schemas/ModelRefusal'
                 anchor: {type: string, minLength: 1}
                 trigger_post_ids:
                     type: array
@@ -1401,6 +1403,10 @@ components:
             additionalProperties: false
             required: [request_key, anchor, revision, input_hash, versions]
             properties:
+                reason:
+                    description: Set by Core only for failed skill updates. Omitted on claims and incompatible model refusals.
+                    type: string
+                    pattern: '^(session_unavailable|file_script_attempt_conflict)$'
                 request_key: {type: string, format: uuid}
                 anchor: {type: string, minLength: 1}
                 revision: {type: string, minLength: 1}
@@ -1412,7 +1418,7 @@ components:
         Session:
             properties:
                 model_refusals:
-                    description: Final incompatible model refusals for exact Mattermost input versions. Reconcile notices without resubmitting this input.
+                    description: Final model and skill update refusals for exact Mattermost input versions. Reconcile notices without resubmitting this input.
                     type: array
                     items: {$ref: '#/components/schemas/ModelRefusal'}
                 file_script_attempts:

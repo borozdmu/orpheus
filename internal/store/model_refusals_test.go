@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -73,6 +74,61 @@ func TestModelRefusalReceipt(t *testing.T) {
 	}
 }
 
+func TestModelRefusalRevision(t *testing.T) {
+	a, input := modelFixture()
+	base, err := a.modelReceipt(input.match)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("ab", 32)
+	suffix := ":skills:" + digest
+	bundled := base.Revision + suffix
+	for _, tc := range []struct {
+		name, revision string
+		valid          bool
+	}{
+		{"original", base.Revision, true},
+		{"with bundle", bundled, true},
+		{"longest token with bundle", strings.Repeat("x", 128) + ":" + digest + suffix, true},
+		{"oversized token", strings.Repeat("x", 129) + ":" + digest + suffix, false},
+		{"free text token", "private text:" + digest + suffix, false},
+		{"missing workflow hash", "workflow" + suffix, false},
+		{"short workflow hash", "workflow:" + digest[1:] + suffix, false},
+		{"wrong marker", base.Revision + ":skill:" + digest, false},
+		{"missing bundle hash", base.Revision + ":skills:", false},
+		{"short bundle hash", bundled[:len(bundled)-1], false},
+		{"long bundle hash", bundled + "0", false},
+		{"uppercase hash", base.Revision + ":skills:" + strings.ToUpper(digest), false},
+		{"non-hex hash", base.Revision + ":skills:g" + digest[1:], false},
+		{"second bundle", bundled + suffix, false},
+		{"trailing text", bundled + ":private", false},
+		{"trailing newline", bundled + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, input := modelFixture()
+			a.Messages[1].Metadata = json.RawMessage(strings.Replace(modelEnvelope, fmt.Sprintf("%q", base.Revision), fmt.Sprintf("%q", tc.revision), 1))
+			want := base
+			want.RequestKey, want.Revision = a.Key, tc.revision
+			got, err := a.modelReceipt(input.match)
+			if (err == nil) != tc.valid || tc.valid && !reflect.DeepEqual(got, want) {
+				t.Errorf("modelReceipt returned %v, want valid=%t and unchanged receipt", err, tc.valid)
+			}
+			if err != nil {
+				// Exercise stored data independently even when admission rejects it.
+				got = want
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := decodeModelRefusal(raw)
+			if (err == nil) != tc.valid || tc.valid && !reflect.DeepEqual(read, want) {
+				t.Errorf("decodeModelRefusal returned %v, want valid=%t and unchanged receipt", err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestModelRefusalInvalidMetadata(t *testing.T) {
 	for name, replace := range map[string][2]string{
 		"missing edit time":     {`"edit_at":123,`, ""},
@@ -120,6 +176,15 @@ func TestModelRefusalReplay(t *testing.T) {
 	}
 	check(true)
 	a.Key, a.SessionID, a.ModelProfile = uuid.New(), uuid.New(), nil
+	// Adding or rolling back a bundle does not make the refused posts new.
+	bundled := receipt.Revision + ":skills:" + strings.Repeat("ab", 32)
+	a.Messages[1].Metadata = json.RawMessage(strings.Replace(modelEnvelope, receipt.Revision, bundled, 1))
+	check(true)
+	original := prior
+	prior = json.RawMessage(strings.Replace(string(prior), receipt.Revision, bundled, 1))
+	a.Messages[1].Metadata = json.RawMessage(modelEnvelope)
+	check(true)
+	prior = original
 	a.Messages[1].Metadata = json.RawMessage(strings.Replace(modelEnvelope, "mark-shared-d659dd5bf87a9ccc-mattermost-public", "1", 1))
 	check(true)
 	// Editing only one post still leaves another refused version in the batch.

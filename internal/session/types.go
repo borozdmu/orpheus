@@ -302,6 +302,7 @@ type RefusedVersion struct {
 }
 
 type ModelRefusal struct {
+	Reason     string           `json:"reason,omitempty"`
 	RequestKey uuid.UUID        `json:"request_key"`
 	Anchor     string           `json:"anchor"`
 	Revision   string           `json:"revision"`

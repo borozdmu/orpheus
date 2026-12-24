@@ -8,6 +8,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,12 @@ import (
 func (a Admission) modelRefusalCandidate() bool {
 	return a.Create == nil && a.RunID == uuid.Nil && a.ModelProfile != nil &&
 		a.RetainAssignment && a.policySession.fileScriptConnector() == "mattermost"
+}
+
+func (a Admission) skillRefusalCandidate() bool {
+	return a.Create == nil && a.RunID == uuid.Nil && a.FileScripts != nil && a.RetainAssignment &&
+		a.AccessContext != nil && a.AccessContext.Assignment != nil && a.policySession.fileScriptConnector() == "mattermost" &&
+		strings.Contains(a.FileScripts.BeforeRun, "\n# orpheus-skills-sha256=")
 }
 
 func incompatibleModel(err error) bool {
@@ -38,8 +45,8 @@ func modelInputHash(messages []session.TextMessage) string {
 
 var (
 	mattermostPostID = regexp.MustCompile(`^[a-z0-9]{26}$`)
-	// Workflow revision token and the receiver's semantic configuration digest.
-	mattermostRevision = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}:[0-9a-f]{64}$`)
+	// Workflow token, semantic configuration digest and optional skill bundle digest.
+	mattermostRevision = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}:[0-9a-f]{64}(?::skills:[0-9a-f]{64})?$`)
 )
 
 // Parse only the routing and version fields. Context posts, files, authors and
@@ -93,16 +100,31 @@ func (a Admission) modelReceipt(match db.MatchingFileScriptAttemptsParams) (sess
 
 func decodeModelRefusal(raw json.RawMessage) (session.ModelRefusal, error) {
 	var r session.ModelRefusal
-	if json.Unmarshal(raw, &r) != nil || r.RequestKey == uuid.Nil || !mattermostRevision.MatchString(r.Revision) ||
-		!deliveryKey.MatchString(r.InputHash) || len(r.Versions) == 0 || r.Versions[0].ID != r.Anchor {
+	if json.Unmarshal(raw, &r) != nil || !validModelRefusal(r) {
 		return session.ModelRefusal{}, errors.New("invalid stored model refusal")
 	}
+	return r, nil
+}
+
+func validModelRefusal(r session.ModelRefusal) bool {
+	if r.Reason != "" && ((r.Reason != "session_unavailable" && r.Reason != "file_script_attempt_conflict") || !strings.Contains(r.Revision, ":skills:")) {
+		return false
+	}
+	if r.RequestKey == uuid.Nil || !mattermostRevision.MatchString(r.Revision) ||
+		!deliveryKey.MatchString(r.InputHash) || len(r.Versions) == 0 || r.Versions[0].ID != r.Anchor {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Versions))
 	for _, v := range r.Versions {
+		if seen[v.ID] {
+			return false
+		}
+		seen[v.ID] = true
 		if !mattermostPostID.MatchString(v.ID) || v.EditAt < 0 || !deliveryKey.MatchString(v.SHA256) {
-			return session.ModelRefusal{}, errors.New("invalid stored model refusal version")
+			return false
 		}
 	}
-	return r, nil
+	return true
 }
 
 // verify already holds the conversation lock, including on replacement sessions.
@@ -125,6 +147,10 @@ func (c *scriptInput) reconcileModelRefusals(a Admission, rows []json.RawMessage
 	if err != nil {
 		return err
 	}
+	return c.checkRefusedVersions(current, rows)
+}
+
+func (c *scriptInput) checkRefusedVersions(current session.ModelRefusal, rows []json.RawMessage) error {
 	versions := make(map[string]session.RefusedVersion, len(current.Versions))
 	for _, v := range current.Versions {
 		versions[v.ID] = v
@@ -148,7 +174,7 @@ func (c *scriptInput) reconcileModelRefusals(a Admission, rows []json.RawMessage
 
 // The tentative run and hook changes have been rolled back to the savepoint.
 // The outer transaction still owns the session, invocation and route locks.
-func (s *Store) recordModelRefusal(ctx context.Context, tx pgx.Tx, record SessionRecord, a Admission, state servicecredentials.State, input *scriptInput) error {
+func (s *Store) recordModelRefusal(ctx context.Context, tx pgx.Tx, record SessionRecord, a Admission, state servicecredentials.State, input *scriptInput, reason string) error {
 	q := db.New(tx)
 	last, err := q.LastSessionRun(ctx, record.ID)
 	if err != nil {
@@ -171,19 +197,42 @@ func (s *Store) recordModelRefusal(ctx context.Context, tx pgx.Tx, record Sessio
 	if task.Delivery.Message != r.Anchor {
 		return denied
 	}
+	if reason == "session_unavailable" {
+		_, digest, ok := strings.Cut(r.Revision, ":skills:")
+		if !ok || !skillMarker(a.FileScripts.BeforeRun, digest) || !skillMarker(a.FileScripts.AfterRun, digest) {
+			return denied
+		}
+	}
+	r.Reason = reason
+	if err := insertModelRefusal(ctx, q, record.ID, r); err != nil {
+		return err
+	}
+	if input.id != uuid.Nil {
+		return input.transition(ctx, tx, record.ID, "sending", "failed", nil)
+	}
+	return nil
+}
+
+func skillMarker(script, digest string) bool {
+	first, rest, ok := strings.Cut(script, "\n")
+	marker, _, line := strings.Cut(rest, "\n")
+	return ok && line && strings.HasPrefix(first, "#!") && marker == "# orpheus-skills-sha256="+digest
+}
+
+func insertModelRefusal(ctx context.Context, q *db.Queries, sid uuid.UUID, r session.ModelRefusal) error {
+	if !validModelRefusal(r) {
+		return attemptConflict()
+	}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	n, err := q.RecordModelRefusal(ctx, db.RecordModelRefusalParams{ID: uuid.New(), SessionID: record.ID, Parameters: raw})
+	n, err := q.RecordModelRefusal(ctx, db.RecordModelRefusalParams{ID: uuid.New(), SessionID: sid, Parameters: raw})
 	if err != nil {
 		return err
 	}
 	if n != 1 {
 		return errors.New("model refusal was not recorded")
-	}
-	if input.id != uuid.Nil {
-		return input.transition(ctx, tx, record.ID, "sending", "failed", nil)
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil && len(a.Messages) == 1 {
 		a.reportInputDigest = agentcontract.ReportInputSHA256(a.Messages[0].Text)
 	}
-	if a.modelRefusalCandidate() {
+	if a.modelRefusalCandidate() || a.skillRefusalCandidate() {
 		a.modelInputHash = modelInputHash(a.Messages)
 	}
 	enabled := false

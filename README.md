@@ -283,7 +283,7 @@ journal and sandbox. Frozen service installers, hook timeout, history, owner
 and access checks stay in place. The update accepts no path or install command
 outside the two pinned programs.
 
-### Recover a Mattermost model refusal
+### Recover a Mattermost refusal
 
 A protected Mattermost follow-up can select a model that the existing session
 cannot use. Core records a final `incompatible_model_profile` refusal in the
@@ -295,6 +295,19 @@ key, thread and exact trigger versions. Use the revision and input hash to
 reconcile the original notice. The receipt contains no text or attachments.
 A later independent question can start normally. A file script reservation
 still protects its original input. Never infer a refusal from a timeout.
+
+For a signed skill update, include `refusal_input` in the claim. Send only the
+request key, anchor, workflow revision, input digest and ordered post versions.
+Only Core sets `reason`. A final refusal before reservation records
+`file_script_attempt_conflict`. If the sandbox disappears after reservation,
+Core commits `session_unavailable` and the failed attempt together. A failed
+commit must not acknowledge either outcome.
+
+Match the session, request key, anchor and complete ordered trigger list.
+A confirmed sandbox loss lets a signed edit enter a replacement session under
+the usual access checks. An unchanged version or an unresolved attempt stays
+blocked. Retain a journal-aware receiver and Core when rolling back with
+outstanding refusals.
 
 ### Reserve a Mattermost file script submission
 

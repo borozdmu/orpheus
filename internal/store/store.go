@@ -855,7 +855,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			}
 		}
 		if input != nil {
-			if err := input.verify(ctx, tx, record.ID); err != nil {
+			if err := input.verify(ctx, tx, record.ID, a); err != nil {
 				return err
 			}
 		}
@@ -872,7 +872,21 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			return session.Problem(409, "multiple_runs_not_allowed", "This session allows only one run. Create a new session for another run, or set allow_multiple_runs=true when creating a session that must support continuation.")
 		}
 		if a.RunID == uuid.Nil && (record.SandboxState == "unavailable" || record.SandboxState == "deleting" || record.SandboxState == "deleted") {
-			return session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
+			problem := session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
+			if !a.skillRefusalCandidate() || input == nil || input.id == uuid.Nil {
+				return problem
+			}
+			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
+				return err
+			}
+			if err := input.checkModelRefusals(ctx, tx, a); err != nil {
+				return err
+			}
+			if err := s.recordModelRefusal(ctx, tx, record, a, credentials, input, "session_unavailable"); err != nil {
+				return err
+			}
+			refusalErr = problem
+			return nil
 		}
 		var run RunRecord
 		// A new assignment needs its own confirmed renewal mode even in an
@@ -964,7 +978,7 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 					if rollbackErr := runTx.Rollback(ctx); rollbackErr != nil {
 						return rollbackErr
 					}
-					if saveErr := s.recordModelRefusal(ctx, tx, record, a, credentials, input); saveErr != nil {
+					if saveErr := s.recordModelRefusal(ctx, tx, record, a, credentials, input, ""); saveErr != nil {
 						return saveErr
 					}
 					refusalErr = err
