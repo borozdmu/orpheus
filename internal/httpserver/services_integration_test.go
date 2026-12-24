@@ -88,3 +88,19 @@ func assertServiceProblem(t *testing.T, raw []byte, code string, path []any) {
 		t.Fatalf("expected %s at %v, got %s", code, path, raw)
 	}
 }
+
+func TestServiceActivityHTTP(t *testing.T) {
+	server, _ := testServer(t)
+	a := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", validBody, uuid.NewString(), 202))
+	path := "/api/v1/sessions/" + a.SessionID.String() + "/runs/" + a.RunID.String()
+	check := func(want bool) {
+		t.Helper()
+		run := decodeHTTP[session.Run](t, externalRequest(t, server, "GET", path, "", "", 200))
+		if run.ServiceActive == nil || *run.ServiceActive != want {
+			t.Fatalf("status %s, expected service_active=%t", run.Status, want)
+		}
+	}
+	check(true)
+	externalRequest(t, server, "POST", path+"/cancel", "", "", 200)
+	check(false)
+}
