@@ -37,9 +37,10 @@ func TestLiveRetainedSandboxDeletion(t *testing.T) {
 	s.Settings.WorkerPoll = 50 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	a, err := s.Accept(ctx, store.Admission{Key: uuid.New(), Create: &session.CreateSession{AllowMultipleRuns: true, Configuration: session.ConfigurationInput{
+	create := session.CreateSession{Namespace: new("retention"), ExternalKey: new(uuid.NewString()), AllowMultipleRuns: true, Configuration: session.ConfigurationInput{
 		Agent: session.AgentInput{Profile: "live"}, Sandbox: session.SandboxInput{Template: "codex"}, Limits: session.Limits{RunTimeoutSeconds: 60},
-	}, Messages: []session.TextMessage{{Text: "retained sandbox cleanup test"}}}})
+	}, Messages: []session.TextMessage{{Text: "retained sandbox cleanup test"}}}
+	a, err := s.Accept(ctx, store.Admission{Key: uuid.New(), Create: &create})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,15 @@ func TestLiveRetainedSandboxDeletion(t *testing.T) {
 	}
 	// Settle the cancelled run as a reusable sandbox, then expire its run.
 	e.Run(ctx)
+	if result, err := e.cleanupRetainedSandbox(ctx, time.Now().Add(sandboxCleanupInterval)); err != nil || result != "skipped" {
+		t.Fatal("fresh sandbox not retained", result, err)
+	}
+	e.Platform = &checkedDeletion{Platform: platform, before: func(target string) {
+		if target != id {
+			t.Fatal("unexpected sandbox selected")
+		}
+		checkExpiredAdmission(t, ctx, s, a.SessionID)
+	}}
 	if _, err := s.Pool.Exec(ctx, "UPDATE runs SET finished_at=now()-interval '15 days' WHERE id=$1", a.RunID); err != nil {
 		t.Fatal(err)
 	}
@@ -96,4 +106,6 @@ func TestLiveRetainedSandboxDeletion(t *testing.T) {
 	if _, err := platform.Connect(ctx, id, time.Minute); !errors.Is(err, harness.ErrNotFound) {
 		t.Fatal("deleted sandbox can be resumed", err)
 	}
+	checkExpiredAdmission(t, ctx, s, a.SessionID)
+	checkRetainedConversation(t, ctx, s, a, create)
 }
