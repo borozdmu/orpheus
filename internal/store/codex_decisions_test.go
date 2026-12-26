@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -353,14 +354,14 @@ func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 	if check("edit", "consume") == nil || check("edit", "poll") == nil {
 		t.Fatal("unconfirmed spend or poll")
 	}
-	if err := check("edit", "request"); err != ErrDecisionPending {
+	if err := check("edit", "request"); !errors.Is(err, ErrDecisionPending) {
 		t.Fatalf("request: %v", err)
 	}
 	pending := f.send(t, uuid.Nil, "")
 	if len(pending) != 1 {
 		t.Fatal("missing question")
 	}
-	if check("edit", "poll") != ErrDecisionPending || check("another", "poll") == ErrDecisionPending || check("edit", "request") == nil {
+	if !errors.Is(check("edit", "poll"), ErrDecisionPending) || check("another", "poll") == nil || check("edit", "request") == nil {
 		t.Fatal("incorrect pending state")
 	}
 	f.send(t, pending[0].ID, "accept")
@@ -375,5 +376,35 @@ func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 	}
 	if check("edit", "consume") == nil {
 		t.Fatal("replayed answer")
+	}
+}
+
+func TestCodexDecisionOperatorDeadline(t *testing.T) {
+	f := decisionForAgent(t, false, "counsel")
+	expires := time.Now().Unix() + 2
+	query := func(ctx context.Context, phase string) error {
+		return f.ConfirmMCPDecision(ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, strings.Repeat("c", 64), "crm", "edit", phase, expires)
+	}
+	ctx, closeRequest := context.WithCancel(f.ctx)
+	err := query(ctx, "request")
+	closeRequest()
+	if !errors.Is(err, ErrDecisionPending) {
+		t.Fatal(err)
+	}
+	pending := f.send(t, uuid.Nil, "")
+	if len(pending) != 1 || !errors.Is(query(f.ctx, "poll"), ErrDecisionPending) {
+		t.Fatal("request lost on disconnect")
+	}
+	time.Sleep(time.Until(time.Unix(expires, 0)))
+	if len(f.send(t, uuid.Nil, "")) != 0 {
+		t.Fatal("expired request still visible")
+	}
+	if _, err := f.ConnectorDecisions(f.ctx, f.request(t, pending[0].ID, "accept")); err == nil {
+		t.Fatal("late consent accepted")
+	}
+	for _, phase := range []string{"poll", "consume"} {
+		if err := query(f.ctx, phase); err == nil || errors.Is(err, ErrDecisionPending) {
+			t.Fatal("expired operation", phase)
+		}
 	}
 }
