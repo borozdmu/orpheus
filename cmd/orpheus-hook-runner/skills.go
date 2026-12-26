@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/orpheus-agents/orpheus/internal/skills"
 )
@@ -34,7 +35,8 @@ func installSkills(home, raw, digest string) error {
 	type replacement struct {
 		parent      *os.Root
 		name, stage string
-		file        skills.File
+		previous    string
+		access      skillAccess
 	}
 	var pending []replacement
 	for _, file := range files {
@@ -44,7 +46,7 @@ func installSkills(home, raw, digest string) error {
 			return err
 		}
 		defer func() { _ = parent.Close() }()
-		current, mode, err := skillVersion(parent, name)
+		current, access, err := skillVersion(parent, name)
 		if err != nil {
 			return err
 		}
@@ -55,32 +57,60 @@ func installSkills(home, raw, digest string) error {
 			return errors.New("skill predecessor changed")
 		}
 		stage := ".orpheus-" + rand.Text()
-		out, err := parent.OpenFile(stage, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+		out, err := parent.OpenFile(stage, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = parent.Remove(stage) }()
 		_, writeErr := out.WriteString(*file.Content)
+		// Creation applies umask. Restore the exact mode only for replacements.
+		if writeErr == nil && current != "" {
+			info, err := out.Stat()
+			if err != nil {
+				writeErr = err
+			} else if staged := accessOf(info); staged.uid != access.uid || staged.gid != access.gid {
+				writeErr = errors.New("skill replacement owner or group differs")
+			} else {
+				writeErr = out.Chmod(access.mode)
+			}
+		}
 		if err := errors.Join(writeErr, out.Close()); err != nil {
 			return err
 		}
-		pending = append(pending, replacement{parent, name, stage, file})
+		pending = append(pending, replacement{parent, name, stage, current, access})
 	}
 	for _, p := range pending {
-		current, _, err := skillVersion(p.parent, p.name)
-		if err != nil || current != *p.file.Previous {
-			return errors.New("skill changed before installation")
-		}
-		if current == "" {
-			err = p.parent.Link(p.stage, p.name)
-		} else {
-			err = p.parent.Rename(p.stage, p.name)
-		}
-		if err != nil {
+		if err := publishSkill(p.parent, p.name, p.stage, p.previous, p.access); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+type skillAccess struct {
+	mode     fs.FileMode
+	uid, gid uint32
+}
+
+func accessOf(info fs.FileInfo) skillAccess {
+	stat := info.Sys().(*syscall.Stat_t)
+	return skillAccess{info.Mode(), stat.Uid, stat.Gid}
+}
+
+func publishSkill(parent *os.Root, name, stage, previous string, access skillAccess) error {
+	if previous == "" {
+		return parent.Link(stage, name)
+	}
+	// Rename replaces the inode, including its owner and group.
+	staged, err := parent.Lstat(stage)
+	if err != nil || accessOf(staged) != access {
+		return errors.New("skill replacement permissions differ")
+	}
+	current, latest, err := skillVersion(parent, name)
+	if err != nil || current != previous || latest != access {
+		return errors.New("skill changed before installation")
+	}
+	return parent.Rename(stage, name)
 }
 
 func verifySkills(home, raw string) error {
@@ -139,17 +169,22 @@ func skillFolder(root *os.Root, path string, create bool) (*os.Root, error) {
 	return dir, nil
 }
 
-func skillVersion(root *os.Root, name string) (string, fs.FileMode, error) {
+func skillVersion(root *os.Root, name string) (string, skillAccess, error) {
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", 0600, nil
+		return "", skillAccess{}, nil
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return "", 0, errors.New("invalid skill file")
+		return "", skillAccess{}, errors.New("invalid skill file")
 	}
 	data, err := root.ReadFile(name)
 	if err != nil {
-		return "", 0, err
+		return "", skillAccess{}, err
 	}
-	return skills.Digest(string(data)), info.Mode().Perm(), nil
+	digest := skills.Digest(string(data))
+	latest, err := root.Lstat(name)
+	if err != nil || !os.SameFile(info, latest) || accessOf(info) != accessOf(latest) {
+		return "", skillAccess{}, errors.New("skill changed while reading")
+	}
+	return digest, accessOf(latest), nil
 }

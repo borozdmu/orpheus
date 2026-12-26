@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/orpheus-agents/orpheus/internal/skills"
@@ -188,4 +189,94 @@ func TestSkillReturnAndReapplyWithAddition(t *testing.T) {
 	if install(forward...) == nil || skillText(t, note) != "edited" || skillText(t, entry) != "old" {
 		t.Fatal("replaced a changed note or partially updated the bundle")
 	}
+}
+
+func TestSkillPreservesPermissions(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0022))
+	home := t.TempDir()
+	name := filepath.Join(home, ".agents/skills/report/scripts/guard.py")
+	install := func(raw string) {
+		t.Helper()
+		if err := installSkills(home, raw, skills.Digest(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stat := func() os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	install(skillSet(t, "old", "old", ""))
+	if mode := stat().Mode(); mode != 0600 {
+		t.Fatalf("new file mode %o", mode)
+	}
+	if err := os.Chmod(name, 0775); err != nil {
+		t.Fatal(err)
+	}
+	before := stat().Sys().(*syscall.Stat_t)
+	install(skillSet(t, "new", "new", skills.Digest("old")))
+	info := stat()
+	after := info.Sys().(*syscall.Stat_t)
+	if info.Mode() != 0775 || before.Uid != after.Uid || before.Gid != after.Gid || skillText(t, name) != "new" {
+		t.Fatalf("replacement mode %o, owner %d:%d", info.Mode(), after.Uid, after.Gid)
+	}
+}
+
+func TestSkillModeChangedBeforeReplacement(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for name, content := range map[string]string{"original": "old", "stage": "new"} {
+		if err := root.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous, access, err := skillVersion(root, "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Chmod("original", 0400); err != nil {
+		t.Fatal(err)
+	}
+	if publishSkill(root, "original", "stage", previous, access) == nil {
+		t.Fatal("ignored concurrent mode change")
+	}
+	current, latest, err := skillVersion(root, "original")
+	if err != nil || current != previous || latest.mode != 0400 {
+		t.Fatal("lost original file or mode change", err)
+	}
+}
+
+func TestSkillRejectsGroupChange(t *testing.T) {
+	home := t.TempDir()
+	raw := skillSet(t, "old", "old", "")
+	if err := installSkills(home, raw, skills.Digest(raw)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".agents/skills/report")
+	name := filepath.Join(dir, "scripts/guard.py")
+	info, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gid := range groups {
+		if gid == int(info.Sys().(*syscall.Stat_t).Gid) || os.Chown(name, -1, gid) != nil {
+			continue
+		}
+		next := skillSet(t, "new", "new", skills.Digest("old"))
+		if installSkills(home, next, skills.Digest(next)) == nil || skillText(t, name) != "old" || skillText(t, filepath.Join(dir, "SKILL.md")) != "old" {
+			t.Fatal("replaced files despite a different group")
+		}
+		return
+	}
+	t.Skip("no alternate group available")
 }
