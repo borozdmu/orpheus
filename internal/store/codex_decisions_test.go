@@ -408,3 +408,10 @@ func TestCodexDecisionOperatorDeadline(t *testing.T) {
 		}
 	}
 }
+
+// DecisionHTTPFixture shares the same signed assignment with the public HTTP
+// handler test without exporting a production constructor.
+func DecisionHTTPFixture(t *testing.T) (*Store, agentcontract.Assignment, string, func(uuid.UUID, string) agentcontract.DecisionRequest) {
+	f := decisionForAgent(t, false, "counsel")
+	return f.Store, f.assignment, f.initial.Entries["kord"].Grant.CredentialID, func(id uuid.UUID, answer string) agentcontract.DecisionRequest { return f.request(t, id, answer) }
+}
