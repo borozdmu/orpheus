@@ -137,6 +137,26 @@ registry upload is unnecessary. Generation happens before committing; CI rejects
 stale output instead of silently generating a different release.
 [Go module publishing](https://go.dev/doc/modules/publishing).
 
+## One-time decisions
+
+Corporate Telegram and Mattermost receivers use signed POSTs to
+`/api/v1/agent-access/requests` and `/api/v1/agent-access/requests/reply`.
+The original connector authenticates the platform user and signs the original
+assignment, author, delivery route, question and choice. A reply without the exact question ID
+cannot confirm a request. Only the first verified decision is recorded.
+
+The worker requires a matching Provider decision and a safe description before
+showing an action. It checks both again before accepting the answer. A generic
+run grant, an unrecognized command or an unknown file operation cannot grant
+execution. An unavailable issuer leaves the operation denied. The issuer must
+already support this specific operation. A receiver must verify the sender and route of each
+text reply against a confirmed prompt before submitting a choice.
+
+The existing operations journal binds consumption to the current session, run,
+native turn and operation. Cancellation, a different turn, a different grant
+or an uncertain send cannot transfer consent to another operation. No database
+migration is required.
+
 ## Mattermost delivery attempts
 
 An accepted corporate run and a posted answer have different outcomes.

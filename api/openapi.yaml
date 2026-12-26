@@ -1,5 +1,63 @@
 components:
     schemas:
+        MCPDecision:
+            type: object
+            additionalProperties: false
+            required: [phase, expires, operation, credential_id, source, tool]
+            properties:
+                phase: {type: string, enum: [request, poll, consume]}
+                expires: {type: integer, format: int64, minimum: 1}
+                operation: {type: string, pattern: '^[0-9a-f]{64}$'}
+                credential_id: {type: string, minLength: 1}
+                source: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}
+                tool: {type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$'}
+        DecisionRequest:
+            type: object
+            additionalProperties: false
+            required: [request_id, invocation_id, assignment_digest, actor, route, question_id, decision, signature]
+            properties:
+                request_id: {type: string, format: uuid}
+                invocation_id: {type: string, format: uuid}
+                assignment_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                actor:
+                    type: object
+                    additionalProperties: false
+                    required: [namespace, id, principal_id]
+                    properties:
+                        namespace: {type: string}
+                        id: {type: string}
+                        principal_id: {type: string}
+                route:
+                    type: object
+                    additionalProperties: false
+                    required: [connector, source, chat, thread, message]
+                    properties:
+                        connector: {type: string}
+                        source: {type: string}
+                        chat: {type: string}
+                        thread: {type: string}
+                        message: {type: string}
+                question_id: {type: string, format: uuid}
+                decision: {type: string}
+                signature: {type: string, pattern: '^[a-f0-9]{64}$'}
+        DecisionResponse:
+            type: object
+            additionalProperties: false
+            required: [request_id, invocation_id, requests]
+            properties:
+                request_id: {type: string, format: uuid}
+                invocation_id: {type: string, format: uuid}
+                requests:
+                    type: array
+                    items:
+                        $ref: '#/components/schemas/PendingDecision'
+        PendingDecision:
+            type: object
+            additionalProperties: false
+            required: [id, action]
+            properties:
+                id: {type: string, format: uuid}
+                action: {type: string}
         Profile:
             type: object
             additionalProperties: false
@@ -1760,6 +1818,7 @@ paths:
                                 invocation_id: {type: string, format: uuid}
                                 session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
                                 run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
+                                mcp_decision: {$ref: '#/components/schemas/MCPDecision'}
                                 assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$', description: Verify the stored active assignment for a lease operation.}
             responses:
                 '200':
@@ -1774,9 +1833,65 @@ paths:
                                     invocation: {type: string, format: uuid}
                                     session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
                                     run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
+                                    mcp_decision: {$ref: '#/components/schemas/MCPDecision'}
                                     assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                '202':
+                    description: Author decision pending. No permission to execute.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [pending]
+                                properties:
+                                    pending: {type: string, pattern: '^[0-9a-f]{64}$'}
                 default:
                     description: Access could not be confirmed
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
+    /api/v1/agent-access/requests:
+        post:
+            operationId: listAssignmentRequests
+            summary: List requests awaiting the original author’s decision
+            tags: [sessions]
+            security:
+                - HTTPBearer: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/DecisionRequest'}
+            responses:
+                '200':
+                    description: Verified assignment and connector
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/DecisionResponse'}
+                default:
+                    description: Decision could not be verified
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/ErrorResponse'}
+    /api/v1/agent-access/requests/reply:
+        post:
+            operationId: replyAssignmentRequest
+            summary: Record the original author’s decision for a single operation
+            tags: [sessions]
+            security:
+                - HTTPBearer: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: {$ref: '#/components/schemas/DecisionRequest'}
+            responses:
+                '200':
+                    description: Verified assignment and connector
+                    content:
+                        application/json:
+                            schema: {$ref: '#/components/schemas/DecisionResponse'}
+                default:
+                    description: Decision could not be verified
                     content:
                         application/json:
                             schema: {$ref: '#/components/schemas/ErrorResponse'}
