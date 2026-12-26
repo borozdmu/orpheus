@@ -340,7 +340,11 @@ func TestCodexDecisionCancelledWait(t *testing.T) {
 }
 
 func TestCodexDecisionOperatorAttempt(t *testing.T) {
-	f := decisionForAgent(t, true, "mark")
+	t.Run("retained", func(t *testing.T) { checkOperatorAttempt(t, decisionForAgent(t, true, "mark")) })
+	t.Run("current", func(t *testing.T) { checkOperatorAttempt(t, decisionForAgent(t, false, "counsel")) })
+}
+func checkOperatorAttempt(t *testing.T, f decisionFixture) {
+	t.Helper()
 	key := strings.Repeat("a", 64)
 	check := func(tool string, consume bool) error {
 		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, consume)

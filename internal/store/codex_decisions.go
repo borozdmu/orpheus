@@ -315,6 +315,27 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 	if err != nil {
 		return decisionDenied()
 	}
+	original, err := s.ServiceCredentials(ctx, row.SessionID, row.ID)
+	if err != nil || original.Context.InvocationID != invocation || original.Context.Assignment == nil ||
+		original.Entries["kord"].Grant.CredentialID != credential {
+		return decisionDenied()
+	}
+	assignment, err := agentcontract.Decode(*original.Context.Assignment)
+	if err != nil || assignment.Confirmation.Digest != digest || !assignment.CorporateMessenger() || assignment.InvocationID != invocation {
+		return decisionDenied()
+	}
+	// The digest identifies the assignment in either mode, but only retained
+	// jobs can use the stored witness instead of a current audience check.
+	var retainedDigest *string
+	if original.RetainedAssignment {
+		retainedDigest = &digest
+	}
+	verify := func(check context.Context) bool {
+		return s.ConfirmInvocation(check, invocation, retainedDigest, &row.SessionID, &row.ID) == nil
+	}
+	if !verify(ctx) {
+		return decisionDenied()
+	}
 	action := "Запись через " + source + " · " + tool + " · " + operation[:16]
 	var initial servicecredentials.State
 	var step DecisionTurn
@@ -323,8 +344,7 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 		if e != nil || state.Entries["kord"].Grant.CredentialID != credential || record.ThreadID == nil {
 			return decisionDenied()
 		}
-		assignment, e := agentcontract.Decode(*state.Context.Assignment)
-		if e != nil || !assignment.CorporateMessenger() || assignment.Confirmation.Digest != digest || assignment.InvocationID != invocation {
+		if !sameAuthorityState(original, state) {
 			return decisionDenied()
 		}
 		run, e := GetRun(ctx, tx, row.SessionID, row.ID)
@@ -355,9 +375,7 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 	if err != nil || consume {
 		return err
 	}
-	answer, err := s.AwaitDecision(ctx, row.SessionID, row.ID, step, operation, action, initial, func(check context.Context) bool {
-		return s.ConfirmInvocation(check, invocation, &digest, &row.SessionID, &row.ID) == nil
-	})
+	answer, err := s.AwaitDecision(ctx, row.SessionID, row.ID, step, operation, action, initial, verify)
 	if err != nil || answer != "accept" {
 		return decisionDenied()
 	}
