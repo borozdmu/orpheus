@@ -12,6 +12,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/skills"
 	"github.com/orpheus-agents/orpheus/internal/store"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
@@ -56,6 +57,14 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 	}
 	agent := record.Configuration.Public.Agent
 	if kind == "start" {
+		if run.ExecutionStartedAt == nil {
+			if err := e.reloadSkills(ctx, record); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return e.finishPreparationError(ctx, run, "before_run", hookProblem("before_run", "hook_failed", "The skill catalog could not be refreshed."))
+			}
+		}
 		selected, err := e.Store.RunModel(ctx, run.ID)
 		if err != nil {
 			return err
@@ -211,6 +220,26 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		}
 		return nil
 	})
+}
+
+func (e *Executor) reloadSkills(ctx context.Context, record store.SessionRecord) error {
+	raw, err := e.Store.Profiles.SessionSkills(record.Namespace, record.Configuration.Public)
+	if err != nil || raw == "" {
+		return err
+	}
+	driver, ok := e.driver.(harness.SkillReloader)
+	if !ok || record.Workspace == nil {
+		return errors.New("skill reload unavailable")
+	}
+	files, err := skills.Parse(raw)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	return driver.ReloadSkills(ctx, *record.Workspace, paths)
 }
 func (e *Executor) cancelRun(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	if run.ExecutionStartedAt == nil {
