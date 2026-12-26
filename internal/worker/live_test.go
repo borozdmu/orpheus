@@ -28,8 +28,10 @@ import (
 
 type faultPlatform struct {
 	harness.Platform
-	ids  []string
-	lost bool
+	ids                    []string
+	lost                   bool
+	sessionID, operationID string
+	hidden, duplicated     bool
 }
 
 func (p *faultPlatform) Create(ctx context.Context, template string, timeout time.Duration, metadata map[string]string) (harness.Sandbox, error) {
@@ -38,11 +40,30 @@ func (p *faultPlatform) Create(ctx context.Context, template string, timeout tim
 		return nil, err
 	}
 	p.ids = append(p.ids, box.ID())
+	p.sessionID, p.operationID = metadata["orpheus_session_id"], metadata["orpheus_operation_id"]
 	if !p.lost {
 		p.lost = true
 		return nil, harness.ErrUncertain
 	}
 	return box, nil
+}
+
+// Hide one matched listing, then simulate overlapping pages using the
+// same real sandbox. Ambiguous results must never be treated as one.
+func (p *faultPlatform) Find(ctx context.Context, metadata map[string]string) ([]string, error) {
+	ids, err := p.Platform.Find(ctx, metadata)
+	if err != nil || len(ids) == 0 || p.duplicated {
+		return ids, err
+	}
+	if p.sessionID == "" || p.operationID == "" || metadata["orpheus_session_id"] != p.sessionID || metadata["orpheus_operation_id"] != p.operationID || len(p.ids) != 1 || len(ids) != 1 || ids[0] != p.ids[0] {
+		return nil, errors.New("unexpected AgentBox creation identity")
+	}
+	if !p.hidden {
+		p.hidden = true
+		return nil, nil
+	}
+	p.duplicated = true
+	return []string{ids[0], ids[0]}, nil
 }
 
 type faultDriver struct {
@@ -74,6 +95,17 @@ func (d *faultDriver) Steer(ctx context.Context, thread, turn, text string) erro
 	}
 	return err
 }
+
+// Lose only the test worker's observation after the model has finished.
+func (d *faultDriver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
+	snap, err := d.Driver.Snapshot(ctx, thread, path, offset)
+	if err == nil && !d.lost["result"] && len(snap.Turns) > 0 && snap.Turns[len(snap.Turns)-1].Status == session.Completed {
+		d.lost["result"] = true
+		return harness.Snapshot{}, harness.ErrUncertain
+	}
+	return snap, err
+}
+
 func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 	for _, name := range []string{"AGENTBOX_API_KEY", "OPENAI_API_KEY"} {
 		if os.Getenv(name) == "" {
@@ -140,6 +172,7 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		t.Helper()
 		restarted := false
 		steered := false
+		restartedBeforeAdoption := false
 		lastStatus := session.Status("")
 		lastObservation := ""
 		var lastRunError *session.Error
@@ -147,6 +180,11 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		for ctx.Err() == nil {
 			err := e.Tick(ctx)
 			lastTickError = err
+			if faults.hidden && !faults.duplicated && !restartedBeforeAdoption {
+				e.Disconnect()
+				e = newExecutor()
+				restartedBeforeAdoption = true
+			}
 			if err != nil {
 				if f, ok := errors.AsType[*harness.ExecutionError](err); ok {
 					if err := e.failure(ctx, f); err != nil {
@@ -249,7 +287,7 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(b.RunID, "ORPHEUS_OK")
-	if len(faults.ids) != 1 || !lost["launch"] || !lost["start"] || !lost["steer"] {
+	if !faults.duplicated || faults.sessionID != a.SessionID.String() || !lost["result"] || len(faults.ids) != 1 || !lost["launch"] || !lost["start"] || !lost["steer"] {
 		t.Fatal("fault/recovery contract not exercised")
 	}
 }
