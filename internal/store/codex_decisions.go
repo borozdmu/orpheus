@@ -85,11 +85,13 @@ func (d DecisionTurn) active(ctx context.Context, tx pgx.Tx, record *SessionReco
 }
 
 type codexQuestion struct {
-	Step     DecisionTurn `json:"step"`
-	ID       uuid.UUID    `json:"id"`
-	Action   string       `json:"action"`
-	Binding  string       `json:"binding"`
-	Decision string       `json:"decision,omitempty"`
+	Operation string       `json:"operation,omitempty"`
+	Expires   int64        `json:"expires,omitempty"`
+	Step      DecisionTurn `json:"step"`
+	ID        uuid.UUID    `json:"id"`
+	Action    string       `json:"action"`
+	Binding   string       `json:"binding"`
+	Decision  string       `json:"decision,omitempty"`
 }
 
 func currentDecision(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID) (Operation, codexQuestion, error) {
@@ -107,6 +109,13 @@ func currentDecision(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID) (Operat
 	if op.Status == "pending" {
 		if json.Unmarshal(op.Result, &question) != nil || question.ID == uuid.Nil || question.Action == "" || question.Binding == "" {
 			return op, question, decisionDenied()
+		}
+		if question.Operation != "" && time.Now().Unix() >= question.Expires {
+			if err := finishDecision(ctx, tx, op, question, decisionSlot+":"+question.Operation, "failed"); err != nil {
+				return op, question, err
+			}
+			op.Status = "failed"
+			return op, codexQuestion{}, nil
 		}
 	}
 	return op, question, nil
@@ -305,9 +314,11 @@ func (s *Store) AwaitDecision(ctx context.Context, sid, rid uuid.UUID, step Deci
 	}
 }
 
+var ErrDecisionPending = errors.New("author decision pending")
+
 // ConfirmMCPDecision links the operator's immutable attempt to one active
 // author decision. The request never carries the source arguments or token.
-func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, digest, credential, operation, source, tool string, consume bool) error {
+func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, digest, credential, operation, source, tool, phase string, expires int64) error {
 	if !deliveryKey.MatchString(operation) || !deliveryKey.MatchString(digest) || credential == "" || source == "" || tool == "" {
 		return decisionDenied()
 	}
@@ -337,7 +348,7 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 		return decisionDenied()
 	}
 	action := "Запись через " + source + " · " + tool + " · " + operation[:16]
-	var initial servicecredentials.State
+	pending, declined := false, false
 	var step DecisionTurn
 	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
 		state, e := s.decisionState(ctx, tx, row.SessionID, row.ID, invocation)
@@ -355,9 +366,43 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 		if !step.active(ctx, tx, record, row.ID) {
 			return decisionDenied()
 		}
-		initial = state
-		if !consume {
-			return nil
+		if expires <= time.Now().Unix() {
+			return decisionDenied()
+		}
+		switch phase {
+		case "request", "poll":
+			slot, q, e := currentDecision(ctx, tx, row.SessionID, row.ID)
+			if e != nil {
+				return e
+			}
+			binding, e := decisionBinding(state)
+			if e != nil {
+				return e
+			}
+			kind := decisionSlot + ":" + operation
+			if phase == "request" {
+				if q.ID != uuid.Nil {
+					return decisionConflict()
+				}
+				pending = true
+				return reserveDecision(ctx, tx, row.SessionID, row.ID, slot, kind, codexQuestion{ID: uuid.New(), Step: step, Action: action, Binding: binding, Operation: operation, Expires: expires})
+			}
+			if q.ID == uuid.Nil || q.Step != step || q.Action != action || q.Binding != binding || q.Operation != operation || q.Expires != expires {
+				return decisionDenied()
+			}
+			switch q.Decision {
+			case "":
+				pending = true
+				return nil
+			case "accept", "decline":
+				declined = q.Decision == "decline"
+				return finishDecision(ctx, tx, slot, q, kind, "confirmed")
+			default:
+				return decisionDenied()
+			}
+		case "consume":
+		default:
+			return decisionDenied()
 		}
 		receipt, e := db.New(tx).FindOperation(ctx, db.FindOperationParams{SessionID: row.SessionID, RunID: &row.ID, Kind: decisionSlot + ":" + operation})
 		if e != nil || receipt.Status != "confirmed" || receipt.AttemptedAt != nil {
@@ -365,18 +410,20 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 		}
 		var q codexQuestion
 		binding, e := decisionBinding(state)
-		if e != nil || json.Unmarshal(receipt.Result, &q) != nil || q.ID != receipt.ID || q.Decision != "accept" || q.Action != action || q.Step != step || q.Binding != binding {
+		if e != nil || json.Unmarshal(receipt.Result, &q) != nil || q.ID != receipt.ID || q.Operation != operation || q.Expires != expires || q.Decision != "accept" || q.Action != action || q.Step != step || q.Binding != binding {
 			return decisionDenied()
 		}
 		now := time.Now()
 		receipt.AttemptedAt = &now
 		return SaveOperation(ctx, tx, &receipt)
 	})
-	if err != nil || consume {
+	if err != nil {
 		return err
 	}
-	answer, err := s.AwaitDecision(ctx, row.SessionID, row.ID, step, operation, action, initial, verify)
-	if err != nil || answer != "accept" {
+	if pending {
+		return ErrDecisionPending
+	}
+	if declined {
 		return decisionDenied()
 	}
 	return nil

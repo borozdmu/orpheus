@@ -346,38 +346,34 @@ func TestCodexDecisionOperatorAttempt(t *testing.T) {
 func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 	t.Helper()
 	key := strings.Repeat("a", 64)
-	check := func(tool string, consume bool) error {
-		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, consume)
+	expires := time.Now().Add(time.Minute).Unix()
+	check := func(tool, phase string) error {
+		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, phase, expires)
 	}
-	if check("edit", true) == nil {
-		t.Fatal("unconfirmed spend")
+	if check("edit", "consume") == nil || check("edit", "poll") == nil {
+		t.Fatal("unconfirmed spend or poll")
 	}
-	done := make(chan error, 1)
-	go func() { done <- check("edit", false) }()
-	for {
-		pending := f.send(t, uuid.Nil, "")
-		if len(pending) == 1 {
-			f.send(t, pending[0].ID, "accept")
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatal("no question", err)
-		case <-f.ctx.Done():
-			t.Fatal(f.ctx.Err())
-		case <-time.After(time.Millisecond):
-		}
+	if err := check("edit", "request"); err != ErrDecisionPending {
+		t.Fatalf("request: %v", err)
 	}
-	if err := <-done; err != nil {
+	pending := f.send(t, uuid.Nil, "")
+	if len(pending) != 1 {
+		t.Fatal("missing question")
+	}
+	if check("edit", "poll") != ErrDecisionPending || check("another", "poll") == ErrDecisionPending || check("edit", "request") == nil {
+		t.Fatal("incorrect pending state")
+	}
+	f.send(t, pending[0].ID, "accept")
+	if err := check("edit", "poll"); err != nil {
 		t.Fatal(err)
 	}
-	if check("another", true) == nil {
+	if check("another", "consume") == nil {
 		t.Fatal("wrong tool")
 	}
-	if err := check("edit", true); err != nil {
+	if err := check("edit", "consume"); err != nil {
 		t.Fatal(err)
 	}
-	if check("edit", true) == nil {
+	if check("edit", "consume") == nil {
 		t.Fatal("replayed answer")
 	}
 }

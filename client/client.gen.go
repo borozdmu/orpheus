@@ -487,6 +487,7 @@ func (e JSONResultType) Valid() bool {
 // Defines values for MCPDecisionPhase.
 const (
 	Consume MCPDecisionPhase = "consume"
+	Poll    MCPDecisionPhase = "poll"
 	Request MCPDecisionPhase = "request"
 )
 
@@ -494,6 +495,8 @@ const (
 func (e MCPDecisionPhase) Valid() bool {
 	switch e {
 	case Consume:
+		return true
+	case Poll:
 		return true
 	case Request:
 		return true
@@ -1737,6 +1740,7 @@ type LimitsInput struct {
 // MCPDecision defines model for MCPDecision.
 type MCPDecision struct {
 	CredentialID string           `json:"credential_id"`
+	Expires      int64            `json:"expires"`
 	Operation    string           `json:"operation"`
 	Phase        MCPDecisionPhase `json:"phase"`
 	Source       string           `json:"source"`
@@ -6244,6 +6248,10 @@ type ConfirmAgentAccessHTTPResponse struct {
 		// SessionID Session owning this invocation. Supply together with run_id.
 		SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 	}
+	// JSON202 the response for an HTTP 202 `application/json` response
+	JSON202 *struct {
+		Pending string `json:"pending"`
+	}
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *ErrorResponse
 }
@@ -6261,6 +6269,13 @@ func (r ConfirmAgentAccessHTTPResponse) GetJSON200() *struct {
 	SessionID *openapi_types.UUID `json:"session_id,omitempty"`
 } {
 	return r.JSON200
+}
+
+// GetJSON202 returns the response for an HTTP 202 `application/json` response
+func (r ConfirmAgentAccessHTTPResponse) GetJSON202() *struct {
+	Pending string `json:"pending"`
+} {
+	return r.JSON202
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8938,6 +8953,15 @@ func ParseConfirmAgentAccessHTTPResponse(rsp *http.Response) (*ConfirmAgentAcces
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 202:
+		var dest struct {
+			Pending string `json:"pending"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON202 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest ErrorResponse

@@ -3,9 +3,10 @@ components:
         MCPDecision:
             type: object
             additionalProperties: false
-            required: [phase, operation, credential_id, source, tool]
+            required: [phase, expires, operation, credential_id, source, tool]
             properties:
-                phase: {type: string, enum: [request, consume]}
+                phase: {type: string, enum: [request, poll, consume]}
+                expires: {type: integer, format: int64, minimum: 1}
                 operation: {type: string, pattern: '^[0-9a-f]{64}$'}
                 credential_id: {type: string, minLength: 1}
                 source: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}
@@ -1834,6 +1835,15 @@ paths:
                                     run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
                                     mcp_decision: {$ref: '#/components/schemas/MCPDecision'}
                                     assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                '202':
+                    description: Author decision pending. No permission to execute.
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [pending]
+                                properties:
+                                    pending: {type: string, pattern: '^[0-9a-f]{64}$'}
                 default:
                     description: Access could not be confirmed
                     content:
