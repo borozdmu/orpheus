@@ -126,9 +126,10 @@ func finishFileRun(t *testing.T, s *store.Store, first session.Acceptance) {
 }
 
 func TestFileScriptRefreshSignedSource(t *testing.T) {
-	for _, name := range []string{"telegram", "mattermost", "mattermost-previous"} {
+	for _, name := range []string{"telegram", "mattermost", "mattermost-previous", "telegram-skills", "mattermost-skills"} {
 		t.Run(name, func(t *testing.T) {
-			connector, previous := strings.CutSuffix(name, "-previous")
+			channel, withSkills := strings.CutSuffix(name, "-skills")
+			connector, previous := strings.CutSuffix(channel, "-previous")
 			server, s := testServer(t)
 			ctx := t.Context()
 			secret := strings.Repeat("c", 40)
@@ -214,6 +215,16 @@ func TestFileScriptRefreshSignedSource(t *testing.T) {
 			oldBefore, oldAfter := "#!/bin/sh\n# prepare\n", "#!/bin/sh\n# collect\n"
 			hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 			change := api.FileScripts{ExpectedBeforeRunSha256: hash(oldBefore), ExpectedAfterRunSha256: hash(oldAfter), BeforeRun: "#!/bin/sh\n# upgrade\n", AfterRun: "#!/bin/sh\n# export\n"}
+			if withSkills {
+				manifest := `{"files":[{"path":"report/SKILL.md","previous_sha256":"","content":"report"}]}`
+				marker := "\n# orpheus-skills-sha256=" + hash(manifest) + "\n"
+				change.BeforeRun = strings.Replace(change.BeforeRun, "\n", marker, 1)
+				change.AfterRun = strings.Replace(change.AfterRun, "\n", marker, 1)
+				s.Profiles.SkillBundles = []config.SkillBundle{{
+					Namespace: connector + "/test", Profile: "default", Template: "codex",
+					BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun), Manifest: manifest,
+				}}
+			}
 			s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{{Connector: connector, PreviousBeforeRunSHA256: change.ExpectedBeforeRunSha256, PreviousAfterRunSHA256: change.ExpectedAfterRunSha256, BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun)}}
 			messages := []session.TextMessage{{Text: "task"}}
 			initial := map[string]any{"namespace": connector + "/test", "external_key": external, "allow_multiple_runs": true, "configuration": map[string]any{"agent": map[string]string{"profile": "default"}, "sandbox": map[string]any{"template": "codex", "services": []string{"kord"}}, "hooks": session.HooksInput{BeforeRun: &oldBefore, AfterRun: &oldAfter}}, "messages": messages, "access_context": access("source")}

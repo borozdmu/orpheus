@@ -355,6 +355,30 @@ func TestExecutionErrorStillRunsAfterRun(t *testing.T) {
 }
 
 func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
+	testRefreshOnRecovery(t, false, false)
+}
+
+func TestSkillRefreshOnRecovery(t *testing.T) {
+	t.Run("reload", func(t *testing.T) { testRefreshOnRecovery(t, true, false) })
+	t.Run("catalog unavailable", func(t *testing.T) { testRefreshOnRecovery(t, true, true) })
+}
+
+type catalogDriver struct {
+	*fakeDriver
+	reloads int
+	fail    bool
+}
+
+func (d *catalogDriver) ReloadSkills(_ context.Context, cwd string, files []string) error {
+	d.reloads++
+	if d.fail || cwd != "/home/template/workspace" || len(files) != 1 || files[0] != "report/SKILL.md" {
+		return errors.New("catalog unavailable")
+	}
+	return nil
+}
+
+func testRefreshOnRecovery(t *testing.T, withSkills, fail bool) {
+	t.Helper()
 	s, box, first, e := setupHooks(t, true, false)
 	ctx := t.Context()
 	tickUntil(t, e, func() bool { return box.starts == 1 })
@@ -365,6 +389,16 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 	hooks := prior.Configuration.Hooks
 	hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 	change := session.FileScripts{ExpectedBeforeRunSHA256: hash(*hooks.BeforeRun), ExpectedAfterRunSHA256: hash(*hooks.AfterRun), BeforeRun: "#!/bin/sh\n# before_run next\n", AfterRun: "#!/bin/sh\n# after_run next\n"}
+	manifest := `{"files":[{"path":"report/SKILL.md","previous_sha256":"","content":"report"}]}`
+	if withSkills {
+		marker := "\n# orpheus-skills-sha256=" + hash(manifest) + "\n"
+		change.BeforeRun = strings.Replace(change.BeforeRun, "\n", marker, 1)
+		change.AfterRun = strings.Replace(change.AfterRun, "\n", marker, 1)
+		s.Profiles.SkillBundles = []config.SkillBundle{{
+			Namespace: "mattermost/example", Profile: "p", Template: "codex",
+			BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun), Manifest: manifest,
+		}}
+	}
 	s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{{Connector: "mattermost", PreviousBeforeRunSHA256: change.ExpectedBeforeRunSHA256, PreviousAfterRunSHA256: change.ExpectedAfterRunSHA256, BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun)}}
 	request := store.Admission{SessionID: first.SessionID, FileScripts: &change}
 	claim := func(anchor string) (bool, error) {
@@ -418,6 +452,13 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 	box.completeHook(started.ID.String(), box.invoked[3])
 	e.Disconnect()
 	replacement := executor(first.SessionID, s, box.remote)
+	driver := &catalogDriver{fakeDriver: &fakeDriver{r: box.remote}, fail: fail}
+	if withSkills {
+		if string(box.files[path.Join("/home/template/.orpheus/hooks", started.ID.String(), "skills.json")]) != manifest {
+			t.Fatal("wrong manifest in hook")
+		}
+		replacement.NewDriver = func(harness.Sandbox) harness.Driver { return driver }
+	}
 	replacement.Platform = box
 	replacement.RunnerBinary = e.RunnerBinary
 	t.Cleanup(replacement.Disconnect)
@@ -425,7 +466,17 @@ func TestFileScriptRefreshOnNextRunAndWorkerRecovery(t *testing.T) {
 	if replay, err := s.Admit(ctx, request); err != nil || replay != next {
 		t.Fatal("lost response created another run", err)
 	}
+	if fail {
+		tickUntil(t, replacement, waitStatus(next.RunID, session.Failed))
+		if box.starts != 1 || driver.reloads != 1 || box.creates != 1 || string(box.files["saved-file"]) != "original" {
+			t.Fatal("ran with stale catalog or lost workspace")
+		}
+		return
+	}
 	tickUntil(t, replacement, func() bool { return box.starts == 2 })
+	if withSkills && driver.reloads != 1 {
+		t.Fatal("catalog was not reloaded exactly once")
+	}
 	complete(box.remote)
 	tickUntil(t, replacement, waitStatus(next.RunID, session.Completed))
 	if len(box.invoked) != 5 || box.invoked[4] != strings.TrimSpace(change.AfterRun) || box.creates != 1 || box.opens != 1 || string(box.files["saved-file"]) != "original" {
