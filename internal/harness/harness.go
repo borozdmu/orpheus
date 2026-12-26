@@ -150,6 +150,11 @@ type LaunchPreparer interface {
 	PrepareLaunch(context.Context, session.Credentials) error
 }
 
+// SkillReloader refreshes a running harness without replacing its thread.
+type SkillReloader interface {
+	ReloadSkills(context.Context, string, []string) error
+}
+
 // AccountLimitsReader is optional; other harnesses need not implement it.
 type AccountLimitsReader interface {
 	ReadAccountLimits(context.Context) (accountlimits.Snapshot, error)

@@ -40,6 +40,7 @@ func New(s harness.Sandbox, timeout time.Duration, limit int) *Driver {
 
 var _ harness.Driver = (*Driver)(nil)
 var _ harness.LaunchPreparer = (*Driver)(nil)
+var _ harness.SkillReloader = (*Driver)(nil)
 var _ harness.AccountLimitsReader = (*Driver)(nil)
 
 func (d *Driver) StateDir(ctx context.Context) (string, error) {
