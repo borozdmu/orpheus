@@ -19,9 +19,19 @@ func (s *Server) ClaimFileScriptAttempt(ctx context.Context, req api.ClaimFileSc
 	if b == nil {
 		return nil, session.Problem(422, "invalid_file_script_attempt", "A file script claim is required.")
 	}
-	submit, err := s.Store.ClaimFileScriptAttempt(ctx, req.Sid, req.Params.IdempotencyKey, store.FileScriptClaim{
+	claim := store.FileScriptClaim{
 		Anchor: b.Anchor, TriggerPostIDs: b.TriggerPostIds, RequestSHA256: b.RequestSha256,
-	}, bodySHA256(ctx), value(req.Params.XOrpheusAssignmentRequest, ""))
+	}
+	if r := b.RefusalInput; r != nil {
+		if r.Reason != nil {
+			return nil, session.Problem(422, "invalid_file_script_attempt", "Only Orpheus can determine the refusal reason.")
+		}
+		claim.RefusalInput = &session.ModelRefusal{RequestKey: r.RequestKey, InputHash: r.InputHash, Revision: r.Revision, Anchor: r.Anchor}
+		for _, v := range r.Versions {
+			claim.RefusalInput.Versions = append(claim.RefusalInput.Versions, session.RefusedVersion{ID: v.ID, EditAt: v.EditAt, SHA256: v.Sha256})
+		}
+	}
+	submit, err := s.Store.ClaimFileScriptAttempt(ctx, req.Sid, req.Params.IdempotencyKey, claim, bodySHA256(ctx), value(req.Params.XOrpheusAssignmentRequest, ""))
 	if err != nil {
 		return nil, err
 	}

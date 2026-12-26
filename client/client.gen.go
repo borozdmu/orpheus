@@ -1589,7 +1589,8 @@ type FileScriptAttemptStatus string
 
 // FileScriptClaim defines model for FileScriptClaim.
 type FileScriptClaim struct {
-	Anchor string `json:"anchor"`
+	Anchor       string        `json:"anchor"`
+	RefusalInput *ModelRefusal `json:"refusal_input,omitempty"`
 
 	// RequestSha256 SHA-256 of the exact serialized CreateRun body.
 	RequestSha256  string   `json:"request_sha256"`
@@ -1766,6 +1767,18 @@ type MessageItem struct {
 // MessageItemType defines model for MessageItem.Type.
 type MessageItemType string
 
+// ModelRefusal defines model for ModelRefusal.
+type ModelRefusal struct {
+	Anchor    string `json:"anchor"`
+	InputHash string `json:"input_hash"`
+
+	// Reason Set by Core only for failed skill updates. Omitted on claims and incompatible model refusals.
+	Reason     *string            `json:"reason,omitempty"`
+	RequestKey openapi_types.UUID `json:"request_key"`
+	Revision   string             `json:"revision"`
+	Versions   []RefusedVersion   `json:"versions"`
+}
+
 // PendingDecision defines model for PendingDecision.
 type PendingDecision struct {
 	Action string             `json:"action"`
@@ -1794,6 +1807,13 @@ type ProfileHarness string
 // Profiles defines model for Profiles.
 type Profiles struct {
 	Items []Profile `json:"items"`
+}
+
+// RefusedVersion defines model for RefusedVersion.
+type RefusedVersion struct {
+	EditAt int64  `json:"edit_at"`
+	ID     string `json:"id"`
+	Sha256 string `json:"sha256"`
 }
 
 // Run defines model for Run.
@@ -1997,6 +2017,9 @@ type Session struct {
 	// LastRunCreatedAt Creation time of the latest run, not the last activity time.
 	LastRunCreatedAt time.Time          `json:"last_run_created_at"`
 	LastRunID        openapi_types.UUID `json:"last_run_id"`
+
+	// ModelRefusals Final model and skill update refusals for exact Mattermost input versions. Reconcile notices without resubmitting this input.
+	ModelRefusals *[]ModelRefusal `json:"model_refusals,omitempty"`
 
 	// Namespace Logical integration or workflow name. Opaque identifier, 1–128 UTF-8 bytes; no NUL or whitespace-only value. Compared exactly, without normalization.
 	Namespace *string       `json:"namespace"`
