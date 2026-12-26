@@ -327,6 +327,13 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		}
 		if !r.Status.Terminal() {
 			if turn.Status.Terminal() && r.AgentStatus == nil {
+				if turn.Status == session.Failed && turn.ModelFailure == harness.ModelTransient && !snapshot.UnverifiedThread && !turn.UncertainHistory {
+					status, err := interruptedStatus(ctx, tx, r, starts[r.ID], thread, turn.NativeID)
+					if err != nil {
+						return err
+					}
+					turn.Status = status
+				}
 				var problem *session.Error
 				if turn.Status == session.Failed {
 					code := turn.ErrorCode
@@ -370,4 +377,24 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 	record.HistoryPath = snapshot.Path
 	record.HistoryOffset = snapshot.Offset
 	return nil
+}
+
+// A failed stream can arrive after a user cancellation or a committed
+// answer. Never infer success from a draft or an uncertain operation.
+func interruptedStatus(ctx context.Context, tx pgx.Tx, r *RunRecord, start *Operation, thread, turn string) (session.Status, error) {
+	if r.CancelRequestedAt != nil && r.StopReason != nil && *r.StopReason == "user_request" {
+		return session.Cancelled, nil
+	}
+	if r.CancelRequestedAt != nil || r.Status != session.Running || start == nil || start.Status != "confirmed" || start.MessageID == nil {
+		return session.Failed, nil
+	}
+	var receipt modelStartReceipt
+	if json.Unmarshal(start.Result, &receipt) != nil || receipt.UncertainHistory || receipt.TurnID != turn {
+		return session.Failed, nil
+	}
+	saved, err := db.New(tx).HasCommittedModelAnswer(ctx, db.HasCommittedModelAnswerParams{RunID: r.ID, NativePrefix: thread + ":" + turn + ":"})
+	if err != nil || !saved {
+		return session.Failed, err
+	}
+	return session.Completed, nil
 }
