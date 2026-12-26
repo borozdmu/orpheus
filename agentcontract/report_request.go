@@ -57,6 +57,17 @@ func (a Assignment) RetainsPermissions() bool {
 	return a.ScheduledText == nil && (a.ContinuousRun || a.Agent == "mark") && a.RetainedScheduleShape()
 }
 
+// CorporateMessenger identifies the existing corporate receivers. It never grants access.
+func (a Assignment) CorporateMessenger() bool {
+	switch a.Delivery.Connector {
+	case "telegram":
+		return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel")
+	case "mattermost":
+		return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel" || a.Agent == "finance" || a.Agent == "cxassist")
+	}
+	return false
+}
+
 // RetainedScheduleShape is structural only. Non-legacy callers must prove
 // explicit schedule enrollment and both final-body signatures separately.
 func (a Assignment) RetainedScheduleShape() bool {
@@ -67,10 +78,10 @@ func (a Assignment) RetainedScheduleShape() bool {
 		}
 		switch a.Delivery.Connector {
 		case "telegram":
-			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel") &&
+			return a.CorporateMessenger() &&
 				a.Audience.Kind == "exact" && (a.Audience.ChannelType == "telegram-managed" || a.Audience.ChannelType == "telegram-private")
 		case "mattermost":
-			return (a.Agent == "mark" || a.Agent == "devkord" || a.Agent == "counsel" || a.Agent == "finance" || a.Agent == "cxassist") &&
+			return a.CorporateMessenger() &&
 				(a.Audience.Kind == "exact" && (a.Audience.ChannelType == "P" || a.Audience.ChannelType == "D" || a.Audience.ChannelType == "G") ||
 					a.Audience.Kind == "team-current" && a.Audience.ChannelType == "O")
 		}

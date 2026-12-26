@@ -42,6 +42,11 @@ func (f testRunGrantVerifier) VerifyRunGrant(ctx context.Context, req RunGrantVe
 
 func runAuthorityFixture(t *testing.T, private bool) (*Store, session.Acceptance, agentcontract.Assignment, servicecredentials.Grant) {
 	t.Helper()
+	return runAuthorityForAgent(t, private, "second-agent")
+}
+
+func runAuthorityForAgent(t *testing.T, private bool, agent string) (*Store, session.Acceptance, agentcontract.Assignment, servicecredentials.Grant) {
+	t.Helper()
 	s := fixture(t)
 	key := strings.Repeat("w", 40)
 	t.Setenv("RUN_AUTHORITY_TEST_OWNER", key)
@@ -51,7 +56,7 @@ func runAuthorityFixture(t *testing.T, private bool) (*Store, session.Acceptance
 	t.Cleanup(server.Close)
 	s.CredentialClient.HTTP = server.Client()
 	author := agentcontract.Principal{Namespace: "telegram:dm", ID: "10", PrincipalID: "21"}
-	a := agentcontract.Assignment{Schema: agentcontract.Version, InvocationID: uuid.New(), Agent: "second-agent", Author: author,
+	a := agentcontract.Assignment{Schema: agentcontract.Version, InvocationID: uuid.New(), Agent: agent, Author: author,
 		Readers: []agentcontract.Principal{author}, Audience: agentcontract.Audience{Kind: "exact", Instance: "telegram", ChannelType: "telegram-private", ChannelID: "10", Complete: true},
 		Delivery: agentcontract.Route{Connector: "telegram", Source: "bot", Chat: "10", Thread: uuid.NewString(), Message: "100"}, Text: "must not leak", Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC()}}
 	if private {
