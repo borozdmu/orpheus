@@ -484,6 +484,24 @@ func (e JSONResultType) Valid() bool {
 	}
 }
 
+// Defines values for MCPDecisionPhase.
+const (
+	Consume MCPDecisionPhase = "consume"
+	Request MCPDecisionPhase = "request"
+)
+
+// Valid indicates whether the value is a known member of the MCPDecisionPhase enum.
+func (e MCPDecisionPhase) Valid() bool {
+	switch e {
+	case Consume:
+		return true
+	case Request:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageDeliveryStatus.
 const (
 	MessageDeliveryStatusDelivered MessageDeliveryStatus = "delivered"
@@ -1716,6 +1734,18 @@ type LimitsInput struct {
 	RunTimeoutSeconds *int `json:"run_timeout_seconds,omitempty"`
 }
 
+// MCPDecision defines model for MCPDecision.
+type MCPDecision struct {
+	CredentialID string           `json:"credential_id"`
+	Operation    string           `json:"operation"`
+	Phase        MCPDecisionPhase `json:"phase"`
+	Source       string           `json:"source"`
+	Tool         string           `json:"tool"`
+}
+
+// MCPDecisionPhase defines model for MCPDecision.Phase.
+type MCPDecisionPhase string
+
 // Message defines model for Message.
 type Message struct {
 	CreatedAt      time.Time              `json:"created_at"`
@@ -2165,6 +2195,7 @@ type ConfirmAgentAccessJSONBody struct {
 	// AssignmentDigest Verify the stored active assignment for a lease operation.
 	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 	InvocationID     openapi_types.UUID `json:"invocation_id"`
+	McpDecision      *MCPDecision       `json:"mcp_decision,omitempty"`
 
 	// RunID Run owning this invocation. Supply together with session_id.
 	RunID *openapi_types.UUID `json:"run_id,omitempty"`
@@ -6205,6 +6236,7 @@ type ConfirmAgentAccessHTTPResponse struct {
 	JSON200 *struct {
 		AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 		Invocation       openapi_types.UUID `json:"invocation"`
+		McpDecision      *MCPDecision       `json:"mcp_decision,omitempty"`
 
 		// RunID Run owning this invocation. Supply together with session_id.
 		RunID *openapi_types.UUID `json:"run_id,omitempty"`
@@ -6220,6 +6252,7 @@ type ConfirmAgentAccessHTTPResponse struct {
 func (r ConfirmAgentAccessHTTPResponse) GetJSON200() *struct {
 	AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 	Invocation       openapi_types.UUID `json:"invocation"`
+	McpDecision      *MCPDecision       `json:"mcp_decision,omitempty"`
 
 	// RunID Run owning this invocation. Supply together with session_id.
 	RunID *openapi_types.UUID `json:"run_id,omitempty"`
@@ -8893,6 +8926,7 @@ func ParseConfirmAgentAccessHTTPResponse(rsp *http.Response) (*ConfirmAgentAcces
 		var dest struct {
 			AssignmentDigest *string            `json:"assignment_digest,omitempty"`
 			Invocation       openapi_types.UUID `json:"invocation"`
+			McpDecision      *MCPDecision       `json:"mcp_decision,omitempty"`
 
 			// RunID Run owning this invocation. Supply together with session_id.
 			RunID *openapi_types.UUID `json:"run_id,omitempty"`

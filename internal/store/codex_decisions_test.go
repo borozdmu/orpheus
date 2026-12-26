@@ -27,7 +27,12 @@ type decisionFixture struct {
 
 func newDecisionFixture(t *testing.T) decisionFixture {
 	t.Helper()
-	s, accepted, a, _ := runAuthorityFixture(t, false)
+	return decisionForAgent(t, false, "second-agent")
+}
+
+func decisionForAgent(t *testing.T, private bool, agent string) decisionFixture {
+	t.Helper()
+	s, accepted, a, _ := runAuthorityForAgent(t, private, agent)
 	s.Settings.WorkerPoll = 5 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -331,5 +336,44 @@ func TestCodexDecisionCancelledWait(t *testing.T) {
 	f.send(t, next, "decline")
 	if result := <-done; result.err != nil || result.answer != "decline" {
 		t.Fatal(result)
+	}
+}
+
+func TestCodexDecisionOperatorAttempt(t *testing.T) {
+	f := decisionForAgent(t, true, "mark")
+	key := strings.Repeat("a", 64)
+	check := func(tool string, consume bool) error {
+		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, consume)
+	}
+	if check("edit", true) == nil {
+		t.Fatal("unconfirmed spend")
+	}
+	done := make(chan error, 1)
+	go func() { done <- check("edit", false) }()
+	for {
+		pending := f.send(t, uuid.Nil, "")
+		if len(pending) == 1 {
+			f.send(t, pending[0].ID, "accept")
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("no question", err)
+		case <-f.ctx.Done():
+			t.Fatal(f.ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if check("another", true) == nil {
+		t.Fatal("wrong tool")
+	}
+	if err := check("edit", true); err != nil {
+		t.Fatal(err)
+	}
+	if check("edit", true) == nil {
+		t.Fatal("replayed answer")
 	}
 }

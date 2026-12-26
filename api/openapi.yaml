@@ -1,5 +1,15 @@
 components:
     schemas:
+        MCPDecision:
+            type: object
+            additionalProperties: false
+            required: [phase, operation, credential_id, source, tool]
+            properties:
+                phase: {type: string, enum: [request, consume]}
+                operation: {type: string, pattern: '^[0-9a-f]{64}$'}
+                credential_id: {type: string, minLength: 1}
+                source: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}
+                tool: {type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$'}
         DecisionRequest:
             type: object
             additionalProperties: false
@@ -1807,6 +1817,7 @@ paths:
                                 invocation_id: {type: string, format: uuid}
                                 session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
                                 run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
+                                mcp_decision: {$ref: '#/components/schemas/MCPDecision'}
                                 assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$', description: Verify the stored active assignment for a lease operation.}
             responses:
                 '200':
@@ -1821,6 +1832,7 @@ paths:
                                     invocation: {type: string, format: uuid}
                                     session_id: {type: string, format: uuid, description: Session owning this invocation. Supply together with run_id.}
                                     run_id: {type: string, format: uuid, description: Run owning this invocation. Supply together with session_id.}
+                                    mcp_decision: {$ref: '#/components/schemas/MCPDecision'}
                                     assignment_digest: {type: string, pattern: '^[0-9a-f]{64}$'}
                 default:
                     description: Access could not be confirmed

@@ -304,3 +304,62 @@ func (s *Store) AwaitDecision(ctx context.Context, sid, rid uuid.UUID, step Deci
 		}
 	}
 }
+
+// ConfirmMCPDecision links the operator's immutable attempt to one active
+// author decision. The request never carries the source arguments or token.
+func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, digest, credential, operation, source, tool string, consume bool) error {
+	if !deliveryKey.MatchString(operation) || !deliveryKey.MatchString(digest) || credential == "" || source == "" || tool == "" {
+		return decisionDenied()
+	}
+	row, err := db.New(s.Pool).InvocationRun(ctx, invocation)
+	if err != nil {
+		return decisionDenied()
+	}
+	action := "Запись через " + source + " · " + tool + " · " + operation[:16]
+	var initial servicecredentials.State
+	var step DecisionTurn
+	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {
+		state, e := s.decisionState(ctx, tx, row.SessionID, row.ID, invocation)
+		if e != nil || state.Entries["kord"].Grant.CredentialID != credential || record.ThreadID == nil {
+			return decisionDenied()
+		}
+		assignment, e := agentcontract.Decode(*state.Context.Assignment)
+		if e != nil || !assignment.CorporateMessenger() || assignment.Confirmation.Digest != digest || assignment.InvocationID != invocation {
+			return decisionDenied()
+		}
+		run, e := GetRun(ctx, tx, row.SessionID, row.ID)
+		if e != nil || run.NativeTurnID == nil {
+			return decisionDenied()
+		}
+		step = DecisionTurn{Thread: *record.ThreadID, Turn: *run.NativeTurnID}
+		if !step.active(ctx, tx, record, row.ID) {
+			return decisionDenied()
+		}
+		initial = state
+		if !consume {
+			return nil
+		}
+		receipt, e := db.New(tx).FindOperation(ctx, db.FindOperationParams{SessionID: row.SessionID, RunID: &row.ID, Kind: decisionSlot + ":" + operation})
+		if e != nil || receipt.Status != "confirmed" || receipt.AttemptedAt != nil {
+			return decisionDenied()
+		}
+		var q codexQuestion
+		binding, e := decisionBinding(state)
+		if e != nil || json.Unmarshal(receipt.Result, &q) != nil || q.ID != receipt.ID || q.Decision != "accept" || q.Action != action || q.Step != step || q.Binding != binding {
+			return decisionDenied()
+		}
+		now := time.Now()
+		receipt.AttemptedAt = &now
+		return SaveOperation(ctx, tx, &receipt)
+	})
+	if err != nil || consume {
+		return err
+	}
+	answer, err := s.AwaitDecision(ctx, row.SessionID, row.ID, step, operation, action, initial, func(check context.Context) bool {
+		return s.ConfirmInvocation(check, invocation, &digest, &row.SessionID, &row.ID) == nil
+	})
+	if err != nil || answer != "accept" {
+		return decisionDenied()
+	}
+	return nil
+}
