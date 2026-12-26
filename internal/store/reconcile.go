@@ -389,7 +389,8 @@ func interruptedStatus(ctx context.Context, tx pgx.Tx, r *RunRecord, start *Oper
 		return session.Failed, nil
 	}
 	var receipt modelStartReceipt
-	if json.Unmarshal(start.Result, &receipt) != nil || receipt.UncertainHistory || receipt.TurnID != turn {
+	confirmed := json.Unmarshal(start.Result, &receipt) == nil && !receipt.UncertainHistory && receipt.TurnID == turn
+	if !confirmed {
 		return session.Failed, nil
 	}
 	saved, err := db.New(tx).HasCommittedModelAnswer(ctx, db.HasCommittedModelAnswerParams{RunID: r.ID, NativePrefix: thread + ":" + turn + ":"})

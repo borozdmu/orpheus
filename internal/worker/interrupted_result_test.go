@@ -3,9 +3,10 @@
 package worker
 
 import (
+	"testing"
+
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/session"
-	"testing"
 )
 
 func TestModelContinuationInterruptedResult(t *testing.T) {
