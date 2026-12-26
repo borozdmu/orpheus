@@ -1,9 +1,10 @@
 package agentcontract
 
 import (
-	"github.com/google/uuid"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestDecisionText(t *testing.T) {

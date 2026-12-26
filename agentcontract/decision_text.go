@@ -1,8 +1,9 @@
 package agentcontract
 
 import (
-	"github.com/google/uuid"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // Use the complete question ID. No short-code registry or ambiguous prefix.
