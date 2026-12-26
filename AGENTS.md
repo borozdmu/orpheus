@@ -7,7 +7,7 @@
 3. For a new independent task, create one branch from the fetched `origin/main` (for example, `git switch -c codex/<task> origin/main` in a clean checkout). When working with a local `main`, update it using `git merge --ff-only origin/main`. Read-only work needs no branch.
 4. Fetch main again before merging. Review the diff and required checks for the final PR revision. After merge, clean up only this task's branch and clean worktree once the changes are included and no one is using them.
 
-After merging to main, shared CI runs automatically. Before releasing a verified set, match the intended product commit to its entry in the [verified manifest](https://github.com/borozdmu/ai-agents-releases-ci/blob/latest-verified/latest.json).
+After merging to main, shared CI runs automatically. When tracking or resuming a release, run `doctor` for the intended orpheus merge SHA first. Use `resume` to wait for that same SHA following the [shared CI instructions](https://github.com/borozdmu/ai-agents-releases-ci/blob/main/knowledge/README.md#как-дождаться-общего-ci). Do not rerun CI just because it is pending. Before releasing a verified set, match the intended product commit to its entry in the [verified manifest](https://github.com/borozdmu/ai-agents-releases-ci/blob/latest-verified/latest.json).
 
 Read [README.md](README.md).
 
