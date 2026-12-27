@@ -306,6 +306,15 @@ func (c Client) issueForRequest(ctx context.Context, cfg Config, service string,
 		if err != nil {
 			return Grant{}, err
 		}
+		// confirm checked the live roster. Verify the fresh signature locally
+		// too. Assignment validation requires ordinary Mattermost and exact,
+		// complete readers for this combination.
+		if service == "kord" && a.DeliveryJournal && a.Audience.ChannelType == "G" {
+			if retained || proof != nil || c.VerifyAssignment(cfg, a) != nil {
+				return Grant{}, session.Problem(403, "assignment_request_unconfirmed", "A current group requires a fresh signed assignment.")
+			}
+			body["current_group"] = true
+		}
 		var deadline time.Time
 		if a.ContinuousRun {
 			// Active-run confirmation must never substitute for fresh admission.

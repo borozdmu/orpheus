@@ -21,6 +21,13 @@ import (
 )
 
 func TestNativeDeliveryJournal(t *testing.T) {
+	t.Run("continuous", func(t *testing.T) { testNativeDeliveryJournal(t, true, "P") })
+	for _, channel := range []string{"P", "G"} {
+		t.Run(channel, func(t *testing.T) { testNativeDeliveryJournal(t, false, channel) })
+	}
+}
+
+func testNativeDeliveryJournal(t *testing.T, continuous bool, channel string) {
 	server, s := testServer(t)
 	ctx := t.Context()
 	secret := strings.Repeat("k", 40)
@@ -28,7 +35,13 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	const body = `{"namespace":"mattermost/participant","external_key":"source:channel:room:thread:root","messages":[{"text":"private-text"}],"configuration":{"agent":{"profile":"default"},"sandbox":{"template":"codex"}}}`
 	run := decodeHTTP[session.Acceptance](t, externalRequest(t, server, "POST", "/api/v1/sessions", body, uuid.NewString(), 202))
 	actor := agentcontract.Principal{Namespace: "mm", ID: "owner", PrincipalID: "42"}
-	a := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: true, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: "mattermost", Source: "source", Chat: "room", Thread: "root", Message: "request"}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: "P", Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC().Add(-time.Hour)}, Text: "private-text"}
+	a := agentcontract.Assignment{Schema: agentcontract.Version, ContinuousRun: continuous, DeliveryJournal: !continuous, InvocationID: uuid.New(), Agent: "mark", Author: actor, Readers: []agentcontract.Principal{actor}, Delivery: agentcontract.Route{Connector: "mattermost", Source: "source", Chat: "room", Thread: "root", Message: "request"}, Audience: agentcontract.Audience{Kind: "exact", Instance: "source", ChannelID: "room", ChannelType: channel, Complete: true}, Confirmation: agentcontract.Confirmation{ObservedAt: time.Now().UTC().Add(-time.Hour)}, Text: "private-text"}
+	if !continuous && channel == "P" {
+		a.MattermostTeamID = strings.Repeat("x", 26)
+	}
+	if channel == "G" {
+		a.Readers = append(a.Readers, agentcontract.Principal{Namespace: "mm", ID: "peer", PrincipalID: "43"})
+	}
 	if err := a.Seal(secret); err != nil {
 		t.Fatal(err)
 	}
@@ -82,13 +95,40 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	// Even a correctly authenticated delivery client cannot turn a historical
 	// run or an altered assignment into a fresh permission to send.
 	legacy := a
-	legacy.ContinuousRun = false
+	legacy.ContinuousRun, legacy.DeliveryJournal = false, false
+	legacy.Audience.ChannelType = "P"
+	legacy.MattermostTeamID = ""
 	if err := legacy.Seal(secret); err != nil {
 		t.Fatal(err)
 	}
 	tampered := a
 	tampered.Text = "changed"
-	for _, denied := range []agentcontract.Assignment{legacy, tampered} {
+	unsigned := legacy
+	unsigned.DeliveryJournal = true
+	deniedTasks := []agentcontract.Assignment{legacy, tampered, unsigned}
+	if a.MattermostTeamID != "" {
+		changed := a
+		changed.MattermostTeamID = strings.Repeat("b", 26)
+		deniedTasks = append(deniedTasks, changed)
+	}
+	for _, change := range []func(*agentcontract.Assignment){
+		func(x *agentcontract.Assignment) { x.InvocationID = uuid.New() },
+		func(x *agentcontract.Assignment) { x.Delivery.Thread = "different" },
+		func(x *agentcontract.Assignment) { x.Delivery.Chat = "other"; x.Audience.ChannelID = "other" },
+		func(x *agentcontract.Assignment) {
+			x.Author.ID = "other"
+			x.Readers = []agentcontract.Principal{x.Author}
+		},
+		func(x *agentcontract.Assignment) { x.Confirmation.ObservedAt = time.Now().Add(time.Hour) },
+	} {
+		otherTask := a
+		change(&otherTask)
+		if err := otherTask.Seal(secret); err != nil {
+			t.Fatal(err)
+		}
+		deniedTasks = append(deniedTasks, otherTask)
+	}
+	for _, denied := range deniedTasks {
 		raw, err := json.Marshal(denied)
 		if err != nil {
 			t.Fatal(err)
@@ -98,6 +138,10 @@ func TestNativeDeliveryJournal(t *testing.T) {
 		}
 		post(server, "key", secret, "claim", part, "", uuid.New(), 403)
 		post(server, "key", secret, "pre_send_check", part, "", uuid.New(), 403)
+	}
+	var count int
+	if err = s.Pool.QueryRow(ctx, "SELECT count(*) FROM operations WHERE run_id=$1 AND kind LIKE 'mattermost_delivery:%'", run.RunID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("denied delivery persisted", err, count)
 	}
 	if _, err = s.Pool.Exec(ctx, "UPDATE run_service_credentials SET access_context=$1 WHERE run_id=$2", access, run.RunID); err != nil {
 		t.Fatal(err)
@@ -190,6 +234,9 @@ func TestNativeDeliveryJournal(t *testing.T) {
 	view := decodeHTTP[session.Run](t, externalRequest(t, restarted, "GET", strings.TrimSuffix(agentcontract.DeliveryPath(run.SessionID, run.RunID), "/deliveries"), "", "", 200))
 	if len(view.Deliveries) != 2 || view.Deliveries[0].ReplyID != reply || view.Deliveries[1].Reason != "send_rejected" {
 		t.Fatal("missing card status")
+	}
+	if err = s.Pool.QueryRow(ctx, "SELECT count(*) FROM operations WHERE run_id=$1 AND kind=$2", run.RunID, "mattermost_delivery:"+part).Scan(&count); err != nil || count != 1 {
+		t.Fatal("duplicate delivery", err, count)
 	}
 	var leaked bool
 	if err = s.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM operations WHERE run_id=$1 AND (parameters::text || result::text) LIKE '%private-text%')", run.RunID).Scan(&leaked); err != nil || leaked {

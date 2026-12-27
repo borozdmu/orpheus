@@ -71,6 +71,15 @@ keeps running when its session token counter reaches the configured threshold.
 See [model reply recovery](docs/service-credentials.md#recovering-a-model-reply)
 for compatible model selection, interrupted replies and empty results.
 
+[Assignment recovery](internal/worker/assignment_journal.go) uses the existing
+session and operation records. Before launching a process, starting a turn or
+sending a clarification, the worker locks the session and reads the operation
+again. Only an unattempted pending operation can be dispatched. Confirmed
+operations reuse their result. A missing acknowledgement requires reconciliation.
+The internal record contains a version, conversation and request IDs, state and
+next step. These identifiers do not grant access to messages or files. Each
+connector must check access in the current conversation before recovering data.
+
 Run and hook deadlines are independent of the sandbox timeout. The worker creates
 and reconnects sandboxes with a five-minute lease and renews it once per minute
 while preparing, executing or finalizing a run. A one-hour run does not require

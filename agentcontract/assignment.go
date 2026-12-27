@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ func SupportsRunWindow(agent string, seconds int) bool {
 type Assignment struct {
 	ScheduledText    *ScheduledText             `json:"schedule_text,omitzero"`
 	ContinuousRun    bool                       `json:"continuous_run,omitzero"`
+	DeliveryJournal  bool                       `json:"delivery_journal,omitzero"`
+	MattermostTeamID string                     `json:"mattermost_team_id,omitzero"`
 	RunWindowSeconds int                        `json:"run_window_seconds,omitzero"`
 	PrivateGroup     *PrivateGroup              `json:"private_group,omitzero"`
 	Audience         Audience                   `json:"audience"`
@@ -82,9 +85,33 @@ type Assignment struct {
 func plain(s string) bool {
 	return s != "" && len(s) <= 256 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\r\n")
 }
+
+var mattermostTeamID = regexp.MustCompile(`^[a-z0-9]{26}$`)
+
+// UsesDeliveryJournal selects the receipt protocol only. Verify the signed
+// assignment and the connector request before recording a delivery.
+func (a Assignment) UsesDeliveryJournal() bool {
+	return a.ContinuousRun || a.DeliveryJournal && a.Validate() == nil
+}
+
+func (a Assignment) ordinaryMattermostDelivery() bool {
+	_, parent := a.ProviderContext["mcp_parent"]
+	return a.Delivery.Connector == "mattermost" && a.RunWindowSeconds == 0 &&
+		a.ScheduledText == nil && a.ReportJob == nil && a.PrivateGroup == nil && !parent && a.Author.BotID == "" &&
+		plain(a.Delivery.Thread) && !strings.HasPrefix(a.Delivery.Thread, "space-schedule:") &&
+		!strings.HasPrefix(a.Delivery.Message, "space-occurrence:") &&
+		(a.Audience.ChannelType == "P" || a.Audience.ChannelType == "D" || a.Audience.ChannelType == "G" || a.Audience.ChannelType == "O")
+}
+
 func (a Assignment) Validate() error {
 	fail := errors.New("invalid corporate assignment")
-	if a.ContinuousRun && !a.RetainedScheduleShape() || a.Audience.ChannelType == "G" && !a.ContinuousRun {
+	if a.DeliveryJournal && a.ContinuousRun || (a.DeliveryJournal || a.MattermostTeamID != "") && !a.ordinaryMattermostDelivery() {
+		return fail
+	}
+	if a.MattermostTeamID != "" && (a.Audience.ChannelType != "P" || !mattermostTeamID.MatchString(a.MattermostTeamID)) {
+		return fail
+	}
+	if a.ContinuousRun && !a.RetainedScheduleShape() || a.Audience.ChannelType == "G" && !a.ContinuousRun && !a.DeliveryJournal {
 		return fail
 	}
 	if a.RunWindowSeconds != 0 {

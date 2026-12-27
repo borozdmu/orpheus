@@ -177,6 +177,10 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 				if err != nil {
 					return err
 				}
+				// Reconciliation can commit between invoke and this transaction.
+				if m.DeliveryStatus != nil && *m.DeliveryStatus == "delivered" {
+					continue
+				}
 				m.DeliveryStatus = &status
 				m.Error = problem
 				if err := store.PublishMessage(ctx, tx, r, &m); err != nil {
