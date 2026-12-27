@@ -40,3 +40,12 @@ WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
       ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
        OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')));
+
+-- name: HasCommittedModelAnswer :one
+SELECT (EXISTS (SELECT 1 FROM messages m
+                WHERE m.run_id = sqlc.arg(run_id)::uuid AND m.role = 'assistant'
+                  AND m.kind = 'answer' AND m.text ~ '[^[:space:]]'
+                  AND starts_with(m.native_key, sqlc.arg(native_prefix)::text))
+    AND NOT EXISTS (SELECT 1 FROM tool_calls WHERE run_id = sqlc.arg(run_id)::uuid)
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = sqlc.arg(run_id)::uuid
+                    AND role = 'user' AND delivery_status IS DISTINCT FROM 'delivered'))::boolean AS saved;
