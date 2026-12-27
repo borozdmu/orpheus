@@ -121,48 +121,25 @@ func (e *Executor) operation(ctx context.Context, kind string, rid, mid *uuid.UU
 }
 func (e *Executor) opStatus(ctx context.Context, id uuid.UUID, status string, result any) error {
 	if status == "sending" {
-		blocked := false
-		err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, _ *store.SessionRecord) error {
-			o, err := db.New(tx).GetSessionOperation(ctx, db.GetSessionOperationParams{ID: id, SessionID: e.ID})
-			if err != nil {
-				return err
-			}
-			if o.Kind == "launch" && o.RunID != nil {
-				run, err := store.GetRun(ctx, tx, e.ID, *o.RunID)
-				if err != nil {
-					return err
-				}
-				if run.Status.Terminal() || run.CancelRequestedAt != nil {
-					blocked = true
-					return nil
-				}
-			}
-			o.Status = status
-			if o.AttemptedAt == nil {
-				o.AttemptedAt = new(time.Now().UTC())
-			}
-			return store.SaveOperation(ctx, tx, &o)
-		})
-		if err != nil {
-			return err
-		}
-		if blocked {
-			return errProvisionWait
-		}
-		return nil
+		_, err := e.beginOperation(ctx, id, false)
+		return err
 	}
 	return e.Store.SetOperation(ctx, e.ID, id, status, result)
 }
 
 func (e *Executor) invoke(ctx context.Context, o store.Operation, call func() (operationResult, error)) (operationResult, error) {
-	if o.Status == "confirmed" {
-		return decodeResult(o)
-	}
-	if o.Status != "pending" {
-		return operationResult{}, harness.ErrUncertain
-	}
-	if err := e.opStatus(ctx, o.ID, "sending", nil); err != nil {
+	// A pending snapshot may predate another worker's sending intent.
+	current, err := e.beginOperation(ctx, o.ID, true)
+	if err != nil {
 		return operationResult{}, err
+	}
+	switch assignmentRecovery(current).NextStep {
+	case "reuse":
+		return decodeResult(current)
+	case "dispatch":
+		// This transaction alone recorded the sending intent.
+	default:
+		return operationResult{}, harness.ErrUncertain
 	}
 	result, err := call()
 	if err != nil {
