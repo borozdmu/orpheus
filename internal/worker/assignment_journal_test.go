@@ -3,10 +3,14 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/harness"
+	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 func TestAssignmentJournalStaleIntent(t *testing.T) {
@@ -95,5 +99,57 @@ func TestAssignmentJournalInFlight(t *testing.T) {
 	r := assignmentRecovery(*stored)
 	if r.Version != 1 || r.ConversationID != a.SessionID || r.RequestID != o.ID || r.State != "confirmed" || r.NextStep != "reuse" {
 		t.Fatal("wrong recovery decision")
+	}
+}
+
+type delayedStart struct {
+	late error
+	*fakeDriver
+	seen func()
+}
+
+func (d delayedStart) Start(ctx context.Context, a session.AgentConfiguration, id string, texts []string) (string, error) {
+	_, err := d.fakeDriver.Start(ctx, a, id, texts)
+	if err != nil {
+		return "", err
+	}
+	d.seen()
+	return "", d.late
+}
+
+func TestAssignmentJournalLateAcknowledgement(t *testing.T) {
+	for name, late := range map[string]error{"timeout": harness.ErrUncertain, "reject": harness.ErrRejected} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s, r, a, e := setup(t)
+			var opID uuid.UUID
+			e.NewDriver = func(harness.Sandbox) harness.Driver {
+				return delayedStart{late, &fakeDriver{r: r}, func() {
+					next := executor(a.SessionID, s, r)
+					defer next.Disconnect()
+					tick(t, next)
+					saved, err := s.LatestAttempt(ctx, a.SessionID, "start")
+					if err != nil || saved == nil || saved.Status != "confirmed" {
+						t.Fatal("not confirmed by worker 2", err)
+					}
+					opID = saved.ID
+				}}
+			}
+			err := e.Tick(ctx)
+			if err != nil && !errors.Is(err, harness.ErrUncertain) && !errors.Is(err, harness.ErrRejected) {
+				t.Fatal(err)
+			}
+			o, err := s.GetOperation(ctx, opID)
+			if err != nil || o == nil {
+				t.Fatal(err)
+			}
+			m, err := store.GetMessage(ctx, s.Pool, a.MessageID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.Status != "confirmed" || m.DeliveryStatus == nil || *m.DeliveryStatus != "delivered" || r.starts != 1 {
+				t.Error("lost confirmation after late response")
+			}
+		})
 	}
 }

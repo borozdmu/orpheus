@@ -141,27 +141,44 @@ func (e *Executor) invoke(ctx context.Context, o store.Operation, call func() (o
 	default:
 		return operationResult{}, harness.ErrUncertain
 	}
-	result, err := call()
+	result, callErr := call()
+	// A second executor may already have confirmed this action from history.
+	err = e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, _ *store.SessionRecord) error {
+		saved, err := db.New(tx).GetSessionOperation(ctx, db.GetSessionOperationParams{ID: o.ID, SessionID: e.ID})
+		if err != nil {
+			return err
+		}
+		if saved.Status == "confirmed" {
+			callErr = nil
+			result, err = decodeResult(saved)
+			return err
+		}
+		if saved.Status != "sending" {
+			return harness.ErrUncertain
+		}
+		_, executionFailure := errors.AsType[*harness.ExecutionError](callErr)
+		switch {
+		case callErr == nil:
+			saved.Status = "confirmed"
+			saved.Result, err = json.Marshal(result)
+			if err != nil {
+				return err
+			}
+		case errors.Is(callErr, harness.ErrRejected) || errors.Is(callErr, harness.ErrNotFound) || executionFailure:
+			saved.Status = "failed"
+			if errors.Is(callErr, harness.ErrEnvironmentRejected) {
+				callErr = harness.Failure("environment_unavailable", "Sandbox operation was rejected.")
+			}
+		default:
+			saved.Status = "uncertain"
+			callErr = harness.ErrUncertain
+		}
+		return store.SaveOperation(ctx, tx, &saved)
+	})
 	if err != nil {
-		_, executionFailure := errors.AsType[*harness.ExecutionError](err)
-		if errors.Is(err, harness.ErrRejected) || errors.Is(err, harness.ErrNotFound) || executionFailure {
-			if saveErr := e.opStatus(ctx, o.ID, "failed", nil); saveErr != nil {
-				return result, saveErr
-			}
-			if errors.Is(err, harness.ErrEnvironmentRejected) {
-				return result, harness.Failure("environment_unavailable", "Sandbox operation was rejected.")
-			}
-			return result, err
-		}
-		if saveErr := e.opStatus(ctx, o.ID, "uncertain", nil); saveErr != nil {
-			return result, saveErr
-		}
-		return result, harness.ErrUncertain
-	}
-	if err := e.opStatus(ctx, o.ID, "confirmed", result); err != nil {
 		return result, err
 	}
-	return result, nil
+	return result, callErr
 }
 func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error {
 	unavailable := f.Code == "sandbox_lost" || f.Code == "context_lost"
