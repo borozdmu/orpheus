@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
@@ -60,6 +61,19 @@ func publicRuns(ctx context.Context, q db.DBTX, records []RunRecord) ([]session.
 	return out, nil
 }
 
+// Only for the assignment loaded from this run. A receipt proves ownership
+// of the route, never a current audience or authority to read data.
+func (s *Store) deliveryBinding(cfg servicecredentials.Config, access session.AccessContext, a agentcontract.Assignment) bool {
+	if !a.UsesDeliveryJournal() || a.Delivery.Connector != "mattermost" || a.ReportJob != nil {
+		return false
+	}
+	if a.ContinuousRun {
+		return s.CredentialClient.ConfirmStoredAssignment(cfg, access, a.Confirmation.Digest) == nil
+	}
+	return a.Author.Namespace == access.Subject.Namespace && a.Author.ID == access.Subject.ID &&
+		!a.Confirmation.ObservedAt.After(time.Now()) && s.CredentialClient.VerifyHistoricalAssignment(cfg, a) == nil
+}
+
 // The signed route survives expiry of the run's credentials. Never open or
 // refresh a credential to reconcile a receipt, or ask for current membership.
 func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRecord, rid uuid.UUID, u DeliveryUpdate) error {
@@ -74,10 +88,10 @@ func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRe
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
 	cfg := s.Profiles.Services["kord"].ProviderFor(&access)
-	if err != nil || cfg == nil || !a.ContinuousRun || a.ReportJob != nil || a.Delivery.Connector != "mattermost" ||
+	if err != nil || cfg == nil ||
 		a.InvocationID != row.InvocationID || a.InvocationID != access.InvocationID ||
 		*record.ExternalKey != a.Delivery.Source+":channel:"+a.Delivery.Chat+":thread:"+a.Delivery.Thread ||
-		s.CredentialClient.ConfirmStoredAssignment(*cfg, access, a.Confirmation.Digest) != nil ||
+		!s.deliveryBinding(*cfg, access, a) ||
 		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
 		return denied
 	}

@@ -121,70 +121,64 @@ func (e *Executor) operation(ctx context.Context, kind string, rid, mid *uuid.UU
 }
 func (e *Executor) opStatus(ctx context.Context, id uuid.UUID, status string, result any) error {
 	if status == "sending" {
-		blocked := false
-		err := e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, _ *store.SessionRecord) error {
-			o, err := db.New(tx).GetSessionOperation(ctx, db.GetSessionOperationParams{ID: id, SessionID: e.ID})
-			if err != nil {
-				return err
-			}
-			if o.Kind == "launch" && o.RunID != nil {
-				run, err := store.GetRun(ctx, tx, e.ID, *o.RunID)
-				if err != nil {
-					return err
-				}
-				if run.Status.Terminal() || run.CancelRequestedAt != nil {
-					blocked = true
-					return nil
-				}
-			}
-			o.Status = status
-			if o.AttemptedAt == nil {
-				o.AttemptedAt = new(time.Now().UTC())
-			}
-			return store.SaveOperation(ctx, tx, &o)
-		})
-		if err != nil {
-			return err
-		}
-		if blocked {
-			return errProvisionWait
-		}
-		return nil
+		_, err := e.beginOperation(ctx, id, false)
+		return err
 	}
 	return e.Store.SetOperation(ctx, e.ID, id, status, result)
 }
 
 func (e *Executor) invoke(ctx context.Context, o store.Operation, call func() (operationResult, error)) (operationResult, error) {
-	if o.Status == "confirmed" {
-		return decodeResult(o)
-	}
-	if o.Status != "pending" {
-		return operationResult{}, harness.ErrUncertain
-	}
-	if err := e.opStatus(ctx, o.ID, "sending", nil); err != nil {
+	// A pending snapshot may predate another worker's sending intent.
+	current, err := e.beginOperation(ctx, o.ID, true)
+	if err != nil {
 		return operationResult{}, err
 	}
-	result, err := call()
-	if err != nil {
-		_, executionFailure := errors.AsType[*harness.ExecutionError](err)
-		if errors.Is(err, harness.ErrRejected) || errors.Is(err, harness.ErrNotFound) || executionFailure {
-			if saveErr := e.opStatus(ctx, o.ID, "failed", nil); saveErr != nil {
-				return result, saveErr
-			}
-			if errors.Is(err, harness.ErrEnvironmentRejected) {
-				return result, harness.Failure("environment_unavailable", "Sandbox operation was rejected.")
-			}
-			return result, err
-		}
-		if saveErr := e.opStatus(ctx, o.ID, "uncertain", nil); saveErr != nil {
-			return result, saveErr
-		}
-		return result, harness.ErrUncertain
+	switch assignmentRecovery(current).NextStep {
+	case "reuse":
+		return decodeResult(current)
+	case "dispatch":
+		// This transaction alone recorded the sending intent.
+	default:
+		return operationResult{}, harness.ErrUncertain
 	}
-	if err := e.opStatus(ctx, o.ID, "confirmed", result); err != nil {
+	result, callErr := call()
+	// A second executor may already have confirmed this action from history.
+	err = e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, _ *store.SessionRecord) error {
+		saved, err := db.New(tx).GetSessionOperation(ctx, db.GetSessionOperationParams{ID: o.ID, SessionID: e.ID})
+		if err != nil {
+			return err
+		}
+		if saved.Status == "confirmed" {
+			callErr = nil
+			result, err = decodeResult(saved)
+			return err
+		}
+		if saved.Status != "sending" {
+			return harness.ErrUncertain
+		}
+		_, executionFailure := errors.AsType[*harness.ExecutionError](callErr)
+		switch {
+		case callErr == nil:
+			saved.Status = "confirmed"
+			saved.Result, err = json.Marshal(result)
+			if err != nil {
+				return err
+			}
+		case errors.Is(callErr, harness.ErrRejected) || errors.Is(callErr, harness.ErrNotFound) || executionFailure:
+			saved.Status = "failed"
+			if errors.Is(callErr, harness.ErrEnvironmentRejected) {
+				callErr = harness.Failure("environment_unavailable", "Sandbox operation was rejected.")
+			}
+		default:
+			saved.Status = "uncertain"
+			callErr = harness.ErrUncertain
+		}
+		return store.SaveOperation(ctx, tx, &saved)
+	})
+	if err != nil {
 		return result, err
 	}
-	return result, nil
+	return result, callErr
 }
 func (e *Executor) failure(ctx context.Context, f *harness.ExecutionError) error {
 	unavailable := f.Code == "sandbox_lost" || f.Code == "context_lost"

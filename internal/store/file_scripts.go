@@ -62,7 +62,7 @@ func (s *Store) prepareFileScripts(record *SessionRecord, change session.FileScr
 	if connector == "" {
 		return session.HooksConfiguration{}, session.Problem(403, "file_scripts_denied", "A connector session is required.")
 	}
-	return s.Profiles.RefreshFileScripts(connector, record.Configuration.Public, change)
+	return s.Profiles.RefreshSessionScripts(*record.Namespace, record.Configuration.Public, change)
 }
 
 // Admission owns the row lock and has excluded all non-terminal runs. Recheck

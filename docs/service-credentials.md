@@ -293,13 +293,34 @@ transfer. After an uncertain external send the connector reconciles its delivery
 journal before attempting another send. A terminal, cancelled or expired run
 cannot be used for this check.
 
+### Ordinary Mattermost delivery receipts
+
+Before signing an ordinary Mattermost assignment, the connector can set
+`delivery_journal: true`. For private channels (`P`) only, the connector can
+also bind the registered team using `mattermost_team_id` (26 lowercase ASCII
+letters or digits). The connector checks the registration and current readers.
+Both fields participate in the signature and are omitted when unset.
+
+Only for a new ordinary group (`G`) with this marker, Orpheus sends top-level
+`current_group: true` to Kord in `issue_assignment` after confirming the
+current exact roster and verifying the fresh signature. Neither signed field
+is copied into the provider projection. Renewals still check the audience
+and omit `current_group`. Neither retention nor expiration rules change.
+
+For a receipt, Orpheus checks the stored signature, actor, invocation, original
+thread and signed request for this run without issuing or renewing credentials.
+A receipt grants no access to data. A legacy ordinary assignment without the
+marker cannot use this journal. Older HTTP handlers reject the new ordinary
+claims. Do not retry a send on rejection.
+
 ### Continuous corporate runs
 
 The connector sets `continuous_run: true` before sealing the ordinary assignment.
 This covers Mark, DevKord and Counsel on Telegram and Mattermost, plus Finance
 and CXAssist on Mattermost. The usual audience witness and fresh admission apply.
-Mattermost group messages (`G`) require the exact, complete readers of such a
-signed run. A team witness does not authorize a group message.
+Mattermost group messages (`G`) require the exact, complete readers of a
+signed continuous run or an ordinary signed delivery journal assignment.
+A team witness does not authorize a group message.
 The signed mode is separate from Mark's fixed window, private delegation,
 parent reads, report stages and scheduled occurrences. They keep their contracts.
 

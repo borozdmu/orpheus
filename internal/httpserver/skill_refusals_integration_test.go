@@ -111,9 +111,14 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 	}
 	hash := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 	const before, after = "#!/bin/sh\n# prepare\n", "#!/bin/sh\n# collect\n"
-	bundle := hash(`{"files":[{"path":"skill-update/SKILL.md","previous_sha256":"","content":"fixture skill"}]}`)
+	const manifest = `{"files":[{"path":"skill-update/SKILL.md","previous_sha256":"","content":"fixture skill"}]}`
+	bundle := hash(manifest)
 	header := "#!/bin/sh\n# orpheus-skills-sha256=" + bundle + "\n"
 	change := api.FileScripts{ExpectedBeforeRunSha256: hash(before), ExpectedAfterRunSha256: hash(after), BeforeRun: header + "# upgrade\n", AfterRun: header + "# export\n"}
+	s.Profiles.SkillBundles = []config.SkillBundle{{
+		Namespace: "mattermost/test", Profile: "default", Template: "codex",
+		BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun), Manifest: manifest,
+	}}
 	s.Profiles.FileScriptUpdates = []config.FileScriptUpdate{{Connector: "mattermost", PreviousBeforeRunSHA256: hash(before), PreviousAfterRunSHA256: hash(after), BeforeRunSHA256: hash(change.BeforeRun), AfterRunSHA256: hash(change.AfterRun)}}
 	const sessions = "/api/v1/sessions"
 	initial := map[string]any{

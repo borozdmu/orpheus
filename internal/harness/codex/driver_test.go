@@ -239,3 +239,68 @@ func TestNotificationsAvoidPollingAndKeepInterruptedStart(t *testing.T) {
 		t.Fatalf("interrupted start lost: %#v", snapshot)
 	}
 }
+
+func TestDecisionHandlerApprovalPolicy(t *testing.T) {
+	handler := func(context.Context, ServerRequest, json.RawMessage) (UserReply, bool) { return UserReply{}, false }
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		policy string
+	}{
+		{"interactive", WithDecisionHandler(t.Context(), handler), "on-request"},
+		{"nil", WithDecisionHandler(t.Context(), nil), "never"},
+		{"local only", WithRequestDecisions(t.Context(), &recordedDecisions{}), "never"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := &testStream{out: make(chan []byte, 2)}
+			var methods []string
+			stream.write = func(raw []byte) {
+				var req struct {
+					ID     string
+					Method string
+					Params struct{ ApprovalPolicy, Sandbox string }
+				}
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Fatal(err)
+				}
+				policy, sandbox := tc.policy, "danger-full-access"
+				if req.Method == "turn/start" {
+					sandbox = ""
+					if policy == "never" {
+						policy = ""
+					}
+				}
+				if req.Params.ApprovalPolicy != policy || req.Params.Sandbox != sandbox {
+					t.Fatalf("unexpected parameters: %s", raw)
+				}
+				methods = append(methods, req.Method)
+				stream.out <- []byte(`{"id":"` + req.ID + `","result":{"thread":{"id":"t"},"turn":{"id":"u"}}}` + "\n")
+			}
+			box := &testBox{stream: stream}
+			d := New(box, time.Second, 4096)
+			defer func() { _ = d.Close() }()
+			if _, err := d.Launch(tc.ctx, nil, "/workspace", session.Credentials{}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(box.startCommand, `approval_policy="`+tc.policy+`"`) || !strings.Contains(box.startCommand, `sandbox_mode="danger-full-access"`) {
+				t.Fatal(box.startCommand)
+			}
+			native, err := d.OpenContext(tc.ctx, session.AgentConfiguration{}, "/workspace", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.OpenContext(tc.ctx, session.AgentConfiguration{}, "/workspace", &native.NativeID); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Attach(tc.ctx, 123); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Start(t.Context(), session.AgentConfiguration{Model: "next"}, native.NativeID, []string{"test"}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(methods, []string{"thread/start", "thread/resume", "turn/start"}) {
+				t.Fatal(methods)
+			}
+		})
+	}
+}
