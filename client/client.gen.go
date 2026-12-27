@@ -1744,7 +1744,10 @@ type MCPDecision struct {
 	Operation    string           `json:"operation"`
 	Phase        MCPDecisionPhase `json:"phase"`
 	Source       string           `json:"source"`
-	Tool         string           `json:"tool"`
+
+	// Target Display only. A single known write action and its numeric object identifier, without field values.
+	Target *string `json:"target,omitempty"`
+	Tool   string  `json:"tool"`
 }
 
 // MCPDecisionPhase defines model for MCPDecision.Phase.

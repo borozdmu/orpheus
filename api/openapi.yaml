@@ -8,6 +8,10 @@ components:
                 phase: {type: string, enum: [request, poll, consume]}
                 expires: {type: integer, format: int64, minimum: 1}
                 operation: {type: string, pattern: '^[0-9a-f]{64}$'}
+                target:
+                    type: string
+                    description: Display only. A single known write action and its numeric object identifier, without field values.
+                    pattern: '^(edit|delete)_(order|customer|task|ticket|issue):[1-9][0-9]{0,18}$'
                 credential_id: {type: string, minLength: 1}
                 source: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}
                 tool: {type: string, pattern: '^[a-zA-Z0-9_.-]{1,128}$'}

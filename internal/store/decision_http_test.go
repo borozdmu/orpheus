@@ -41,7 +41,7 @@ func TestCodexDecisionHTTP(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	key := strings.Repeat("a", 64)
-	decision := map[string]any{"phase": "request", "operation": key, "credential_id": credential, "source": "crm", "tool": "edit", "expires": time.Now().Unix() + 60}
+	decision := map[string]any{"phase": "request", "operation": key, "credential_id": credential, "source": "crm", "tool": "GqlExecuteOperation", "target": "edit_order:651", "expires": time.Now().Unix() + 60}
 	body := map[string]any{"invocation_id": a.InvocationID, "assignment_digest": a.Confirmation.Digest, "mcp_decision": decision}
 	post("confirm", body, 202) // discard the response
 	decision["phase"] = "poll"
@@ -53,9 +53,15 @@ func TestCodexDecisionHTTP(t *testing.T) {
 	if err := json.Unmarshal(post("requests", reply(uuid.Nil, ""), 200), &questions); err != nil || len(questions.Requests) != 1 {
 		t.Fatal("question missing", err)
 	}
+	if questions.Requests[0].Action != "Изменить заказ №651 · crm · GqlExecuteOperation · "+key[:16] {
+		t.Fatal("unexpected object in consent prompt")
+	}
 	post("requests/reply", reply(questions.Requests[0].ID, "accept"), 200)
 	post("confirm", body, 200)
 	decision["phase"] = "consume"
+	decision["target"] = "edit_order:652"
+	post("confirm", body, 403)
+	decision["target"] = "edit_order:651"
 	post("confirm", body, 200)
 	post("confirm", body, 403)
 }
