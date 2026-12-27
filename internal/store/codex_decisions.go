@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -316,9 +317,30 @@ func (s *Store) AwaitDecision(ctx context.Context, sid, rid uuid.UUID, step Deci
 
 var ErrDecisionPending = errors.New("author decision pending")
 
+var writeTarget = regexp.MustCompile(`^(edit|delete)_(order|customer|task|ticket|issue):([1-9][0-9]{0,18})$`)
+
+// Only display a known action and a numeric ID. Never interpolate operation
+// arguments or a client-provided label. The full operation remains bound below.
+func decisionAction(source, tool, operation string, target *string) (string, error) {
+	detail := source + " · " + tool + " · " + operation[:16]
+	if target == nil {
+		return "Запись через " + detail, nil
+	}
+	parts := writeTarget.FindStringSubmatch(*target)
+	if parts == nil {
+		return "", decisionDenied()
+	}
+	verb := "Изменить"
+	if parts[1] == "delete" {
+		verb = "Удалить"
+	}
+	object := map[string]string{"order": "заказ", "customer": "клиента", "task": "задачу", "issue": "задачу", "ticket": "обращение"}[parts[2]]
+	return verb + " " + object + " №" + parts[3] + " · " + detail, nil
+}
+
 // ConfirmMCPDecision links the operator's immutable attempt to one active
 // author decision. The request never carries the source arguments or token.
-func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, digest, credential, operation, source, tool, phase string, expires int64) error {
+func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, digest, credential, operation, source, tool, phase string, expires int64, target *string) error {
 	if !deliveryKey.MatchString(operation) || !deliveryKey.MatchString(digest) || credential == "" || source == "" || tool == "" {
 		return decisionDenied()
 	}
@@ -347,7 +369,10 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 	if !verify(ctx) {
 		return decisionDenied()
 	}
-	action := "Запись через " + source + " · " + tool + " · " + operation[:16]
+	action, err := decisionAction(source, tool, operation, target)
+	if err != nil {
+		return err
+	}
 	pending, declined := false, false
 	var step DecisionTurn
 	err = s.Mutate(ctx, row.SessionID, false, func(tx pgx.Tx, record *SessionRecord) error {

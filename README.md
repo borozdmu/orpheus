@@ -157,6 +157,13 @@ native turn and operation. Cancellation, a different turn, a different grant
 or an uncertain send cannot transfer consent to another operation. No database
 migration is required.
 
+For operator-approved MCP writes, Provider can include a single typed target
+such as `edit_order:651` in the existing confirmation. The receiver displays
+the corresponding action and object number. Field contents never enter this
+description. If no single target is known, the original source, tool and
+operation reference remain visible. Poll and consume must match the initial
+description as well as the full operation and assignment.
+
 ## Mattermost delivery attempts
 
 An accepted corporate run and a posted answer have different outcomes.

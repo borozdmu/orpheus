@@ -348,8 +348,9 @@ func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 	t.Helper()
 	key := strings.Repeat("a", 64)
 	expires := time.Now().Add(time.Minute).Unix()
+	target := "edit_order:651"
 	check := func(tool, phase string) error {
-		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, phase, expires)
+		return f.ConfirmMCPDecision(f.ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, key, "crm", tool, phase, expires, &target)
 	}
 	if check("edit", "consume") == nil || check("edit", "poll") == nil {
 		t.Fatal("unconfirmed spend or poll")
@@ -358,9 +359,14 @@ func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 		t.Fatalf("request: %v", err)
 	}
 	pending := f.send(t, uuid.Nil, "")
-	if len(pending) != 1 {
+	if len(pending) != 1 || !strings.HasPrefix(pending[0].Action, "Изменить заказ №651 · ") {
 		t.Fatal("missing question")
 	}
+	target = "edit_order:652"
+	if check("edit", "poll") == nil {
+		t.Fatal("changed target on poll")
+	}
+	target = "edit_order:651"
 	if !errors.Is(check("edit", "poll"), ErrDecisionPending) || check("another", "poll") == nil || check("edit", "request") == nil {
 		t.Fatal("incorrect pending state")
 	}
@@ -368,6 +374,11 @@ func checkOperatorAttempt(t *testing.T, f decisionFixture) {
 	if err := check("edit", "poll"); err != nil {
 		t.Fatal(err)
 	}
+	target = "delete_order:651"
+	if check("edit", "consume") == nil {
+		t.Fatal("changed action on consume")
+	}
+	target = "edit_order:651"
 	if check("another", "consume") == nil {
 		t.Fatal("wrong tool")
 	}
@@ -383,7 +394,7 @@ func TestCodexDecisionOperatorDeadline(t *testing.T) {
 	f := decisionForAgent(t, false, "counsel")
 	expires := time.Now().Unix() + 2
 	query := func(ctx context.Context, phase string) error {
-		return f.ConfirmMCPDecision(ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, strings.Repeat("c", 64), "crm", "edit", phase, expires)
+		return f.ConfirmMCPDecision(ctx, f.assignment.InvocationID, f.assignment.Confirmation.Digest, f.initial.Entries["kord"].Grant.CredentialID, strings.Repeat("c", 64), "crm", "edit", phase, expires, nil)
 	}
 	ctx, closeRequest := context.WithCancel(f.ctx)
 	err := query(ctx, "request")
