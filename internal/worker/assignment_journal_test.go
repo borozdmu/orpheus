@@ -92,7 +92,7 @@ func TestAssignmentJournalInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := assignmentRecovery(stored)
+	r := assignmentRecovery(*stored)
 	if r.Version != 1 || r.ConversationID != a.SessionID || r.RequestID != o.ID || r.State != "confirmed" || r.NextStep != "reuse" {
 		t.Fatal("wrong recovery decision")
 	}
