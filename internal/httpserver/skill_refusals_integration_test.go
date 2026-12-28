@@ -23,6 +23,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
+	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 func TestMattermostSkillRefusalRestart(t *testing.T) {
@@ -33,10 +34,25 @@ func TestMattermostSkillRefusalRestart(t *testing.T) {
 	}
 }
 
-func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
+type refusalFixture struct {
+	server         *httptest.Server
+	store          *store.Store
+	secret         string
+	encode         func(any) []byte
+	access         func(string, string) session.AccessContext
+	post           func(string, uuid.UUID, []byte, string, ...int) []byte
+	first          session.Acceptance
+	initial        map[string]any
+	hash           func(string) string
+	before, bundle string
+	change         api.FileScripts
+}
+
+func newRefusalFixture(t *testing.T) *refusalFixture {
 	t.Helper()
 	ctx := t.Context()
 	server, s := testServer(t)
+	f := &refusalFixture{server: server, store: s}
 	secret := strings.Repeat("c", 40)
 	t.Setenv("TEST_SKILL_CONNECTOR", secret)
 	mux := http.NewServeMux()
@@ -46,7 +62,7 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 		_ = json.NewEncoder(w).Encode(servicecredentials.Grant{CredentialID: "grant", AccessToken: "fixture", ScopeKey: "fixed", ContinuousRun: true, ExpiresAt: expires, RunExpiresAt: expires.Add(900 * time.Second)})
 	})
 	issuer := httptest.NewTLSServer(mux)
-	defer issuer.Close()
+	t.Cleanup(issuer.Close)
 	s.CredentialClient.HTTP = issuer.Client()
 	s.Profiles.Services = map[string]config.Service{"kord": {Name: "Service", Description: "Test", Provider: &servicecredentials.Config{
 		Protocol: agentcontract.Version, Endpoint: issuer.URL + "/issue", SecretEnv: "TEST_SKILL_CONNECTOR", TokenFile: "~/.kord/run.token",
@@ -78,7 +94,7 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 	var sid uuid.UUID
 	post := func(path string, key uuid.UUID, raw []byte, signer string, want ...int) []byte {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, bytes.NewReader(raw))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.server.URL+path, bytes.NewReader(raw))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +111,7 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 				t.Fatal(err)
 			}
 		}
-		res, err := server.Client().Do(req)
+		res, err := f.server.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,6 +145,31 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 	first := decodeHTTP[session.Acceptance](t, post(sessions, uuid.New(), encode(initial), secret, 202))
 	sid = first.SessionID
 	finishFileRun(t, s, first)
+	f.secret, f.encode, f.access, f.post = secret, encode, access, post
+	f.first, f.initial, f.hash = first, initial, hash
+	f.before, f.bundle, f.change = before, bundle, change
+	return f
+}
+
+func (f *refusalFixture) restart(t *testing.T) {
+	t.Helper()
+	f.server.Close()
+	handler, err := Handler(f.store, t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.server = httptest.NewServer(handler)
+	t.Cleanup(f.server.Close)
+}
+
+func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
+	t.Helper()
+	f := newRefusalFixture(t)
+	ctx, s, server := t.Context(), f.store, f.server
+	secret, encode, access, post := f.secret, f.encode, f.access, f.post
+	first, initial, hash, sid := f.first, f.initial, f.hash, f.first.SessionID
+	before, bundle, change := f.before, f.bundle, f.change
+	const sessions = "/api/v1/sessions"
 	path := sessions + "/" + sid.String()
 	claimPath := agentcontract.FileScriptAttemptPath(sid)
 	const question = "private follow-up"
@@ -208,13 +249,8 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 		}
 	}
 	// Rebuild Core's HTTP handler and read the journal before any retry.
-	server.Close()
-	handler, err := Handler(s, ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server = httptest.NewServer(handler)
-	defer server.Close()
+	f.restart(t)
+	server = f.server
 	get := func(url string) []byte {
 		t.Helper()
 		raw := externalRequest(t, server, "GET", url, "", "", 200)
@@ -270,7 +306,7 @@ func testSkillRefusal(t *testing.T, reason string, failCommit bool) {
 	}
 	check(page.Items[0])
 	var exact bool
-	err = s.Pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(status='failed' AND parameters=$2::jsonb AND result IS NULL)
+	err := s.Pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(status='failed' AND parameters=$2::jsonb AND result IS NULL)
  FROM operations WHERE session_id=$1 AND kind='mattermost_model_refusal'`, sid, string(encode(want))).Scan(&exact)
 	if err != nil || !exact {
 		t.Fatal("duplicate or overexposed refusal in journal", err)

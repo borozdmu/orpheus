@@ -83,6 +83,13 @@ func (s *Store) ClaimFileScriptAttempt(ctx context.Context, sid, key uuid.UUID, 
 		if err := lockScriptRoute(ctx, tx, match); err != nil {
 			return err
 		}
+		refusedInputs, err := matchingSessionRefusals(ctx, q, match, uuid.Nil)
+		if err != nil {
+			return err
+		}
+		if len(refusedInputs) != 0 {
+			return sessionRefusalConflict()
+		}
 		attempts, err := q.MatchingFileScriptAttempts(ctx, match)
 		if err != nil || len(attempts) != 0 {
 			return err

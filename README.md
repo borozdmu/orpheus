@@ -395,6 +395,23 @@ the usual access checks. An unchanged version or an unresolved attempt stays
 blocked. Retain a journal-aware receiver and Core when rolling back with
 outstanding refusals.
 
+For a signed ordinary Mattermost follow-up without `file_scripts`, Core can
+record a definitive `session_unavailable` in `session_refusals` on the old
+session. Deploy Core first. After a restart, check accepted history first.
+Only use one unconsumed receipt for the latest completed predecessor in the
+same thread. Recheck the author, readers, permissions, files and post versions.
+Reconstruct the exact assignment at its original observation time and verify
+its digest. Never resume from a missing, ambiguous or expired receipt.
+
+Send the signed `CreateSession` with `session_refusal.session_id` and
+`session_refusal.request_key` identifying the refused run request. Core
+checks current grants and consumes the receipt in the same transaction as
+the first replacement run. A failed transaction leaves it unconsumed.
+After a lost response, reconcile the original replacement key. A different
+key, invocation or batch cannot reopen a refused post. A new question uses
+ordinary admission. Keep both components receipt-aware during rollback
+while any affected input is unresolved.
+
 ### Reserve a Mattermost file script submission
 
 Deploy Core before the receiver. On restart, read all sessions for the
