@@ -460,12 +460,15 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				// Ordinary and recovery paths share the very same invocation lock.
 				ordinary := state
 				ordinary.Entries = map[string]servicecredentials.Entry{"kord": {Grant: servicecredentials.Grant{ExpiresAt: time.Now().Add(time.Minute), RunExpiresAt: time.Now().Add(time.Minute)}}}
-				if err := s.checkCredentials(ctx, tx, record, Admission{Create: create}, ordinary); err == nil || err.(*session.APIError).Problem.Code != "invocation_already_accepted" {
-					t.Fatal("ordinary replay", err)
+				requireReplayConflict := func(label string, err error) {
+					t.Helper()
+					problem, ok := errors.AsType[*session.APIError](err)
+					if !ok || problem == nil || problem.Problem.Code != "invocation_already_accepted" {
+						t.Fatal(label, err)
+					}
 				}
-				if err := s.checkCredentials(ctx, tx, record, a, state); err == nil || err.(*session.APIError).Problem.Code != "invocation_already_accepted" {
-					t.Fatal("second acceptance", err)
-				}
+				requireReplayConflict("ordinary replay", s.checkCredentials(ctx, tx, record, Admission{Create: create}, ordinary))
+				requireReplayConflict("second acceptance", s.checkCredentials(ctx, tx, record, a, state))
 				b, _ := json.Marshal([]any{task.Delivery.Source, agentcontract.CounselWorkflow, sid.String(), rid.String(), mid.String(), 0})
 				h := sha256.Sum256(b)
 				part := hex.EncodeToString(h[:])
