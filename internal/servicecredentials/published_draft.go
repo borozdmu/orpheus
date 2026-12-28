@@ -87,7 +87,7 @@ func (c Client) PublishedDraft(ctx context.Context, state State, sid, rid uuid.U
 	if err != nil {
 		return nil
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "application/json" {
 		return nil
 	}
