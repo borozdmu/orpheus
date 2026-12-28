@@ -491,8 +491,8 @@ func (e *Executor) confirmHookReads(ctx context.Context, dir string, rid, operat
 	}
 	defer func() { _ = watch.Close() }()
 
-	// Process a queued challenge immediately. Otherwise return to the
-	// worker lifecycle without waiting for another file.
+	// Serve a burst of consecutive reads without an extra worker poll per
+	// file. Return to the ordinary lifecycle for long transfers or idle hooks.
 	until := time.Now().Add(e.Store.Settings.WorkerPoll)
 	prefix := rid.String() + ":" + operation.String() + ":"
 	for {
@@ -529,9 +529,24 @@ func (e *Executor) confirmHookReads(ctx context.Context, dir string, rid, operat
 			return err
 		}
 		previous := raw
-		raw, found, err = e.sandboxFile(ctx, request)
-		if err != nil || !found || bytes.Equal(raw, previous) {
-			return err
+		for {
+			raw, found, err = e.sandboxFile(ctx, request)
+			if err != nil || found && bytes.Equal(raw, previous) {
+				return err
+			}
+			if found {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+				return nil
+			case _, open := <-watch.Events():
+				if !open || !time.Now().Before(until) {
+					return nil
+				}
+			}
 		}
 	}
 }
