@@ -94,3 +94,14 @@ WHERE NOT s.slot_reserved AND EXISTS (
       AND d.kind = 'sandbox_delete' AND d.status = 'confirmed'
       AND d.parameters->>'create_operation_id' = o.id::text
       AND d.parameters->>'sandbox_id' = o.result->>'sandbox_id'));
+
+-- name: ScheduleExecutionJournal :many
+-- A single create, launch, thread and start, plus an optional normal deletion.
+-- Read one extra record so a repeated attempt can never look unique.
+SELECT o.* FROM operations o
+JOIN sessions s ON s.id = o.session_id
+WHERE o.session_id = $1 AND o.kind IN ('sandbox_create','launch','thread','start','steer','sandbox_delete')
+  AND NOT EXISTS (SELECT 1 FROM sessions previous WHERE previous.sandbox_id = s.sandbox_id AND previous.id <> s.id)
+  AND NOT EXISTS (SELECT 1 FROM runs other WHERE other.session_id = s.id AND other.id <> $2)
+ORDER BY o.created_at, o.id
+LIMIT 6;

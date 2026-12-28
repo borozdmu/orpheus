@@ -20,27 +20,32 @@ type CompletedScheduleRequest struct {
 	WorkspaceID, ScheduleID, OccurrenceID, ResultSHA256 string
 }
 
+type CompletedScheduleSnapshot struct {
+	Completion servicecredentials.ScheduleCompletion
+	GroupRun   *CompletedGroupRun
+}
+
 // SnapshotCompletedSchedule reads current operator enrollment, an immutable
 // accepted admission, completed result, and the actual stored Kord grant in
 // one read-only database snapshot. It deliberately does not require the now
 // expired/revoked bearer; Provider independently classifies its revocation.
-func (s *Store) SnapshotCompletedSchedule(ctx context.Context, req CompletedScheduleRequest) (servicecredentials.ScheduleCompletion, error) {
-	var out servicecredentials.ScheduleCompletion
+func (s *Store) SnapshotCompletedSchedule(ctx context.Context, req CompletedScheduleRequest) (CompletedScheduleSnapshot, error) {
+	var snapshot CompletedScheduleSnapshot
 	err := s.Snapshot(ctx, func(tx pgx.Tx) error {
-		var err error
-		out, err = s.completedSchedule(ctx, tx, req.SessionID, req.RunID)
+		out, err := s.readCompletedSchedule(ctx, tx, req.SessionID, req.RunID, &snapshot)
 		if err != nil {
 			return err
 		}
 		if out.WorkspaceID != req.WorkspaceID || out.ScheduleID != req.ScheduleID || out.OccurrenceID != req.OccurrenceID || out.ResultSHA256 != req.ResultSHA256 {
 			return scheduleAdmissionDenied()
 		}
+		snapshot.Completion = out
 		return nil
 	})
 	if err != nil {
-		return servicecredentials.ScheduleCompletion{}, err
+		return CompletedScheduleSnapshot{}, err
 	}
-	return out, nil
+	return snapshot, nil
 }
 
 // scheduleCleanupMetadata derives only from the encrypted accepted assignment,
@@ -74,6 +79,11 @@ func scheduleCleanupMetadata(state servicecredentials.State, sid, rid uuid.UUID)
 }
 
 func (s *Store) completedSchedule(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID) (servicecredentials.ScheduleCompletion, error) {
+	// Cleanup keeps its existing proof and does not consult the execution journal.
+	return s.readCompletedSchedule(ctx, tx, sid, rid, nil)
+}
+
+func (s *Store) readCompletedSchedule(ctx context.Context, tx pgx.Tx, sid, rid uuid.UUID, snapshot *CompletedScheduleSnapshot) (servicecredentials.ScheduleCompletion, error) {
 	var out servicecredentials.ScheduleCompletion
 	denied := scheduleAdmissionDenied()
 	run, err := GetRun(ctx, tx, sid, rid)
@@ -114,6 +124,12 @@ func (s *Store) completedSchedule(ctx context.Context, tx pgx.Tx, sid, rid uuid.
 	}
 	if message.SessionID != sid || message.RunID != rid || message.Role != "assistant" || message.Kind == nil || *message.Kind != "answer" || message.Text == "" {
 		return out, denied
+	}
+	if snapshot != nil && freshKordGroupRun(record, run, state, assignment) {
+		snapshot.GroupRun, err = s.completedGroupRun(ctx, tx, record, run, p, assignment)
+		if err != nil {
+			return out, err
+		}
 	}
 	result := sha256.Sum256([]byte(message.Text))
 	attached.Schema = "schedule-completion.v1"

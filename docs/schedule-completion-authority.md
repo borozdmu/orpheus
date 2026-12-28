@@ -26,3 +26,39 @@ missing or still-unknown latch is not success and cannot be reopened as pending.
 Deploy the paired Provider and all Core workers before enabling the opt-in. Do not mix old workers whose pause sends untyped revoke with a new cleanup writer. The database down migration refuses to discard unresolved reconciliation rows; completion of those rows and operational drain are required to roll back.
 
 This path uses signed #43 admission and independent Space/Box occurrence acceptance; it does not depend on the alternate #42 Core occurrence ledger. Both branches reserve Goose version `00030` and cannot be deployed together as-is. Before a combined release, reconcile migration numbering and deployed history, regenerate sqlc from the combined sources, and run migrations up and down in an isolated PostgreSQL test. Do not rename a migration already applied to a live database.
+
+## Optional group run evidence
+
+Only the private completed read can include `group_run`. It is a sibling of
+`completion` in `schedule_completion_response.v1`. The same response MAC
+covers the entire envelope, including this optional object. The request,
+the nested receipt, both cleanup calls and their retry rules stay unchanged.
+A missing object leaves the original observation intact and provides no
+evidence for a policy that requires an isolated group run.
+
+Core reads the following facts in the same repeatable-read transaction.
+
+* The signed full-text assignment belongs to a continuous DevKord Telegram
+  group or a DevKord or Finance Mattermost group. The signed request created
+  a single-run session. Continuations and additional runs are excluded.
+* The sandbox contains only `kord`, the run has no extra services or imported
+  environment, and only Kord issued a grant. The configured service projection
+  has an explicitly empty intersection. Core checks the decrypted Space
+  context against the occurrence, generation and delivered input. Only a
+  Telegram file job correlated with that same operation and assignment can
+  accompany it. No previous index or input files are accepted.
+* The operation journal shows one directly confirmed sandbox creation for
+  that run and adoption of the exact ID retained by the session. The process,
+  newly opened thread, first turn and original input must agree. Legacy
+  ownership, ambiguous recovery, replacements and repeated attempts do not
+  qualify. Ordinary deletion preserves the ID.
+
+When these checks succeed, `new_session` is true and `services` is exactly
+`["kord"]`. `session_config_sha256` is the previously sealed configuration
+digest rechecked at completion. `sandbox_id_sha256` hashes the exact UTF-8
+bytes of the nonempty sandbox ID without normalization. Both are lowercase
+SHA-256 hex. No raw sandbox identifier, environment, bearer or output is added.
+
+These facts describe the recorded execution. Provider must independently
+verify the exact operator inventory, image and available sources, the file
+and network policy, and the current readers for this result before delivery.

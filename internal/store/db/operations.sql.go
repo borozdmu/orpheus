@@ -497,3 +497,56 @@ func (q *Queries) SaveOperation(ctx context.Context, arg SaveOperationParams) er
 	)
 	return err
 }
+
+const scheduleExecutionJournal = `-- name: ScheduleExecutionJournal :many
+SELECT o.id, o.session_id, o.run_id, o.message_id, o.kind, o.status, o.parameters, o.result, o.attempted_at, o.created_at, o.deadline_at, o.next_check_at, o.check_attempts, o.first_error, o.abandoned_at FROM operations o
+JOIN sessions s ON s.id = o.session_id
+WHERE o.session_id = $1 AND o.kind IN ('sandbox_create','launch','thread','start','steer','sandbox_delete')
+  AND NOT EXISTS (SELECT 1 FROM sessions previous WHERE previous.sandbox_id = s.sandbox_id AND previous.id <> s.id)
+  AND NOT EXISTS (SELECT 1 FROM runs other WHERE other.session_id = s.id AND other.id <> $2)
+ORDER BY o.created_at, o.id
+LIMIT 6
+`
+
+type ScheduleExecutionJournalParams struct {
+	SessionID uuid.UUID `json:"session_id"`
+	ID        uuid.UUID `json:"id"`
+}
+
+// A single create, launch, thread and start, plus an optional normal deletion.
+// Read one extra record so a repeated attempt can never look unique.
+func (q *Queries) ScheduleExecutionJournal(ctx context.Context, arg ScheduleExecutionJournalParams) ([]Operation, error) {
+	rows, err := q.db.Query(ctx, scheduleExecutionJournal, arg.SessionID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Operation{}
+	for rows.Next() {
+		var i Operation
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.RunID,
+			&i.MessageID,
+			&i.Kind,
+			&i.Status,
+			&i.Parameters,
+			&i.Result,
+			&i.AttemptedAt,
+			&i.CreatedAt,
+			&i.DeadlineAt,
+			&i.NextCheckAt,
+			&i.CheckAttempts,
+			&i.FirstError,
+			&i.AbandonedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

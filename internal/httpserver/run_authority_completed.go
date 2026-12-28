@@ -50,7 +50,7 @@ func serveCompletedAuthority(w http.ResponseWriter, r *http.Request, s *store.St
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	observed := time.Now().UTC()
-	result, err := s.SnapshotCompletedSchedule(ctx, req)
+	snapshot, err := s.SnapshotCompletedSchedule(ctx, req)
 	if err != nil {
 		var problem *session.APIError
 		if errors.As(err, &problem) && problem.Status == http.StatusForbidden {
@@ -60,14 +60,19 @@ func serveCompletedAuthority(w http.ResponseWriter, r *http.Request, s *store.St
 		}
 		return
 	}
+	writeCompletedAuthority(ctx, w, responseKey, requestID, challenge, observed, snapshot)
+}
+
+func writeCompletedAuthority(ctx context.Context, w http.ResponseWriter, responseKey [32]byte, requestID, challenge string, observed time.Time, snapshot store.CompletedScheduleSnapshot) {
 	body, err := json.Marshal(struct {
 		Schema     string                                `json:"schema"`
 		RequestID  string                                `json:"request_id"`
 		Challenge  string                                `json:"challenge"`
 		Completion servicecredentials.ScheduleCompletion `json:"completion"`
+		GroupRun   *store.CompletedGroupRun              `json:"group_run,omitempty"`
 		ObservedAt string                                `json:"observed_at"`
 		ExpiresAt  string                                `json:"expires_at"`
-	}{"schedule_completion_response.v1", requestID, challenge, result, observed.Format(store.ScheduleCompletionTimeLayout), observed.Add(30 * time.Second).Format(store.ScheduleCompletionTimeLayout)})
+	}{"schedule_completion_response.v1", requestID, challenge, snapshot.Completion, snapshot.GroupRun, observed.Format(store.ScheduleCompletionTimeLayout), observed.Add(30 * time.Second).Format(store.ScheduleCompletionTimeLayout)})
 	if err != nil || ctx.Err() != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
