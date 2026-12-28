@@ -211,8 +211,27 @@ components:
         request_id: {type: string, format: uuid}
         challenge: {$ref: '#/components/schemas/Hex256'}
         completion: {$ref: '#/components/schemas/ScheduleCompletion'}
+        group_run: {$ref: '#/components/schemas/CompletedGroupRun'}
         observed_at: {type: string, format: date-time}
         expires_at: {type: string, format: date-time}
+    CompletedGroupRun:
+      type: object
+      description: >-
+        Optional same-snapshot evidence of the sole run in a new group session.
+        The configuration digest is the sealed admission digest. The sandbox
+        digest covers the exact UTF-8 bytes of its adopted sandbox ID. Neither
+        digest identifies a build or authorizes delivery.
+      additionalProperties: false
+      required: [new_session, services, session_config_sha256, sandbox_id_sha256]
+      properties:
+        new_session: {type: boolean, enum: [true]}
+        services:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {type: string, enum: [kord]}
+        session_config_sha256: {$ref: '#/components/schemas/Hex256'}
+        sandbox_id_sha256: {$ref: '#/components/schemas/Hex256'}
     ScheduleCompletion:
       type: object
       additionalProperties: false
