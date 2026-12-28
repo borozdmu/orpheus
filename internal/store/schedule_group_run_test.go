@@ -169,7 +169,7 @@ func TestFreshKordGroupRun(t *testing.T) {
 }
 
 func TestScheduledTelegramJob(t *testing.T) {
-	state, a := groupRunFacts(t, SessionRecord{ID: uuid.New()}, RunRecord{Run: session.Run{ID: uuid.New()}}, "devkord", "telegram", "telegram-managed")
+	state, a := groupRunFacts(t, SessionRecord{ID: uuid.New()}, RunRecord{ID: uuid.New()}, "devkord", "telegram", "telegram-managed")
 	key, job := state.ScheduleProof.Key, uuid.NewString()
 	for _, tc := range []string{"same", "old-index", "different-job", "unprotected", "foreign-operation", "foreign-occurrence", "foreign-owner", "different-digest", "inputs", "missing", "extra-env-field"} {
 		t.Run(tc, func(t *testing.T) {
