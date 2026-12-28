@@ -224,9 +224,8 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		if r == nil {
 			continue
 		}
-		// Record only a verified association with the original start. The
-		// operation is saved with the rest of this observation below.
-		if o := starts[r.ID]; turn.UncertainHistory && o != nil && o.MessageID != nil && o.Status == "confirmed" && len(o.Result) > 0 {
+		// Preserve unknown items on both the original and continuation receipts.
+		if o := starts[r.ID]; turn.UncertainHistory && o != nil && o.Status == "confirmed" && len(o.Result) > 0 {
 			var receipt modelStartReceipt
 			if err := json.Unmarshal(o.Result, &receipt); err != nil {
 				return err
@@ -327,6 +326,26 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 		}
 		if !r.Status.Terminal() {
 			if turn.Status.Terminal() && r.AgentStatus == nil {
+				if !snapshot.UnverifiedThread && !turn.UncertainHistory {
+					switch {
+					case turn.Status == session.Completed && r.userCancelled():
+						cancel, err := cancelEmptyTurn(ctx, tx, r, starts[r.ID], turn, record.Configuration.Public.Hooks.AfterRun != nil)
+						if err != nil {
+							return err
+						}
+						if cancel {
+							turn.Status = session.Cancelled
+						}
+					case turn.Status == session.Failed && r.userCancelled():
+						turn.Status = session.Cancelled
+					case turn.Status == session.Failed && turn.ModelFailure == harness.ModelTransient:
+						status, err := interruptedStatus(ctx, tx, r, starts[r.ID], thread, turn.NativeID)
+						if err != nil {
+							return err
+						}
+						turn.Status = status
+					}
+				}
 				var problem *session.Error
 				if turn.Status == session.Failed {
 					code := turn.ErrorCode
@@ -370,4 +389,23 @@ func Reconcile(ctx context.Context, tx pgx.Tx, record *SessionRecord, snapshot h
 	record.HistoryPath = snapshot.Path
 	record.HistoryOffset = snapshot.Offset
 	return nil
+}
+
+// A failed stream can arrive after a committed
+// answer. Never infer success from a draft or an uncertain operation.
+func interruptedStatus(ctx context.Context, tx pgx.Tx, r *RunRecord, start *Operation, thread, turn string) (session.Status, error) {
+	// A continuation has its own confirmed turn but no new user message.
+	if r.CancelRequestedAt != nil || r.Status != session.Running || start == nil || start.Status != "confirmed" || turn == "" || thread == "" {
+		return session.Failed, nil
+	}
+	var receipt modelStartReceipt
+	confirmed := json.Unmarshal(start.Result, &receipt) == nil && !receipt.UncertainHistory && receipt.TurnID == turn
+	if !confirmed {
+		return session.Failed, nil
+	}
+	saved, err := db.New(tx).HasCommittedModelAnswer(ctx, db.HasCommittedModelAnswerParams{RunID: r.ID, NativePrefix: thread + ":" + turn + ":"})
+	if err != nil || !saved {
+		return session.Failed, err
+	}
+	return session.Completed, nil
 }

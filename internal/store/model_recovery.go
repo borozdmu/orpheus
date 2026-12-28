@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"slices"
 	"strings"
@@ -16,12 +17,118 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
 
-// Keep evidence of an unknown item on the original start receipt. It may
-// disappear from a later thread snapshot, including after a reconnect.
+// Retain observations on the start receipt across reconnects and shorter snapshots.
 type modelStartReceipt struct {
 	Model            *session.ModelSelection `json:"model,omitzero"`
 	TurnID           string                  `json:"turn_id"`
 	UncertainHistory bool                    `json:"uncertain_history,omitzero"`
+	EmptyOnCancel    bool                    `json:"empty_on_cancel,omitzero"`
+}
+
+func (r *RunRecord) userCancelled() bool {
+	return r.CancelRequestedAt != nil && r.StopReason != nil && *r.StopReason == "user_request"
+}
+
+func confirmedContinuation(start *Operation, turnID string) (modelStartReceipt, bool) {
+	var receipt modelStartReceipt
+	ok := start != nil && start.MessageID == nil && start.Status == "confirmed" &&
+		json.Unmarshal(start.Result, &receipt) == nil && !receipt.UncertainHistory &&
+		turnID != "" && receipt.TurnID == turnID
+	return receipt, ok
+}
+
+// A confirmed empty continuation is only the model's observation. Keep it on
+// the same start receipt across restarts until after_run supplies the inventory.
+func cancelEmptyTurn(ctx context.Context, tx pgx.Tx, r *RunRecord, start *Operation, turn harness.Turn, afterRun bool) (bool, error) {
+	receipt, ok := confirmedContinuation(start, turn.NativeID)
+	if !ok || !modelRecoveryTurn(turn) {
+		return false, nil
+	}
+	if !afterRun {
+		return db.New(tx).ModelOutputEmpty(ctx, r.ID)
+	}
+	receipt.EmptyOnCancel = true
+	var err error
+	start.Result, err = json.Marshal(receipt)
+	return false, err
+}
+
+func (s *Store) cancelAfterInventory(ctx context.Context, tx pgx.Tx, r *RunRecord) (bool, error) {
+	q := db.New(tx)
+	start, err := q.FindOperation(ctx, db.FindOperationParams{SessionID: r.SessionID, RunID: &r.ID, Kind: "start"})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if r.NativeTurnID == nil {
+		return false, nil
+	}
+	receipt, ok := confirmedContinuation(&start, *r.NativeTurnID)
+	if !ok || !receipt.EmptyOnCancel {
+		return false, nil
+	}
+	h, err := q.GetHookExecution(ctx, db.GetHookExecutionParams{RunID: r.ID, Name: "after_run"})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !s.emptyInventory(r, h) {
+		return false, nil
+	}
+	return q.ModelOutputEmpty(ctx, r.ID)
+}
+
+// Only a complete, explicitly empty inventory for this run proves absence.
+func (s *Store) emptyInventory(r *RunRecord, h HookExecution) bool {
+	var output struct{ Type, Text string }
+	if h.SessionID != r.SessionID || h.RunID != r.ID || h.Status != "completed" || h.OutputCompleteness != "complete" ||
+		json.Unmarshal(h.Output, &output) != nil || output.Type != "text" {
+		return false
+	}
+	if slices.Contains(r.EnvNames, "ORPHEUS_TELEGRAM_FILES") {
+		return h.ExitCode != nil && *h.ExitCode == 0 && h.TruncationReason == nil && h.Error == nil &&
+			s.emptyTelegramInventory(r, output.Text)
+	}
+	var inventory struct {
+		Schema    int
+		Stage     string
+		SessionID string `json:"session_id"`
+		RunID     string `json:"run_id"`
+		Files     []json.RawMessage
+		Errors    []json.RawMessage
+	}
+	return json.Unmarshal([]byte(output.Text), &inventory) == nil && inventory.Schema == 1 && inventory.Stage == "ready" &&
+		inventory.SessionID == r.SessionID.String() && inventory.RunID == r.ID.String() &&
+		inventory.Files != nil && len(inventory.Files) == 0 && len(inventory.Errors) == 0
+}
+
+// Telegram v1 identifies the file job and run. The hook identifies the session.
+// Check it against the original environment bound to this session and run.
+// A compact v2 receipt or a missing array cannot establish an empty export.
+func (s *Store) emptyTelegramInventory(r *RunRecord, text string) bool {
+	var out struct {
+		Schema    int               `json:"schema"`
+		JobID     string            `json:"job_id"`
+		RunID     string            `json:"run_id"`
+		Artifacts []json.RawMessage `json:"artifacts"`
+		Errors    []string          `json:"errors"`
+	}
+	if jsonv2.Unmarshal([]byte(text), &out, jsonv2.RejectUnknownMembers(true)) != nil ||
+		out.Schema != 1 || out.RunID != r.ID.String() || out.Artifacts == nil || len(out.Artifacts) != 0 ||
+		out.Errors == nil || len(out.Errors) != 0 {
+		return false
+	}
+	env, err := s.Cipher.DecryptRun(r.SessionID, r.ID, r.EnvCiphertext)
+	var request struct {
+		Schema int       `json:"schema"`
+		JobID  uuid.UUID `json:"job_id"`
+	}
+	return err == nil && jsonv2.Unmarshal([]byte(env["ORPHEUS_TELEGRAM_FILES"]), &request) == nil &&
+		request.Schema == 1 && request.JobID != uuid.Nil && request.JobID.String() == out.JobID
 }
 
 // A continuation is a native start in the original thread, with no second
@@ -41,7 +148,10 @@ func ModelRecoveryCandidate(snapshot harness.Snapshot) bool {
 	if snapshot.UnverifiedThread || len(snapshot.Turns) == 0 {
 		return false
 	}
-	t := snapshot.Turns[len(snapshot.Turns)-1]
+	return modelRecoveryTurn(snapshot.Turns[len(snapshot.Turns)-1])
+}
+
+func modelRecoveryTurn(t harness.Turn) bool {
 	if t.UncertainHistory || t.NativeID == "" {
 		return false
 	}
