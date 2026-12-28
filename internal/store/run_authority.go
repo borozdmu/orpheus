@@ -127,7 +127,7 @@ func (s *Store) ResolveRunAuthority(ctx context.Context, runID, invocation uuid.
 	if !ok || entry.Config.Protocol != agentcontract.Version || entry.Config.Validate() != nil || subtle.ConstantTimeCompare([]byte(credential), []byte(entry.Grant.AccessToken)) != 1 {
 		return out, denied
 	}
-	a, err := agentcontract.Decode(*state.Context.Assignment)
+	a, err := agentcontract.DecodeForAction(*state.Context.Assignment)
 	if err != nil || a.InvocationID != invocation || a.Author.Namespace != state.Context.Subject.Namespace || a.Author.ID != state.Context.Subject.ID || a.ReportJob != nil || state.RetainedAssignment || a.PrivateGroup != nil {
 		return out, denied
 	}

@@ -62,6 +62,7 @@ func SupportsRunWindow(agent string, seconds int) bool {
 }
 
 type Assignment struct {
+	MattermostReply  *MattermostReply           `json:"mattermost_reply,omitzero"`
 	ScheduledText    *ScheduledText             `json:"schedule_text,omitzero"`
 	ContinuousRun    bool                       `json:"continuous_run,omitzero"`
 	DeliveryJournal  bool                       `json:"delivery_journal,omitzero"`
@@ -105,7 +106,11 @@ func (a Assignment) ordinaryMattermostDelivery() bool {
 
 func (a Assignment) Validate() error {
 	fail := errors.New("invalid corporate assignment")
-	if a.DeliveryJournal && a.ContinuousRun || (a.DeliveryJournal || a.MattermostTeamID != "") && !a.ordinaryMattermostDelivery() {
+	if a.MattermostReply != nil {
+		if !a.validMattermostReply() {
+			return fail
+		}
+	} else if a.DeliveryJournal && a.ContinuousRun || (a.DeliveryJournal || a.MattermostTeamID != "") && !a.ordinaryMattermostDelivery() {
 		return fail
 	}
 	if a.MattermostTeamID != "" && (a.Audience.ChannelType != "P" || !mattermostTeamID.MatchString(a.MattermostTeamID)) {
@@ -120,7 +125,7 @@ func (a Assignment) Validate() error {
 			return fail
 		}
 	}
-	if a.Audience.Validate() != nil || a.Audience.ChannelID != a.Delivery.Chat {
+	if a.MattermostReply == nil && a.Audience.Validate() != nil || a.Audience.ChannelID != a.Delivery.Chat {
 		return fail
 	}
 	if a.ReportJob != nil && (!a.ReportJob.valid(a.InvocationID) || (a.Delivery.Connector != "telegram" && a.Delivery.Connector != "mattermost")) {
@@ -247,6 +252,20 @@ func (a Assignment) verifyWithin(secret string, now time.Time, window time.Durat
 	}
 	return nil
 }
+
+// DecodeForAction excludes reply-only assignments from operation approvals,
+// artifact transfers and schedule authority. Callers still verify their own grants.
+func DecodeForAction(raw []byte) (Assignment, error) {
+	a, err := Decode(raw)
+	if err != nil {
+		return Assignment{}, err
+	}
+	if a.MattermostReply != nil {
+		return Assignment{}, errors.New("reply assignment cannot authorize actions")
+	}
+	return a, nil
+}
+
 func Decode(raw []byte) (Assignment, error) {
 	var a Assignment
 	err := json.Unmarshal(raw, &a)

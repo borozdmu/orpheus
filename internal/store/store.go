@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/secret"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
@@ -599,6 +600,8 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
+	counselInvocation  bool
+	reply              *agentcontract.Assignment
 	ScheduleProof      *servicecredentials.ScheduleAdmissionProof
 	FileScriptDigest   [sha256.Size]byte
 	FileScripts        *session.FileScripts
@@ -785,6 +788,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 	}
 	if prior, found, err := s.replay(ctx, s.Pool, a, op, resource, digest); err != nil || found {
 		return prior, err
+	}
+	if a.counselInvocation {
+		if err := unusedInvocation(ctx, s.Pool, a.AccessContext.InvocationID); err != nil {
+			return result, err
+		}
 	}
 	input, err := a.scriptInput(ctx, s.Pool)
 	if err != nil {

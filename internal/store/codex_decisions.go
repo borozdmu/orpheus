@@ -353,7 +353,7 @@ func (s *Store) ConfirmMCPDecision(ctx context.Context, invocation uuid.UUID, di
 		original.Entries["kord"].Grant.CredentialID != credential {
 		return decisionDenied()
 	}
-	assignment, err := agentcontract.Decode(*original.Context.Assignment)
+	assignment, err := agentcontract.DecodeForAction(*original.Context.Assignment)
 	if err != nil || assignment.Confirmation.Digest != digest || !assignment.CorporateMessenger() || assignment.InvocationID != invocation {
 		return decisionDenied()
 	}

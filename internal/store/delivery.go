@@ -25,6 +25,8 @@ var (
 )
 
 type DeliveryUpdate struct {
+	TextSHA256     *string
+	witness        *agentcontract.ReplyDeliveryWitness
 	PartID, Action string
 	Part, Parts    int
 	ReplyID        *string
@@ -76,7 +78,8 @@ func (s *Store) deliveryBinding(cfg servicecredentials.Config, access session.Ac
 
 // The signed route survives expiry of the run's credentials. Never open or
 // refresh a credential to reconcile a receipt, or ask for current membership.
-func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRecord, rid uuid.UUID, u DeliveryUpdate) error {
+func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRecord, run RunRecord, u DeliveryUpdate) error {
+	rid := run.ID
 	denied := session.Problem(403, "delivery_unconfirmed", "The connector does not own this run.")
 	row, err := db.New(tx).GetServiceCredentials(ctx, rid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -90,9 +93,26 @@ func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRe
 	cfg := s.Profiles.Services["kord"].ProviderFor(&access)
 	if err != nil || cfg == nil ||
 		a.InvocationID != row.InvocationID || a.InvocationID != access.InvocationID ||
-		*record.ExternalKey != a.Delivery.Source+":channel:"+a.Delivery.Chat+":thread:"+a.Delivery.Thread ||
+		*record.ExternalKey != sourceKey(a) ||
 		!s.deliveryBinding(*cfg, access, a) ||
 		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
+		return denied
+	}
+	if a.MattermostReply != nil {
+		if access.Validate() != nil || row.RunID != run.ID || record.ID != run.SessionID {
+			return denied
+		}
+		if err := s.checkReplyDelivery(ctx, tx, record, run, a, u); err != nil {
+			return err
+		}
+		if u.Action == "claim" && (u.witness == nil || u.TextSHA256 == nil || u.witness.Binding != replyBinding(run, u) ||
+			u.witness.Digest != a.Confirmation.Digest || u.witness.InvocationID != a.InvocationID.String() ||
+			time.Since(u.witness.ObservedAt) < -5*time.Second || time.Since(u.witness.ObservedAt) >= 30*time.Second) {
+			return denied
+		}
+		return nil
+	}
+	if u.TextSHA256 != nil {
 		return denied
 	}
 	return nil
@@ -115,11 +135,23 @@ func (s *Store) RecordDelivery(ctx context.Context, sid, rid uuid.UUID, u Delive
 	default:
 		return out, bad
 	}
-	err := s.Mutate(ctx, sid, false, func(tx pgx.Tx, record *SessionRecord) error {
-		if _, err := GetRun(ctx, tx, sid, rid); err != nil {
+	if err := s.confirmReplyClaim(ctx, s.Pool, sid, rid, &u); err != nil {
+		return out, err
+	}
+	err := s.Mutate(ctx, sid, false, s.deliveryTransition(ctx, sid, rid, u, preflight, &out, bad))
+	if err != nil {
+		return session.DeliveryDecision{}, err
+	}
+	return out, nil
+}
+
+func (s *Store) deliveryTransition(ctx context.Context, sid, rid uuid.UUID, u DeliveryUpdate, preflight bool, out *session.DeliveryDecision, bad error) func(pgx.Tx, *SessionRecord) error {
+	return func(tx pgx.Tx, record *SessionRecord) error {
+		run, err := GetRun(ctx, tx, sid, rid)
+		if err != nil {
 			return err
 		}
-		if err := s.verifyDelivery(ctx, tx, record, rid, u); err != nil {
+		if err := s.verifyDelivery(ctx, tx, record, run, u); err != nil {
 			return err
 		}
 		q := db.New(tx)
@@ -178,9 +210,5 @@ func (s *Store) RecordDelivery(ctx context.Context, sid, rid uuid.UUID, u Delive
 			return err
 		}
 		return SaveOperation(ctx, tx, &o)
-	})
-	if err != nil {
-		return session.DeliveryDecision{}, err
 	}
-	return out, nil
 }

@@ -61,6 +61,7 @@ type SkillumPrivate struct {
 	Provider  string `toml:"provider"`
 }
 type Profiles struct {
+	MattermostReply   *ReplyPolicy                       `toml:"mattermost_reply"`
 	SkillBundles      []SkillBundle                      `toml:"skill_bundles"`
 	FileScriptUpdates []FileScriptUpdate                 `toml:"file_script_updates"`
 	SkillumPrivate    *SkillumPrivate                    `toml:"skillum_private"`
@@ -75,6 +76,7 @@ func ReadProfiles(r io.Reader) (Profiles, error) {
 	// Presence matters: an omitted default and an explicitly empty value are
 	// different, as are forbidden fields in either authentication variant.
 	var source struct {
+		MattermostReply   *ReplyPolicy        `toml:"mattermost_reply"`
 		SkillBundles      []SkillBundle       `toml:"skill_bundles"`
 		FileScriptUpdates []FileScriptUpdate  `toml:"file_script_updates"`
 		SkillumPrivate    *SkillumPrivate     `toml:"skillum_private"`
@@ -119,6 +121,10 @@ func ReadProfiles(r io.Reader) (Profiles, error) {
 		}
 	}
 	p.FileScriptUpdates = source.FileScriptUpdates
+	p.MattermostReply = source.MattermostReply
+	if p.MattermostReply != nil && !p.MattermostReply.Valid() {
+		return p, errors.New("invalid Mattermost reply policy")
+	}
 	p.InputMasker = source.InputMasker
 	if err := p.InputMasker.validate(); err != nil {
 		return p, err

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/orpheus-agents/orpheus/agentcontract"
+	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
@@ -23,6 +24,20 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 	state := servicecredentials.State{Entries: map[string]servicecredentials.Entry{}, RetainedAssignment: a.RetainAssignment, ScheduleProof: a.ScheduleProof}
 	if a.RunID != uuid.Nil {
 		return state, nil
+	}
+	if task := a.reply; task != nil {
+		cfg := s.Profiles.Services["kord"].ProviderFor(a.AccessContext)
+		if !s.Profiles.MattermostReply.Valid() || cfg == nil || s.CredentialClient.VerifyAssignment(*cfg, *task) != nil {
+			return state, replyDenied()
+		}
+		resolved, err := config.Resolve(a.Create.Configuration, s.Profiles, s.Settings.HarnessEnvAllowlist, s.Settings.DefaultMaxSessionTokens)
+		if err != nil || !s.replyProfile(*task, resolved) {
+			return state, replyDenied()
+		}
+		if task.MattermostReply.Mode == "public_text" {
+			state.Context = *a.AccessContext
+			return state, s.CredentialClient.Confirm(ctx, *cfg, "kord", state.Context)
+		}
 	}
 	var codes []string
 	if a.Create != nil {
@@ -77,7 +92,8 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 	}
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil {
 		task, err := agentcontract.Decode(*a.AccessContext.Assignment)
-		if err != nil || task.ContinuousRun && !state.ContinuousRun() {
+		if err != nil || task.ContinuousRun && !state.ContinuousRun() || task.MattermostReply != nil && a.reply == nil ||
+			a.counselInvocation && len(state.Entries) == 0 {
 			return state, session.Problem(403, "assignment_request_unconfirmed", "The assignment was not confirmed by every selected provider.")
 		}
 	}
@@ -92,12 +108,15 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 		if err != nil {
 			return err
 		}
+		if publicReply(saved) {
+			return replyDenied()
+		}
 		if len(saved.Entries) == 0 {
 			return nil
 		}
 		if saved.Context.Assignment != nil && len(a.Messages) != 0 {
 			task, err := agentcontract.Decode(*saved.Context.Assignment)
-			if err != nil || task.ReportJob != nil || saved.RetainedAssignment {
+			if err != nil || task.MattermostReply != nil || task.ReportJob != nil || saved.RetainedAssignment {
 				return session.Problem(403, "report_job_input_denied", "A new message requires its own assignment.")
 			}
 		}
@@ -120,16 +139,15 @@ func (s *Store) checkCredentials(ctx context.Context, tx pgx.Tx, record SessionR
 	if state.Expired(time.Now()) {
 		return session.Problem(403, "service_credentials_expired", "Service credentials expired before admission.")
 	}
-	if len(state.Entries) > 0 {
+	if len(state.Entries) > 0 || a.reply != nil {
 		if err := Advisory(ctx, tx, LockKey("invocation:"+state.Context.InvocationID.String())); err != nil {
 			return err
 		}
-		accepted, err := db.New(tx).InvocationAccepted(ctx, state.Context.InvocationID)
-		if err != nil {
+		if err := unusedInvocation(ctx, tx, state.Context.InvocationID); err != nil {
 			return err
 		}
-		if accepted {
-			return session.Problem(409, "invocation_already_accepted", "Invocation already has an accepted run. Recover it using the original request key.")
+		if a.reply != nil {
+			return s.checkReply(a.reply, state, record)
 		}
 	}
 	if a.Create != nil {
@@ -199,7 +217,7 @@ func (s *Store) insertCredentials(ctx context.Context, tx pgx.Tx, record Session
 		}
 	}
 
-	if len(state.Entries) == 0 {
+	if len(state.Entries) == 0 && !publicReply(state) {
 		return nil
 	}
 	token, err := s.sealCredentials(sid, rid, state)
@@ -236,7 +254,7 @@ func (s *Store) credentials(ctx context.Context, q db.DBTX, sid, rid uuid.UUID) 
 	if err != nil {
 		return state, session.Problem(503, "storage_unavailable", "Stored service credentials cannot be decrypted.")
 	}
-	if err = json.Unmarshal([]byte(raw), &state); err != nil || len(state.Entries) == 0 {
+	if err = json.Unmarshal([]byte(raw), &state); err != nil || len(state.Entries) == 0 && !publicReply(state) {
 		return state, session.Problem(503, "storage_unavailable", "Stored service credentials are invalid.")
 	}
 	return state, nil

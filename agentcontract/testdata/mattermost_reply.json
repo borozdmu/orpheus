@@ -1,0 +1,106 @@
+[
+  {
+    "schema": "corporate-assignment.v1",
+    "invocation_id": "a138563f-fdc4-5fd9-af2d-6fca90705057",
+    "agent": "counsel",
+    "author": {
+      "namespace": "mattermost:counsel-mattermost-participants",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "principal_id": "90001"
+    },
+    "readers": [
+      {
+        "namespace": "mattermost:counsel-mattermost-participants",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "principal_id": "90001"
+      }
+    ],
+    "delivery_journal": true,
+    "mattermost_reply": {
+      "mode": "public_text",
+      "origin_chat": "cccccccccccccccccccccccccc",
+      "origin_thread": "eeeeeeeeeeeeeeeeeeeeeeeeee",
+      "origin_message": "gggggggggggggggggggggggggg"
+    },
+    "delivery": {
+      "connector": "mattermost",
+      "source": "339c2f1a6a1d6d1ddacdeacb85f887e4",
+      "chat": "cccccccccccccccccccccccccc",
+      "thread": "eeeeeeeeeeeeeeeeeeeeeeeeee",
+      "message": "gggggggggggggggggggggggggg"
+    },
+    "audience": {
+      "kind": "public_text",
+      "instance": "https://counsel.invalid",
+      "channel_id": "cccccccccccccccccccccccccc",
+      "channel_type": "P",
+      "complete": false,
+      "groups": []
+    },
+    "text": "Как отличить срок договора от срока исполнения?",
+    "attachments": [],
+    "provider_context": {
+      "agent_id": "counsel",
+      "policy_space_id": "fictional-space"
+    },
+    "confirmation": {
+      "epoch": 0,
+      "revision": "v1:c12282b989f10c86a5558c9056c5aa558cad5ff5da15d4eafd42fae56d451624",
+      "observed_at": "2026-12-28T20:45:00Z",
+      "digest": "",
+      "receipt": ""
+    }
+  },
+  {
+    "schema": "corporate-assignment.v1",
+    "invocation_id": "cdec7751-fd43-50c3-a319-5fc9a9f2e7a3",
+    "agent": "counsel",
+    "author": {
+      "namespace": "mattermost:counsel-mattermost-participants",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "principal_id": "90001"
+    },
+    "readers": [
+      {
+        "namespace": "mattermost:counsel-mattermost-participants",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "principal_id": "90001"
+      }
+    ],
+    "delivery_journal": true,
+    "mattermost_reply": {
+      "mode": "author_dm",
+      "origin_chat": "cccccccccccccccccccccccccc",
+      "origin_thread": "dddddddddddddddddddddddddd",
+      "origin_message": "ffffffffffffffffffffffffff"
+    },
+    "delivery": {
+      "connector": "mattermost",
+      "source": "339c2f1a6a1d6d1ddacdeacb85f887e4",
+      "chat": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "thread": "",
+      "message": "ffffffffffffffffffffffffff"
+    },
+    "audience": {
+      "kind": "exact",
+      "instance": "https://counsel.invalid",
+      "channel_id": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "channel_type": "D",
+      "complete": true,
+      "groups": []
+    },
+    "text": "Что означает пункт в моём договоре?",
+    "attachments": [],
+    "provider_context": {
+      "agent_id": "counsel",
+      "policy_space_id": "fictional-space"
+    },
+    "confirmation": {
+      "epoch": 0,
+      "revision": "v1:6fe7cf161de8e64172f6d3e3510e43336780a138ff1a4bb16b6eadd13d46c0bb",
+      "observed_at": "2026-12-28T20:45:00Z",
+      "digest": "",
+      "receipt": ""
+    }
+  }
+]

@@ -81,7 +81,7 @@ func (s *Server) verifyReportEnvelope(ctx context.Context, access *session.Acces
 }
 
 func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.AccessContext, key uuid.UUID, path string, signature *string, proof *servicecredentials.ScheduleAdmissionProof) (bool, error) {
-	if signature == nil {
+	if signature == nil && (access == nil || access.Assignment == nil) {
 		return false, nil
 	}
 	denied := session.Problem(403, "assignment_request_unconfirmed", "The assignment request could not be confirmed.")
@@ -89,8 +89,22 @@ func (s *Server) verifyAssignmentEnvelope(ctx context.Context, access *session.A
 		return false, denied
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
+	if signature == nil {
+		if err != nil || a.MattermostReply != nil {
+			return false, denied
+		}
+		return false, nil
+	}
 	cfg := s.Store.Profiles.Services["kord"].ProviderFor(access)
 	digest, ok := ctx.Value(reportBodyDigestKey{}).([sha256.Size]byte)
+	if err == nil && a.MattermostReply != nil {
+		if !ok || cfg == nil || proof != nil || path != "/api/v1/sessions" ||
+			!s.Store.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, path, key, digest, *signature) ||
+			s.Store.CredentialClient.VerifyHistoricalAssignment(*cfg, a) != nil {
+			return false, denied
+		}
+		return false, nil // Signed body, never permission retention.
+	}
 	if err != nil || !ok || cfg == nil || (!a.RetainsPermissions() && !proof.AllowsGenericRetention(*cfg, a)) ||
 		!s.Store.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, path, key, digest, *signature) {
 		return false, denied
