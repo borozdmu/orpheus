@@ -688,6 +688,70 @@ func TestCancellingPreparationStopsOnlyHook(t *testing.T) {
 	}
 }
 
+type readWatch chan string
+
+func (w readWatch) Events() <-chan string { return w }
+func (w readWatch) Done() <-chan struct{} { return nil }
+func (w readWatch) Close() error          { return nil }
+
+type readRemote struct {
+	*hookRemote
+	wake       readWatch
+	beforeLock func()
+	writes     int
+}
+
+func (b *readRemote) Watch(context.Context, string) (harness.Watch, error) {
+	if b.beforeLock != nil {
+		b.beforeLock()
+	}
+	return b.wake, nil
+}
+
+func (b *readRemote) Write(ctx context.Context, name string, data []byte) error {
+	b.writes++
+	delete(b.files, path.Join(path.Dir(name), "mm-read"))
+	b.wake <- "mm-read"
+	return b.hookRemote.Write(ctx, name, data)
+}
+
+func TestMMReadConfirmation(t *testing.T) {
+	s, box, a, e := setupHooks(t, false, false)
+	tickUntil(t, e, func() bool { return len(box.invoked) == 1 })
+	box.completeHook(box.hookEnv[0]["ORPHEUS_HOOK_OPERATION_ID"], box.invoked[0])
+	tickUntil(t, e, func() bool { return len(box.invoked) == 2 })
+	op := uuid.MustParse(box.hookEnv[1]["ORPHEUS_HOOK_OPERATION_ID"])
+	dir := path.Join("/home/template/.orpheus/hooks", op.String())
+	b := &readRemote{hookRemote: box, wake: make(readWatch, 1)}
+	e.sandbox = b
+	pending := path.Join(dir, "mm-read")
+	check := func(body string, count int) {
+		t.Helper()
+		b.files[pending] = []byte(body)
+		if err := e.confirmHookReads(t.Context(), dir, a.RunID, op); err != nil || b.writes != count {
+			t.Fatalf("confirmations=%d want %d err=%v", b.writes, count, err)
+		}
+	}
+	prefix := a.RunID.String() + ":" + op.String() + ":"
+	check(prefix+"../outside", 0)
+	check(uuid.NewString()+":"+op.String()+":"+uuid.NewString(), 0)
+	check(a.RunID.String()+":"+uuid.NewString()+":"+uuid.NewString(), 0)
+	first := uuid.NewString()
+	check(prefix+first, 1)
+	if string(b.files[path.Join(dir, "mm-ok-"+first)]) != prefix+first {
+		t.Fatal("confirmation is not bound to the exact attempt")
+	}
+	check(prefix+first, 1)
+	check(prefix+uuid.NewString(), 2)
+	// The tick has already read the pending challenge when cancellation commits.
+	b.beforeLock = func() {
+		if _, err := s.Cancel(t.Context(), a.SessionID, a.RunID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(prefix+uuid.NewString(), 2)
+}
+
 func TestHookTimeoutFailsPreparationWithoutAgent(t *testing.T) {
 	s, box, a, e := setupHooks(t, false, false)
 	tickUntil(t, e, func() bool { return len(box.invoked) == 1 })

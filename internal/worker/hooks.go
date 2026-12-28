@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -406,6 +407,10 @@ func (e *Executor) observeHook(ctx context.Context, record store.SessionRecord, 
 		}
 	}
 	if !stopping && !timeout {
+		if name == "before_run" && started.HookPID != nil && wrapperPID == started.WrapperPID &&
+			run.InputFingerprint != nil && strings.HasPrefix(*run.InputFingerprint, "mm-v1:") {
+			return e.confirmHookReads(ctx, dir, run.ID, h.ID)
+		}
 		return nil
 	}
 	if h.CancelAttemptedAt == nil {
@@ -469,6 +474,109 @@ func (e *Executor) observeHook(ctx context.Context, record store.SessionRecord, 
 		return e.finishHookFromFile(ctx, record, run, h, name, raw)
 	}
 	return e.finishStoppedHook(ctx, run, name, h)
+}
+
+// A Mattermost input GET has a fresh challenge, even on retry. Only the
+// runner's private operation directory is used. Never accept a path from it.
+// The watch is a wakeup hint. A dropped event cannot authorize a read.
+func (e *Executor) confirmHookReads(ctx context.Context, dir string, rid, operation uuid.UUID) error {
+	request := path.Join(dir, "mm-read")
+	raw, found, err := e.sandboxFile(ctx, request)
+	if err != nil || !found {
+		return err
+	}
+	watch, err := e.sandbox.Watch(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = watch.Close() }()
+
+	// Serve a burst of consecutive reads without an extra worker poll per
+	// file. Return to the ordinary lifecycle for long transfers or idle hooks.
+	until := time.Now().Add(e.Store.Settings.WorkerPoll)
+	prefix := rid.String() + ":" + operation.String() + ":"
+	for {
+		nonce, ok := strings.CutPrefix(string(raw), prefix)
+		id, parseErr := uuid.Parse(nonce)
+		if !ok || parseErr != nil || id.Version() != 4 || id.String() != nonce {
+			return nil
+		}
+		reply := path.Join(dir, "mm-ok-"+nonce)
+		// ChangeHook takes the same session row lock as Store.Cancel. Re-read
+		// the run here, never use the snapshot from the start of the tick.
+		granted := false
+		err = e.Store.ChangeHook(ctx, e.ID, rid, "before_run", func(h *store.HookExecution, r *store.RunRecord) error {
+			if h.ID != operation || h.Status != "running" || h.StopReason != nil || h.CancelAttemptedAt != nil ||
+				h.DeadlineAt == nil || !time.Now().Before(*h.DeadlineAt) || r.Phase == nil || *r.Phase != "before_run" ||
+				r.Status != session.Starting || r.ExecutionStartedAt != nil || r.CancelRequestedAt != nil {
+				return nil
+			}
+			// The client expires its challenge four seconds from creation.
+			// Its timer starts before the challenge becomes visible to us.
+			wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			if _, exists, err := e.sandboxFile(wait, reply); err != nil || exists {
+				return err
+			}
+			current, present, err := e.sandboxFile(wait, request)
+			if err != nil || !present || !bytes.Equal(current, raw) {
+				return err
+			}
+			granted, err = e.dispatchHookRead(wait, watch, request, reply, raw)
+			return err
+		})
+		if err != nil || !granted || !time.Now().Before(until) {
+			return err
+		}
+		previous := raw
+		for {
+			raw, found, err = e.sandboxFile(ctx, request)
+			if err != nil || found && bytes.Equal(raw, previous) {
+				return err
+			}
+			if found {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+				return nil
+			case _, open := <-watch.Events():
+				if !open || !time.Now().Before(until) {
+					return nil
+				}
+			}
+		}
+	}
+}
+
+// Keep the session lock until send completes, not while fetching the response.
+// On an uncertain write or a lost watch, let the bounded challenge expire.
+func (e *Executor) dispatchHookRead(ctx context.Context, watch harness.Watch, request, reply string, raw []byte) (bool, error) {
+	if err := e.sandbox.Write(ctx, reply, raw); err != nil {
+		<-ctx.Done()
+		return false, err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case _, open := <-watch.Events():
+			if !open {
+				<-ctx.Done()
+				return false, nil
+			}
+			current, _, err := e.sandboxFile(ctx, request)
+			if err != nil {
+				<-ctx.Done()
+				return false, err
+			}
+			if !bytes.Equal(current, raw) {
+				return true, nil
+			}
+		}
+	}
 }
 
 // runHook performs at most one external transition per tick. A finished hook is

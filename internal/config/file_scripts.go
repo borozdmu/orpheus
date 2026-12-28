@@ -65,6 +65,13 @@ func (p Profiles) RefreshFileScripts(connector string, current session.Configura
 	return combineBeforeRun(hooks, programs)
 }
 
+// PublishedDraftInstaller identifies the connector script, including the
+// canonical service wrapper. A marker in an unrelated installer is ignored.
+func PublishedDraftInstaller(current session.Configuration) bool {
+	programs := frozenBeforeRun(current)
+	return len(programs) > 0 && strings.HasPrefix(programs[0], "#!/bin/sh\nset -eu # orpheus-published-draft-v1\n")
+}
+
 // FileScriptBeforeRunSHA256 lets connectors compare both of their programs
 // without having to understand the orchestrator's service wrapper.
 func FileScriptBeforeRunSHA256(current session.Configuration) *string {
