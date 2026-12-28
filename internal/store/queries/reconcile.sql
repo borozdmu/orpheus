@@ -40,3 +40,24 @@ WHERE o.session_id = $1 AND o.run_id = $2 AND o.kind = 'start'
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.run_id = o.run_id AND
       ((m.role = 'user' AND m.delivery_status IS DISTINCT FROM 'delivered')
        OR (m.role = 'assistant' AND m.kind = 'answer' AND m.text ~ '[^[:space:]]')));
+
+-- name: HasCommittedModelAnswer :one
+-- Accept a saved answer only after all known actions in this turn completed.
+-- Missing positions or keys cannot establish order. This never permits a retry.
+SELECT (EXISTS (SELECT 1 FROM messages m
+                WHERE m.run_id = sqlc.arg(run_id)::uuid AND m.role = 'assistant'
+                  AND m.kind = 'answer' AND m.text ~ '[^[:space:]]'
+                  AND starts_with(m.native_key, sqlc.arg(native_prefix)::text)
+                  AND NOT EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = m.run_id
+                      AND (t.status = 'completed' AND starts_with(t.native_key, sqlc.arg(native_prefix)::text)
+                           AND t.registered_sequence < m.registered_sequence
+                           AND (t.position->>'item_index')::bigint < (m.position->>'item_index')::bigint) IS NOT TRUE))
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = sqlc.arg(run_id)::uuid
+                    AND role = 'user' AND delivery_status IS DISTINCT FROM 'delivered'))::boolean AS saved;
+
+-- name: ModelOutputEmpty :one
+-- The final observation may omit a saved answer or an earlier tool call.
+SELECT (NOT EXISTS (SELECT 1 FROM tool_calls WHERE run_id = sqlc.arg(run_id)::uuid)
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = sqlc.arg(run_id)::uuid AND
+        ((role = 'user' AND delivery_status IS DISTINCT FROM 'delivered')
+         OR (role = 'assistant' AND kind IS DISTINCT FROM 'progress' AND text ~ '[^[:space:]]'))))::boolean AS empty;

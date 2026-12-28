@@ -344,7 +344,7 @@ func (e *Executor) finalizeRun(ctx context.Context, record store.SessionRecord, 
 		if err != nil {
 			return err
 		}
-		return store.Finish(ctx, tx, r, &current, status, problem, current.StopMethod)
+		return e.Store.FinishAfterRun(ctx, tx, r, &current, status, problem)
 	})
 }
 
@@ -455,6 +455,11 @@ func (e *Executor) tick(ctx context.Context) error {
 			return err
 		}
 		for _, name := range []string{"after_create", "before_run"} {
+			if name == "before_run" {
+				if err := e.preparePublishedDraft(ctx, record, *run); err != nil {
+					return err
+				}
+			}
 			done, problem, err := e.runHook(ctx, record, *run, name)
 			if err != nil || !done {
 				return err

@@ -455,6 +455,22 @@ func PublishTool(ctx context.Context, tx db.DBTX, s *SessionRecord, t *ToolRecor
 	}
 	return Emit(ctx, tx, s, "tool_call.updated", t.ToolCall)
 }
+
+// FinishAfterRun resolves a pending cancellation with the completed hook.
+func (s *Store) FinishAfterRun(ctx context.Context, tx pgx.Tx, record *SessionRecord, r *RunRecord, status session.Status, problem *session.Error) error {
+	if r.Status == session.Finalizing && status == session.Completed && r.userCancelled() {
+		cancel, err := s.cancelAfterInventory(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		if cancel {
+			status = session.Cancelled
+			r.AgentStatus = &status
+		}
+	}
+	return Finish(ctx, tx, record, r, status, problem, r.StopMethod)
+}
+
 func Finish(ctx context.Context, tx pgx.Tx, s *SessionRecord, r *RunRecord, status session.Status, problem *session.Error, method *string) error {
 	if err := selectFinalMessage(ctx, tx, r); err != nil {
 		return err

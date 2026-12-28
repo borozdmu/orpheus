@@ -14,6 +14,48 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/session"
 )
 
+const hasCommittedModelAnswer = `-- name: HasCommittedModelAnswer :one
+SELECT (EXISTS (SELECT 1 FROM messages m
+                WHERE m.run_id = $1::uuid AND m.role = 'assistant'
+                  AND m.kind = 'answer' AND m.text ~ '[^[:space:]]'
+                  AND starts_with(m.native_key, $2::text)
+                  AND NOT EXISTS (SELECT 1 FROM tool_calls t WHERE t.run_id = m.run_id
+                      AND (t.status = 'completed' AND starts_with(t.native_key, $2::text)
+                           AND t.registered_sequence < m.registered_sequence
+                           AND (t.position->>'item_index')::bigint < (m.position->>'item_index')::bigint) IS NOT TRUE))
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = $1::uuid
+                    AND role = 'user' AND delivery_status IS DISTINCT FROM 'delivered'))::boolean AS saved
+`
+
+type HasCommittedModelAnswerParams struct {
+	RunID        uuid.UUID `json:"run_id"`
+	NativePrefix string    `json:"native_prefix"`
+}
+
+// Accept a saved answer only after all known actions in this turn completed.
+// Missing positions or keys cannot establish order. This never permits a retry.
+func (q *Queries) HasCommittedModelAnswer(ctx context.Context, arg HasCommittedModelAnswerParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCommittedModelAnswer, arg.RunID, arg.NativePrefix)
+	var saved bool
+	err := row.Scan(&saved)
+	return saved, err
+}
+
+const modelOutputEmpty = `-- name: ModelOutputEmpty :one
+SELECT (NOT EXISTS (SELECT 1 FROM tool_calls WHERE run_id = $1::uuid)
+    AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = $1::uuid AND
+        ((role = 'user' AND delivery_status IS DISTINCT FROM 'delivered')
+         OR (role = 'assistant' AND kind IS DISTINCT FROM 'progress' AND text ~ '[^[:space:]]'))))::boolean AS empty
+`
+
+// The final observation may omit a saved answer or an earlier tool call.
+func (q *Queries) ModelOutputEmpty(ctx context.Context, runID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, modelOutputEmpty, runID)
+	var empty bool
+	err := row.Scan(&empty)
+	return empty, err
+}
+
 const reconcileMessages = `-- name: ReconcileMessages :many
 SELECT id, session_id, run_id, role, kind, text, delivery_status, delivery_number, error, native_key, registered_sequence, position, created_at, external_key, metadata
 FROM messages

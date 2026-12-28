@@ -101,3 +101,31 @@ func TestFileScriptRefreshPreservesServicePrograms(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedDraftInstaller(t *testing.T) {
+	const installer = "#!/bin/sh\nset -eu # orpheus-published-draft-v1\nexit 0\n"
+	var current session.Configuration
+	current.Hooks.BeforeRun = new(installer)
+	if !PublishedDraftInstaller(current) {
+		t.Fatal("plain connector")
+	}
+	current.Sandbox.Services = []session.Service{{Code: "kord"}}
+	for _, first := range []bool{false, true} {
+		scripts := []string{installer, "#!/bin/sh\nexit 0\n"}
+		if !first {
+			scripts[0], scripts[1] = scripts[1], scripts[0]
+		}
+		hooks, err := combineBeforeRun(current.Hooks, scripts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Hooks = hooks
+		if PublishedDraftInstaller(current) != first {
+			t.Fatal("only the first script is the connector")
+		}
+		current.Hooks.BeforeRun = new(*hooks.BeforeRun + "\n")
+		if PublishedDraftInstaller(current) {
+			t.Fatal("invalid service wrapper")
+		}
+	}
+}
