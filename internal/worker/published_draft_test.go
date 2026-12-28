@@ -11,7 +11,7 @@ import (
 
 func TestPublishedDraftRunScope(t *testing.T) {
 	sid, rid := uuid.New(), uuid.New()
-	run := store.RunRecord{Run: session.Run{ID: rid, SessionID: sid, Number: 1, Status: session.Starting}}
+	run := store.RunRecord{ID: rid, SessionID: sid, Number: 1, Status: session.Starting}
 	if !draftRun(&run, sid, rid) {
 		t.Fatal("first preparation refused")
 	}
