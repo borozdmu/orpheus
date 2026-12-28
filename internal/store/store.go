@@ -238,6 +238,10 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 	if err != nil {
 		return nil, err
 	}
+	unavailable, err := sessionRefusals(ctx, q, records)
+	if err != nil {
+		return nil, err
+	}
 	refusals, err := modelRefusals(ctx, q, records)
 	if err != nil {
 		return nil, err
@@ -254,6 +258,7 @@ func SessionViews(ctx context.Context, q db.DBTX, records []SessionRecord) ([]se
 		if entries, ok := attempts[s.ID]; ok {
 			out.FileScriptAttempts = &entries
 		}
+		out.SessionRefusals = unavailable[s.ID]
 		out.ModelRefusals = refusals[s.ID]
 		if !r.Status.Terminal() {
 			out.ActiveRunID = &r.ID
@@ -594,27 +599,28 @@ func selectFinalMessage(ctx context.Context, tx pgx.Tx, r *RunRecord) error {
 const maxAdmissionMessages = 256
 
 type Admission struct {
-	ScheduleProof     *servicecredentials.ScheduleAdmissionProof
-	FileScriptDigest  [sha256.Size]byte
-	FileScripts       *session.FileScripts
-	RetainAssignment  bool
-	reportInputDigest string
-	modelInputHash    string
-	ModelProfile      *string
-	policySession     *SessionRecord
-	inputMasked       bool
-	requestDigest     string
-	AccessContext     *session.AccessContext
-	InputSubjects     []session.AccessSubject
-	InputFingerprint  *string
-	Messages          []session.TextMessage
-	Create            *session.CreateSession
-	Key               uuid.UUID
-	SessionID         uuid.UUID
-	RunID             uuid.UUID
-	Env               map[string]string
-	EnvFrom           []string
-	Services          []string
+	ScheduleProof      *servicecredentials.ScheduleAdmissionProof
+	FileScriptDigest   [sha256.Size]byte
+	FileScripts        *session.FileScripts
+	RetainAssignment   bool
+	reportInputDigest  string
+	modelInputHash     string
+	signedSessionInput bool
+	ModelProfile       *string
+	policySession      *SessionRecord
+	inputMasked        bool
+	requestDigest      string
+	AccessContext      *session.AccessContext
+	InputSubjects      []session.AccessSubject
+	InputFingerprint   *string
+	Messages           []session.TextMessage
+	Create             *session.CreateSession
+	Key                uuid.UUID
+	SessionID          uuid.UUID
+	RunID              uuid.UUID
+	Env                map[string]string
+	EnvFrom            []string
+	Services           []string
 }
 
 func fingerprint(a Admission) (string, error) {
@@ -651,16 +657,17 @@ func fingerprint(a Admission) (string, error) {
 			names = []string{}
 		}
 		value = struct {
-			AllowMultipleRuns bool                  `json:"allow_multiple_runs,omitzero"`
-			Namespace         *string               `json:"namespace,omitzero"`
-			ExternalKey       *string               `json:"external_key,omitzero"`
-			InputFingerprint  *string               `json:"input_fingerprint,omitzero"`
-			Configuration     any                   `json:"configuration"`
-			Messages          []session.TextMessage `json:"messages"`
-			RunEnvNames       []string              `json:"run_env_names,omitzero"`
-			RunEnvFrom        []string              `json:"run_env_from,omitzero"`
-			RunServices       []string              `json:"run_services,omitzero"`
-		}{AllowMultipleRuns: a.Create.AllowMultipleRuns, Namespace: a.Create.Namespace, ExternalKey: a.Create.ExternalKey, InputFingerprint: a.Create.InputFingerprint, Configuration: struct {
+			SessionRefusal    *session.SessionRefusalRef `json:"session_refusal,omitzero"`
+			AllowMultipleRuns bool                       `json:"allow_multiple_runs,omitzero"`
+			Namespace         *string                    `json:"namespace,omitzero"`
+			ExternalKey       *string                    `json:"external_key,omitzero"`
+			InputFingerprint  *string                    `json:"input_fingerprint,omitzero"`
+			Configuration     any                        `json:"configuration"`
+			Messages          []session.TextMessage      `json:"messages"`
+			RunEnvNames       []string                   `json:"run_env_names,omitzero"`
+			RunEnvFrom        []string                   `json:"run_env_from,omitzero"`
+			RunServices       []string                   `json:"run_services,omitzero"`
+		}{SessionRefusal: a.Create.SessionRefusal, AllowMultipleRuns: a.Create.AllowMultipleRuns, Namespace: a.Create.Namespace, ExternalKey: a.Create.ExternalKey, InputFingerprint: a.Create.InputFingerprint, Configuration: struct {
 			Agent   session.AgentInput  `json:"agent"`
 			Sandbox any                 `json:"sandbox"`
 			Limits  session.Limits      `json:"limits"`
@@ -705,6 +712,12 @@ func fingerprint(a Admission) (string, error) {
 }
 
 func (a Admission) validate() error {
+	if a.Create != nil && a.Create.SessionRefusal != nil {
+		ref := a.Create.SessionRefusal
+		if ref.SessionID == uuid.Nil || ref.RequestKey == uuid.Nil || !a.sessionRefusalCandidate() {
+			return sessionRefusalConflict()
+		}
+	}
 	if a.FileScripts != nil && (a.Create != nil || a.SessionID == uuid.Nil || a.RunID != uuid.Nil) {
 		return session.Problem(422, "validation_error", "File scripts can only be updated with a new run.")
 	}
@@ -870,8 +883,21 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 				return err
 			}
 		}
+		if a.Create != nil && a.Create.SessionRefusal != nil {
+			// Lock the source before the conversation, as for a file claim.
+			_, err := db.New(tx).LockSession(ctx, a.Create.SessionRefusal.SessionID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return sessionRefusalConflict()
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if input != nil {
 			if err := input.verify(ctx, tx, record.ID, a); err != nil {
+				return err
+			}
+			if err := input.checkSessionRefusals(ctx, tx, record, a, credentials); err != nil {
 				return err
 			}
 		}
@@ -889,7 +915,8 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 		}
 		if a.RunID == uuid.Nil && (record.SandboxState == "unavailable" || record.SandboxState == "deleting" || record.SandboxState == "deleted") {
 			problem := session.Problem(409, "session_unavailable", "Session environment is unavailable. Create a new session with the required context.")
-			if !a.skillRefusalCandidate() || input == nil || input.id == uuid.Nil {
+			ordinary := a.sessionRefusalCandidate() && credentials.ContinuousRun() && input != nil && input.id == uuid.Nil
+			if !ordinary && (!a.skillRefusalCandidate() || input == nil || input.id == uuid.Nil) {
 				return problem
 			}
 			if err := s.checkCredentials(ctx, tx, record, a, credentials); err != nil {
@@ -898,7 +925,11 @@ func (s *Store) accept(ctx context.Context, a Admission) (result session.Accepta
 			if err := input.checkModelRefusals(ctx, tx, a); err != nil {
 				return err
 			}
-			if err := s.recordModelRefusal(ctx, tx, record, a, credentials, input, "session_unavailable"); err != nil {
+			if ordinary {
+				if err := s.recordSessionRefusal(ctx, tx, record, a, credentials, input); err != nil {
+					return err
+				}
+			} else if err := s.recordModelRefusal(ctx, tx, record, a, credentials, input, "session_unavailable"); err != nil {
 				return err
 			}
 			refusalErr = problem

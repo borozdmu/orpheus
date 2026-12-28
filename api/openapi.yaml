@@ -483,6 +483,8 @@ components:
         CreateSession:
             additionalProperties: false
             properties:
+                session_refusal:
+                    $ref: '#/components/schemas/SessionRefusalRef'
                 schedule_agent_binding:
                     $ref: '#/components/schemas/ScheduleAgentBinding'
                 access_context:
@@ -1477,8 +1479,40 @@ components:
                     type: array
                     minItems: 1
                     items: {$ref: '#/components/schemas/RefusedVersion'}
+        SessionRefusalRef:
+            type: object
+            description: Redeem one definitive Mattermost session_unavailable refusal with the original signed input, current access checks and a fresh session. The source session owns the refusal. Any mismatch fails closed.
+            additionalProperties: false
+            required: [session_id, request_key]
+            properties:
+                session_id: {type: string, format: uuid}
+                request_key: {type: string, format: uuid}
+        SessionRefusal:
+            type: object
+            description: Core rejected this ordinary Mattermost run before acceptance because the sandbox was unavailable. Never retry a timeout or infer a refusal from a missing run.
+            additionalProperties: false
+            required: [request_key, predecessor, invocation_id, assignment_digest, observed_at, expires_at, anchor, revision, input_hash, versions, consumed]
+            properties:
+                request_key: {type: string, format: uuid}
+                predecessor: {type: string, format: uuid}
+                invocation_id: {type: string, format: uuid}
+                assignment_digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                observed_at: {type: string, format: date-time}
+                expires_at: {type: string, format: date-time}
+                anchor: {type: string, minLength: 1}
+                revision: {type: string, minLength: 1}
+                input_hash: {type: string, pattern: '^[a-f0-9]{64}$'}
+                versions:
+                    type: array
+                    minItems: 1
+                    items: {$ref: '#/components/schemas/RefusedVersion'}
+                consumed: {type: boolean}
         Session:
             properties:
+                session_refusals:
+                    description: Ordinary Mattermost session_unavailable refusals, including consumed records. Absence does not authorize recovery.
+                    type: array
+                    items: {$ref: '#/components/schemas/SessionRefusal'}
                 model_refusals:
                     description: Final model and skill update refusals for exact Mattermost input versions. Reconcile notices without resubmitting this input.
                     type: array

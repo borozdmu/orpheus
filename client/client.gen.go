@@ -1470,6 +1470,9 @@ type CreateSession struct {
 
 	// Services Services available only to this run's before_run and after_run hooks, as with run env_from. Never passed to the harness, after_create, or before_remove.
 	Services *ServiceCodes `json:"services,omitempty"`
+
+	// SessionRefusal Redeem one definitive Mattermost session_unavailable refusal with the original signed input, current access checks and a fresh session. The source session owns the refusal. Any mismatch fails closed.
+	SessionRefusal *SessionRefusalRef `json:"session_refusal,omitempty"`
 }
 
 // DecisionRequest defines model for DecisionRequest.
@@ -2062,7 +2065,10 @@ type Session struct {
 	Namespace *string       `json:"namespace"`
 	Phase     *SessionPhase `json:"phase"`
 	Sandbox   SandboxState  `json:"sandbox"`
-	Status    RunStatus     `json:"status"`
+
+	// SessionRefusals Ordinary Mattermost session_unavailable refusals, including consumed records. Absence does not authorize recovery.
+	SessionRefusals *[]SessionRefusal `json:"session_refusals,omitempty"`
+	Status          RunStatus         `json:"status"`
 
 	// Usage Last reported token consumption; missed reports are not reconstructed from history. Cached input and reasoning output are included in input and output respectively. The breakdown is recorded only since collection began; historical usage is not reconstructed.
 	Usage Usage `json:"usage"`
@@ -2075,6 +2081,27 @@ type SessionPhase string
 type SessionPage struct {
 	Items      []Session `json:"items"`
 	NextCursor *string   `json:"next_cursor"`
+}
+
+// SessionRefusal Core rejected this ordinary Mattermost run before acceptance because the sandbox was unavailable. Never retry a timeout or infer a refusal from a missing run.
+type SessionRefusal struct {
+	Anchor           string             `json:"anchor"`
+	AssignmentDigest string             `json:"assignment_digest"`
+	Consumed         bool               `json:"consumed"`
+	ExpiresAt        time.Time          `json:"expires_at"`
+	InputHash        string             `json:"input_hash"`
+	InvocationID     openapi_types.UUID `json:"invocation_id"`
+	ObservedAt       time.Time          `json:"observed_at"`
+	Predecessor      openapi_types.UUID `json:"predecessor"`
+	RequestKey       openapi_types.UUID `json:"request_key"`
+	Revision         string             `json:"revision"`
+	Versions         []RefusedVersion   `json:"versions"`
+}
+
+// SessionRefusalRef Redeem one definitive Mattermost session_unavailable refusal with the original signed input, current access checks and a fresh session. The source session owns the refusal. Any mismatch fails closed.
+type SessionRefusalRef struct {
+	RequestKey openapi_types.UUID `json:"request_key"`
+	SessionID  openapi_types.UUID `json:"session_id"`
 }
 
 // StatusCounts defines model for StatusCounts.

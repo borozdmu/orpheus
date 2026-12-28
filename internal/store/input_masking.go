@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,6 +71,13 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 		if err != nil {
 			return session.Acceptance{}, err
 		}
+		if a.sessionRefusalCandidate() {
+			texts := make([]string, len(a.Messages))
+			for i, m := range a.Messages {
+				texts[i] = m.Text
+			}
+			a.signedSessionInput = task.Text == strings.Join(texts, "\n\n")
+		}
 		if task.ScheduledText != nil && (a.ScheduleProof == nil || !a.ScheduleProof.FullText || len(a.Messages) != 1 || a.Messages[0].Text != task.Text) {
 			return session.Acceptance{}, scheduleAdmissionDenied()
 		}
@@ -82,7 +90,7 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 	if a.AccessContext != nil && a.AccessContext.Assignment != nil && len(a.Messages) == 1 {
 		a.reportInputDigest = agentcontract.ReportInputSHA256(a.Messages[0].Text)
 	}
-	if a.modelRefusalCandidate() || a.skillRefusalCandidate() {
+	if a.modelRefusalCandidate() || a.skillRefusalCandidate() || a.sessionRefusalCandidate() {
 		a.modelInputHash = modelInputHash(a.Messages)
 	}
 	enabled := false

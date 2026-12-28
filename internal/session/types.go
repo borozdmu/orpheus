@@ -177,6 +177,7 @@ type TextMessage struct {
 	Metadata    json.RawMessage `json:"metadata,omitzero"`
 }
 type CreateSession struct {
+	SessionRefusal    *SessionRefusalRef `json:"session_refusal,omitzero"`
 	AccessContext     *AccessContext     `json:"access_context,omitzero"`
 	Services          []string           `json:"services,omitzero"`
 	AllowMultipleRuns bool               `json:"allow_multiple_runs,omitzero"`
@@ -310,7 +311,27 @@ type ModelRefusal struct {
 	Versions   []RefusedVersion `json:"versions"`
 }
 
+type SessionRefusalRef struct {
+	SessionID  uuid.UUID `json:"session_id"`
+	RequestKey uuid.UUID `json:"request_key"`
+}
+
+type SessionRefusal struct {
+	RequestKey       uuid.UUID        `json:"request_key"`
+	Predecessor      uuid.UUID        `json:"predecessor"`
+	InvocationID     uuid.UUID        `json:"invocation_id"`
+	AssignmentDigest string           `json:"assignment_digest"`
+	ObservedAt       time.Time        `json:"observed_at"`
+	ExpiresAt        time.Time        `json:"expires_at"`
+	Anchor           string           `json:"anchor"`
+	Revision         string           `json:"revision"`
+	InputHash        string           `json:"input_hash"`
+	Versions         []RefusedVersion `json:"versions"`
+	Consumed         bool             `json:"consumed"`
+}
+
 type Session struct {
+	SessionRefusals           []SessionRefusal     `json:"session_refusals,omitzero"`
 	ModelRefusals             []ModelRefusal       `json:"model_refusals,omitzero"`
 	FileScriptAttempts        *[]FileScriptAttempt `json:"file_script_attempts,omitzero"`
 	FileScriptBeforeRunSHA256 *string              `json:"file_script_before_run_sha256,omitzero"`
