@@ -14,6 +14,7 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/diagnostic"
 	"github.com/orpheus-agents/orpheus/internal/harness"
+	"github.com/orpheus-agents/orpheus/internal/harness/codex"
 	"github.com/orpheus-agents/orpheus/internal/session"
 	"github.com/orpheus-agents/orpheus/internal/store"
 )
@@ -180,8 +181,16 @@ func (e *Executor) ensureHarness(ctx context.Context, record *store.SessionRecor
 	if repair && process != nil {
 		return e.sandbox.Kill(ctx, process.PID)
 	}
-	ctx = e.decisionContext(ctx, record, run)
+	if e.replyMode == "" {
+		ctx = e.decisionContext(ctx, record, run)
+	}
 	driver := e.NewDriver(e.sandbox)
+	if e.replyMode != "" {
+		target, ok := driver.(*codex.Driver)
+		if !ok || target.RestrictReply(e.replyMode) != nil {
+			return harness.ErrRejected
+		}
+	}
 	adopted := false
 	var unregisterLimits func()
 	defer func() {

@@ -85,7 +85,7 @@ func (c Client) CheckSourceRead(ctx context.Context, entry Entry, access session
 	if !r.valid() || access.Assignment == nil || access.InvocationID != r.Invocation || entry.Config.Protocol != agentcontract.Version {
 		return false, denied
 	}
-	a, err := agentcontract.Decode(*access.Assignment)
+	a, err := agentcontract.DecodeForAction(*access.Assignment)
 	if err != nil || a.InvocationID != r.Invocation || a.Confirmation.Digest != r.Assignment || (a.ReportJob != nil && a.ReportJob.JobID.String() != r.Job) ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID {
 		return false, denied

@@ -15,7 +15,7 @@ func (s *Server) RecordDelivery(ctx context.Context, req api.RecordDeliveryReque
 	if b == nil || !signed || !b.Action.Valid() {
 		return nil, session.Problem(422, "invalid_delivery", "A signed delivery is required.")
 	}
-	u := store.DeliveryUpdate{PartID: b.PartID, Part: b.Part, Parts: b.Parts, Action: string(b.Action), ReplyID: b.ReplyID,
+	u := store.DeliveryUpdate{PartID: b.PartID, Part: b.Part, Parts: b.Parts, Action: string(b.Action), ReplyID: b.ReplyID, TextSHA256: b.TextSHA256,
 		AttemptID: req.Params.IdempotencyKey, Digest: digest, Signature: req.Params.XOrpheusAssignmentRequest}
 	result, err := s.Store.RecordDelivery(ctx, req.Sid, req.Rid, u)
 	if err != nil {

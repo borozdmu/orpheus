@@ -17,6 +17,9 @@ import (
 )
 
 type Driver struct {
+	replyThread     string
+	replyModel      string
+	replyMode       string
 	preparedGateway string
 	rpc             *RPC
 	limit           int
@@ -61,7 +64,18 @@ func approvalPolicy(ctx context.Context) string {
 	return "never"
 }
 
+func (d *Driver) RestrictReply(mode string) error {
+	if mode != "public_text" && mode != "author_dm" || d.replyMode != "" {
+		return harness.ErrRejected
+	}
+	d.replyMode = mode
+	return nil
+}
+
 func (d *Driver) Launch(ctx context.Context, env map[string]string, cwd string, source session.Credentials) (int, error) {
+	if d.replyMode != "" && (source.Mode != "api_key" || source.BaseURL == "") {
+		return 0, harness.ErrRejected
+	}
 	custom := source.Mode == "api_key" && source.BaseURL != ""
 	if custom {
 		if d.preparedGateway != source.BaseURL {
@@ -86,6 +100,12 @@ func (d *Driver) Launch(ctx context.Context, env map[string]string, cwd string, 
 	options := []string{
 		`approval_policy="` + approvalPolicy(ctx) + `"`,
 		`sandbox_mode="danger-full-access"`,
+	}
+	if d.replyMode != "" {
+		options = []string{`approval_policy="never"`, `sandbox_mode="read-only"`, `web_search="disabled"`, `features.shell_tool=false`, `features.memories=false`, `features.multi_agent=false`}
+		if d.replyMode == "public_text" {
+			options = append(options, `mcp_servers={}`)
+		}
 	}
 	if !custom {
 		options = append(options, `cli_auth_credentials_store="file"`, `forced_login_method="`+mode+`"`)
@@ -164,6 +184,12 @@ func (d *Driver) readAccountLimitsResponse(ctx context.Context) (json.RawMessage
 }
 func (d *Driver) OpenContext(ctx context.Context, agent session.AgentConfiguration, cwd string, id *string) (harness.Context, error) {
 	params := map[string]any{"model": agent.Model, "cwd": cwd, "approvalPolicy": approvalPolicy(ctx), "sandbox": "danger-full-access"}
+	if d.replyMode != "" {
+		if id != nil || agent.Instructions != "" || decisionHandler(ctx) != nil {
+			return harness.Context{}, harness.ErrRejected
+		}
+		params["sandbox"] = "read-only"
+	}
 	if agent.Instructions != "" {
 		params["developerInstructions"] = agent.Instructions
 	}
@@ -184,13 +210,24 @@ func (d *Driver) OpenContext(ctx context.Context, agent session.AgentConfigurati
 		return harness.Context{NativeID: *id}, nil
 	}
 	var out struct {
-		Thread Thread `json:"thread"`
+		Thread  Thread `json:"thread"`
+		Model   string `json:"model"`
+		Sandbox struct {
+			Type          string `json:"type"`
+			NetworkAccess *bool  `json:"networkAccess"`
+		} `json:"sandbox"`
 	}
 	if err := d.rpc.Call(ctx, "thread/start", params, &out); err != nil {
 		return harness.Context{}, err
 	}
+	if d.replyMode != "" && (len(out.Thread.Turns) != 0 || out.Model != agent.Model || out.Sandbox.Type != "readOnly" || out.Sandbox.NetworkAccess == nil || *out.Sandbox.NetworkAccess) {
+		return harness.Context{}, harness.ErrRejected
+	}
 	if out.Thread.ID == "" {
 		return harness.Context{}, harness.ErrUncertain
+	}
+	if d.replyMode != "" {
+		d.replyThread, d.replyModel = out.Thread.ID, out.Model
 	}
 	return harness.Context{NativeID: out.Thread.ID, HistoryPath: out.Thread.Path}, nil
 }
@@ -210,6 +247,10 @@ func (d *Driver) HasUpdates() bool {
 }
 func (d *Driver) Committed() { clear(d.outputs); d.usage = nil }
 func (d *Driver) Start(ctx context.Context, agent session.AgentConfiguration, thread string, texts []string) (string, error) {
+	if d.replyMode != "" && (len(texts) != 1 || d.rpc.decisions != nil || d.replyThread == "" || d.replyThread != thread || agent.Model != d.replyModel || agent.Instructions != "") {
+		return "", harness.ErrRejected
+	}
+	d.replyThread = ""
 	if len(texts) == 0 {
 		return "", harness.ErrRejected
 	}
@@ -270,6 +311,9 @@ func (d *Driver) Start(ctx context.Context, agent session.AgentConfiguration, th
 	return out.Turn.ID, nil
 }
 func (d *Driver) Steer(ctx context.Context, thread, turn, text string) error {
+	if d.replyMode != "" {
+		return harness.ErrRejected
+	}
 	return d.rpc.Call(ctx, "turn/steer", map[string]any{"threadId": thread, "expectedTurnId": turn, "input": []map[string]string{{"type": "text", "text": text}}}, nil)
 }
 func (d *Driver) Interrupt(ctx context.Context, thread, turn string) error {

@@ -1020,6 +1020,11 @@ components:
             additionalProperties: false
             required: [part_id, part, parts, action]
             properties:
+                text_sha256:
+                    description: Exact UTF-8 output binding for a single Counsel reply claim. Never a disclosure approval.
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                    x-go-name: TextSHA256
                 part_id: {type: string, pattern: '^[0-9a-f]{64}$'}
                 part: {type: integer, minimum: 0}
                 parts: {type: integer, minimum: 1}

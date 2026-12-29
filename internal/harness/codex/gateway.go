@@ -48,6 +48,14 @@ func (d *Driver) PrepareLaunch(ctx context.Context, source session.Credentials) 
 	if !gatewayTemplateAllowed(config) {
 		return harness.Failure("environment_unavailable", "Codex gateway template has conflicting provider or MCP credential settings.")
 	}
+	if d.replyMode != "" && len(config) > 0 {
+		// Do not inherit profiles, skills, hooks or extra providers.
+		// Only the personal transport may have a pinned Kord MCP server.
+		servers, ok := config["mcp_servers"].(map[string]any)
+		if d.replyMode != "author_dm" || !ok || len(config) != 1 || len(servers) != 1 || servers["kord"] == nil {
+			return harness.ErrRejected
+		}
+	}
 	providers, ok := config["model_providers"].(map[string]any)
 	if !ok {
 		if config["model_providers"] != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
 	"github.com/orpheus-agents/orpheus/internal/session"
@@ -24,10 +25,30 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	if err != nil {
 		return false, err
 	}
+	e.replyMode = ""
+	if state.Context.Assignment != nil {
+		task, err := agentcontract.Decode(*state.Context.Assignment)
+		if err != nil {
+			return true, err
+		}
+		if task.MattermostReply != nil {
+			e.replyMode = task.MattermostReply.Mode
+			if e.sandbox != nil && (record.SandboxID == nil || *record.SandboxID != e.sandbox.ID()) {
+				return true, harness.ErrRejected
+			}
+		}
+	}
+	if e.replyMode != "" && run.CancelRequestedAt == nil && run.ExecutionStartedAt == nil {
+		if err := e.Store.CheckReplyStart(ctx, record, run.ID, state); err != nil {
+			return true, err
+		}
+	}
 	if len(state.Entries) == 0 {
 		return false, nil
 	}
-	if run.CancelRequestedAt != nil {
+	// A recovered worker loads grants before processing the persisted timeout.
+	// Never renew or reinstall personal access after a reply's stop time.
+	if run.CancelRequestedAt != nil || e.replyMode != "" && replyTimedOut(run, time.Now()) {
 		if e.sandbox != nil {
 			return false, e.removeCredentialFiles(ctx, state)
 		}
@@ -89,6 +110,9 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	}
 	if e.sandbox == nil {
 		return false, nil
+	}
+	if e.replyMode != "" && replyTimedOut(run, time.Now()) {
+		return false, e.removeCredentialFiles(ctx, state)
 	}
 	if e.credentialsRunID != run.ID {
 		e.credentialsPublished = make(map[string]time.Time, len(state.Entries))

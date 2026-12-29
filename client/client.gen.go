@@ -1537,6 +1537,9 @@ type DeliveryUpdate struct {
 	PartID  string               `json:"part_id"`
 	Parts   int                  `json:"parts"`
 	ReplyID *string              `json:"reply_id,omitempty"`
+
+	// TextSHA256 Exact UTF-8 output binding for a single Counsel reply claim. Never a disclosure approval.
+	TextSHA256 *string `json:"text_sha256,omitempty"`
 }
 
 // DeliveryUpdateAction defines model for DeliveryUpdate.Action.

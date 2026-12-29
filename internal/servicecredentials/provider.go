@@ -306,6 +306,10 @@ func (c Client) issueForRequest(ctx context.Context, cfg Config, service string,
 		if err != nil {
 			return Grant{}, err
 		}
+		if r := a.MattermostReply; r != nil && (r.Mode != "author_dm" || service != "kord" ||
+			retained || proof != nil || !slices.Equal(services, []string{"kord"}) || c.VerifyAssignment(cfg, a) != nil) {
+			return Grant{}, session.Problem(403, "assignment_request_unconfirmed", "Only a confirmed author can use personal services.")
+		}
 		// confirm checked the live roster. Verify the fresh signature locally
 		// too. Assignment validation requires ordinary Mattermost and exact,
 		// complete readers for this combination.
@@ -447,6 +451,9 @@ func (c Client) confirm(ctx context.Context, cfg Config, service string, access 
 	}
 	a, err := agentcontract.Decode(*access.Assignment)
 	if err != nil || a.InvocationID != access.InvocationID || a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID {
+		return a, agentcontract.Witness{}, denied
+	}
+	if a.MattermostReply != nil && (service != "kord" || c.VerifyAssignment(cfg, a) != nil) {
 		return a, agentcontract.Witness{}, denied
 	}
 	lookup := c.LookupSecret
@@ -654,6 +661,12 @@ func (c Client) VerifyHistoricalAssignment(cfg Config, a agentcontract.Assignmen
 }
 
 func (c Client) verifyAssignmentAt(cfg Config, a agentcontract.Assignment, now time.Time) error {
+	if a.MattermostReply != nil {
+		peer, ok := cfg.AudienceConnectors[a.Delivery.Connector+"/"+a.Delivery.Source]
+		if !ok || peer.SecretEnv == cfg.SecretEnv {
+			return session.Problem(403, "audience_unconfirmed", "A dedicated connector is required.")
+		}
+	}
 	if cfg.Protocol != agentcontract.Version || cfg.Validate() != nil || a.Verify(c.connectorKey(cfg, a.Delivery), now) != nil {
 		return session.Problem(403, "audience_unconfirmed", "Connector did not confirm the run audience.")
 	}
@@ -664,4 +677,21 @@ func (c Client) verifyAssignmentAt(cfg Config, a agentcontract.Assignment, now t
 func (c Client) ConfirmRunAuthority(ctx context.Context, cfg Config, service string, access session.AccessContext) (agentcontract.Witness, error) {
 	_, witness, err := c.confirm(ctx, cfg, service, access, false)
 	return witness, err
+}
+
+// Only the delivery journal may call this, after verifying the completed run.
+// No account, token or authority to access a source is returned.
+func (c Client) ConfirmReplyDelivery(ctx context.Context, cfg Config, a agentcontract.Assignment, b agentcontract.ReplyDelivery) (agentcontract.ReplyDeliveryWitness, error) {
+	peer, ok := cfg.AudienceConnectors[a.Delivery.Connector+"/"+a.Delivery.Source]
+	if !ok || a.MattermostReply == nil || c.VerifyHistoricalAssignment(cfg, a) != nil {
+		return agentcontract.ReplyDeliveryWitness{}, session.Problem(403, "delivery_unconfirmed", "The delivery could not be confirmed.")
+	}
+	client := c.HTTP
+	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		defer transport.CloseIdleConnections()
+		client = &http.Client{Transport: transport, Timeout: providerRequestTimeout}
+	}
+	return agentcontract.ConfirmReplyDelivery(ctx, client, peer.Endpoint, c.connectorKey(cfg, a.Delivery), a, b)
 }

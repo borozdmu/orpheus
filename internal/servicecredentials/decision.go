@@ -13,7 +13,7 @@ func (c Client) decisionOwner(entry Entry, access session.AccessContext) (agentc
 	if access.Assignment == nil || entry.Config.Protocol != agentcontract.Version || entry.Grant.CredentialID == "" {
 		return agentcontract.Assignment{}, "", false
 	}
-	a, err := agentcontract.Decode(*access.Assignment)
+	a, err := agentcontract.DecodeForAction(*access.Assignment)
 	if err != nil || a.InvocationID != access.InvocationID || a.Author.BotID != "" ||
 		a.Author.Namespace != access.Subject.Namespace || a.Author.ID != access.Subject.ID {
 		return agentcontract.Assignment{}, "", false

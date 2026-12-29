@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -16,6 +17,21 @@ import (
 	"github.com/orpheus-agents/orpheus/internal/store"
 	"github.com/orpheus-agents/orpheus/internal/store/db"
 )
+
+type deliveryParams struct {
+	Reply         *store.ReplyLaunch `json:"reply,omitempty"`
+	ThreadID      *string            `json:"thread_id"`
+	TurnID        *string            `json:"turn_id"`
+	PreviousTurns []string           `json:"previous_turns"`
+	PreviousItems []string           `json:"previous_items"`
+}
+
+// Operation can return a pending start from before a restart. Never
+// substitute a new thread, history or isolation interval for the saved one.
+func (p deliveryParams) matchesStart(raw []byte) bool {
+	var saved deliveryParams
+	return json.Unmarshal(raw, &saved) == nil && reflect.DeepEqual(saved, p)
+}
 
 func (e *Executor) send(ctx context.Context, record store.SessionRecord, run store.RunRecord) error {
 	messages, err := store.Messages(ctx, e.Store.Pool, run.ID)
@@ -41,12 +57,7 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		}
 		message = batch[len(batch)-1]
 	}
-	params := struct {
-		ThreadID      *string  `json:"thread_id"`
-		TurnID        *string  `json:"turn_id"`
-		PreviousTurns []string `json:"previous_turns"`
-		PreviousItems []string `json:"previous_items"`
-	}{ThreadID: record.ThreadID, TurnID: run.NativeTurnID, PreviousTurns: []string{}, PreviousItems: []string{}}
+	params := deliveryParams{ThreadID: record.ThreadID, TurnID: run.NativeTurnID, PreviousTurns: []string{}, PreviousItems: []string{}}
 	for _, turn := range e.snapshot.Turns {
 		params.PreviousTurns = append(params.PreviousTurns, turn.NativeID)
 		if run.NativeTurnID != nil && turn.NativeID == *run.NativeTurnID {
@@ -56,8 +67,11 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		}
 	}
 	agent := record.Configuration.Public.Agent
+	if e.replyMode != "" && (kind != "start" || run.ExecutionStartedAt != nil) {
+		return harness.ErrUncertain
+	}
 	if kind == "start" {
-		if run.ExecutionStartedAt == nil {
+		if run.ExecutionStartedAt == nil && e.replyMode == "" {
 			if err := e.reloadSkills(ctx, record); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -70,7 +84,24 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 			return err
 		}
 		if selected != nil {
+			if e.replyMode != "" {
+				return harness.ErrRejected
+			}
 			agent.Model, agent.Codex.Effort = selected.Model, selected.Effort
+		}
+	}
+	var credentials servicecredentials.State
+	if e.replyMode != "" {
+		credentials, err = e.Store.ServiceCredentials(ctx, e.ID, run.ID)
+		if err != nil {
+			return err
+		}
+		params.Reply, err = e.Store.PrepareReplyTurn(ctx, record, run, credentials, agent, messages, len(e.snapshot.Turns) == 0 && !e.snapshot.UnverifiedThread)
+		if err != nil {
+			return err
+		}
+		if params.Reply == nil {
+			return harness.ErrRejected
 		}
 	}
 	o, err := e.operation(ctx, kind, &run.ID, &message.ID, params)
@@ -83,8 +114,10 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 	if o.Status == "confirmed" {
 		return nil
 	}
-	var credentials servicecredentials.State
-	if kind == "start" && run.ExecutionStartedAt == nil {
+	if params.Reply != nil && !params.matchesStart(o.Parameters) {
+		return harness.ErrRejected
+	}
+	if kind == "start" && run.ExecutionStartedAt == nil && e.replyMode == "" {
 		credentials, err = e.Store.ServiceCredentials(ctx, e.ID, run.ID)
 		if err != nil {
 			return err
@@ -94,6 +127,7 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 		}
 	}
 	send := false
+	var deadline time.Time
 	// Persist the original deadline and delivery attempt before external I/O.
 	// A concurrent cancellation observed here prevents any external dispatch.
 	err = e.Store.Mutate(ctx, e.ID, false, func(tx pgx.Tx, r *store.SessionRecord) error {
@@ -109,10 +143,13 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 				return err
 			}
 		}
+		if params.Reply != nil && current.ExecutionStartedAt != nil {
+			return nil
+		}
 		if kind == "start" && current.ExecutionStartedAt == nil {
 			now := time.Now().UTC()
 			if !credentials.ContinuousRun() {
-				deadline := executionDeadline(now, record.Configuration.Public.Limits.RunTimeoutSeconds, credentials, e.Store.Settings)
+				deadline = executionDeadline(now, record.Configuration.Public.Limits.RunTimeoutSeconds, credentials, e.Store.Settings, params.Reply)
 				current.DeadlineAt = &deadline
 				if !now.Before(deadline) {
 					current.CancelRequestedAt = &now
@@ -145,6 +182,10 @@ func (e *Executor) send(ctx context.Context, record store.SessionRecord, run sto
 	}
 	result, deliveryErr := e.invoke(ctx, o, func() (operationResult, error) {
 		if kind == "start" {
+			// Waiting for the operation lock can consume the remaining window.
+			if now := time.Now(); params.Reply != nil && (!now.Before(deadline) || credentials.Expired(now)) {
+				return operationResult{}, harness.ErrRejected
+			}
 			texts := make([]string, len(batch))
 			for i, input := range batch {
 				texts[i] = input.Text
