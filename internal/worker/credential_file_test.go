@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/orpheus-agents/orpheus/internal/harness"
 	"github.com/orpheus-agents/orpheus/internal/servicecredentials"
+	"github.com/orpheus-agents/orpheus/internal/store"
 )
 
 type localCredentialBox struct {
@@ -181,4 +183,57 @@ func TestCredentialMetadataRequiresBoundRunAndDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+type replyStagingBox struct {
+	harness.Sandbox
+	prepared, writes int
+}
+
+func (*replyStagingBox) ID() string { return "fixture" }
+func (b *replyStagingBox) Run(ctx context.Context, cmd string) ([]byte, error) {
+	if strings.Contains(cmd, "mktemp") {
+		b.prepared++
+		time.Sleep(2 * time.Second)
+		return []byte("/fixture/.kord/.run.1234"), nil
+	}
+	return nil, ctx.Err()
+}
+func (b *replyStagingBox) Write(context.Context, string, []byte) error {
+	b.writes++
+	return nil
+}
+
+func TestCounselPrivateInstallationWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		box := &replyStagingBox{}
+		e := &Executor{sandbox: box, replyMode: "author_dm"}
+		run := store.RunRecord{ID: uuid.New()}
+		entry := servicecredentials.Entry{Config: servicecredentials.Config{Endpoint: "https://provider.invalid", SecretEnv: "CORE_KEY", TokenFile: "~/.kord/run.token"}, Grant: servicecredentials.Grant{AccessToken: "fixture", ExpiresAt: time.Now().Add(time.Minute), RunExpiresAt: time.Now().Add(time.Minute)}}
+		proof := &store.ReplyLaunch{Sandbox: "fixture"}
+		try := func() error { return e.installRunCredential(t.Context(), run, proof, uuid.New(), entry) }
+		if try() == nil || box.prepared != 0 {
+			t.Fatal("expired before setup")
+		}
+		proof.Isolation.Until = time.Now().Unix() + 2
+		if err := try(); !errors.Is(err, context.DeadlineExceeded) || box.writes != 0 {
+			t.Fatal("isolation expired during staging", err, box.prepared, box.writes)
+		}
+		proof.Isolation.Until = time.Now().Unix() + 60
+		entry.Grant.ExpiresAt = time.Now().Add(time.Second)
+		if err := try(); !errors.Is(err, context.DeadlineExceeded) || box.writes != 0 {
+			t.Fatal("lease expired during staging", err, box.prepared, box.writes)
+		}
+		entry.Grant.ExpiresAt = entry.Grant.RunExpiresAt
+		run.ExecutionStartedAt = new(time.Now())
+		run.DeadlineAt = new(time.Now().Add(time.Second))
+		if err := try(); !errors.Is(err, context.DeadlineExceeded) || box.writes != 0 {
+			t.Fatal("restored after deadline", err, box.prepared, box.writes)
+		}
+		run.ExecutionStartedAt = nil
+		run.DeadlineAt = nil
+		if err := try(); err != nil || box.writes != 2 {
+			t.Fatal("valid staging", err, box.writes)
+		}
+	})
 }

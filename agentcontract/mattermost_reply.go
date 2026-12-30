@@ -1,6 +1,7 @@
 package agentcontract
 
 import (
+	_ "embed"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -18,6 +19,27 @@ type MattermostReply struct {
 }
 
 const CounselWorkflow = "counsel-mattermost-participants"
+
+// Bind the reviewed installation at build time in both the connector SDK
+// and Core. Never select the binding from an incoming role or a fallback.
+//
+//go:embed counsel_reply_instance.txt
+var counselReplyInstance string
+
+var counselReplyOrigin = regexp.MustCompile(`^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$`).
+	FindString(strings.TrimSuffix(counselReplyInstance, "\n"))
+
+// CounselReplyNamespace pins one exact subject namespace per installation.
+// The assigned workflow is still used for invocation IDs and session keys.
+func CounselReplyNamespace(instance string) string {
+	if counselReplyOrigin == "" {
+		return "" // Malformed registration cannot authorize either role.
+	}
+	if instance == counselReplyOrigin {
+		return "mattermost:counsel"
+	}
+	return "mattermost:" + CounselWorkflow
+}
 
 var replySource = regexp.MustCompile("^[0-9a-f]{32}$")
 var replyRevision = regexp.MustCompile("^v1:[0-9a-f]{64}$")
@@ -38,7 +60,7 @@ func (a Assignment) validMattermostReply() bool {
 		json.Unmarshal(a.ProviderContext["agent_id"], &agent) != nil || agent != a.Agent ||
 		json.Unmarshal(a.ProviderContext["policy_space_id"], &space) != nil || !plain(space) ||
 		!replyRevision.MatchString(a.Confirmation.Revision) || !plain(v.Instance) || len(v.Groups) != 0 ||
-		a.Author.Namespace != "mattermost:"+CounselWorkflow || a.Author.BotID != "" || !mattermostTeamID.MatchString(a.Author.ID) ||
+		a.Author.Namespace != CounselReplyNamespace(v.Instance) || a.Author.BotID != "" || !mattermostTeamID.MatchString(a.Author.ID) ||
 		len(a.Readers) != 1 || a.Readers[0] != a.Author || !replySource.MatchString(d.Source) ||
 		!mattermostTeamID.MatchString(r.OriginChat) || !mattermostTeamID.MatchString(r.OriginThread) ||
 		!mattermostTeamID.MatchString(r.OriginMessage) || d.Message != r.OriginMessage || r.Invocation(d.Source) != a.InvocationID {

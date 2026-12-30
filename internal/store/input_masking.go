@@ -71,8 +71,12 @@ func (s *Store) Admit(ctx context.Context, a Admission) (session.Acceptance, err
 		if err != nil {
 			return session.Acceptance{}, err
 		}
+		namespace := "mattermost:" + agentcontract.CounselWorkflow
+		if task.MattermostReply != nil {
+			namespace = agentcontract.CounselReplyNamespace(task.Audience.Instance)
+		}
 		if task.Agent == "counsel" && task.Delivery.Connector == "mattermost" &&
-			task.Author.Namespace == "mattermost:"+agentcontract.CounselWorkflow && task.ReportJob == nil && task.ScheduledText == nil {
+			task.Author.Namespace == namespace && task.ReportJob == nil && task.ScheduledText == nil {
 			cfg := s.Profiles.Services["kord"].ProviderFor(a.AccessContext)
 			a.counselInvocation = cfg != nil && s.CredentialClient.VerifyHistoricalAssignment(*cfg, task) == nil
 		}

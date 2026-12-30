@@ -95,8 +95,11 @@ func New() (*Platform, error) {
 	return &Platform{client: c}, nil
 }
 func (p *Platform) Create(ctx context.Context, template string, timeout time.Duration, metadata map[string]string) (harness.Sandbox, error) {
-	metadata = p.labels(metadata)
-	s, err := p.client.Sandboxes.Create(ctx, &sdk.CreateSandboxOptions{Template: template, Timeout: timeout, Metadata: metadata, AutoPause: new(true), AutoPauseMemory: new(true), AutoResume: new(false)})
+	return p.create(ctx, &sdk.CreateSandboxOptions{Template: template, Timeout: timeout, Metadata: p.labels(metadata), AutoPause: new(true), AutoPauseMemory: new(true), AutoResume: new(false)})
+}
+func (p *Platform) create(ctx context.Context, options *sdk.CreateSandboxOptions) (harness.Sandbox, error) {
+	metadata := options.Metadata
+	s, err := p.client.Sandboxes.Create(ctx, options)
 	if err != nil {
 		return nil, classify(err)
 	}

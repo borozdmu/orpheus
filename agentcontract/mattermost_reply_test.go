@@ -94,3 +94,69 @@ func TestActionAssignmentScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCounselAuthorBinding(t *testing.T) {
+	registered, err := os.ReadFile("counsel_reply_instance.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("testdata/mattermost_reply.json")
+	var tasks []Assignment
+	if err != nil || json.Unmarshal(raw, &tasks) != nil || len(tasks) != 2 {
+		t.Fatal("fixtures")
+	}
+	for _, a := range tasks {
+		t.Run(a.MattermostReply.Mode, func(t *testing.T) {
+			const ns = "mattermost:counsel"
+			key := strings.Repeat("x", 40)
+			a.Audience.Instance = strings.TrimSuffix(string(registered), "\n")
+			a.Author.Namespace = ns
+			a.Readers = []Principal{a.Author}
+			now := time.Now().UTC()
+			a.Confirmation.ObservedAt = now
+			if a.Seal(key) != nil || a.Verify(key, now) != nil {
+				t.Fatal("original namespace rejected")
+			}
+			raw, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Decode(raw)
+			if err != nil || got.Author != a.Author || got.InvocationID != a.InvocationID || got.Readers[0] != a.Author {
+				t.Fatal("identity changed")
+			}
+			if _, err = DecodeForAction(raw); err == nil {
+				t.Fatal("accepted for action")
+			}
+			for _, bad := range []string{"mattermost:" + CounselWorkflow, "mattermost:company", ns + "-other", "mattermost/Counsel", "mattermost:Counsel", ns + " "} {
+				b := a
+				b.Author.Namespace = bad
+				b.Readers = []Principal{b.Author}
+				if b.Verify(key, now) == nil || b.Seal(key) == nil {
+					t.Fatal("substituted namespace allowed")
+				}
+			}
+			stranger := a
+			stranger.Author.ID = strings.Repeat("z", 26)
+			if stranger.Seal(key) == nil {
+				t.Fatal("reader differs from author")
+			}
+			stranger.Readers = []Principal{stranger.Author}
+			if stranger.Verify(key, now) == nil {
+				t.Fatal("author substituted under original signature")
+			}
+			grouped := a
+			grouped.Audience.Groups = []AudienceGroup{{Instance: a.Audience.Instance, TeamID: strings.Repeat("t", 26), Revision: "1"}}
+			if grouped.Seal(key) == nil {
+				t.Fatal("dynamic audience accepted for a protected reply")
+			}
+			for _, origin := range []string{"https://counsel.invalid", a.Audience.Instance + ".invalid", a.Audience.Instance + "/", strings.ToUpper(a.Audience.Instance)} {
+				other := a
+				other.Audience.Instance = origin
+				if other.Seal(key) == nil {
+					t.Fatal("legacy namespace on another instance")
+				}
+			}
+		})
+	}
+}

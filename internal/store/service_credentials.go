@@ -31,7 +31,7 @@ func (s *Store) issueCredentials(ctx context.Context, a Admission) (servicecrede
 			return state, replyDenied()
 		}
 		resolved, err := config.Resolve(a.Create.Configuration, s.Profiles, s.Settings.HarnessEnvAllowlist, s.Settings.DefaultMaxSessionTokens)
-		if err != nil || !s.replyProfile(*task, resolved) {
+		if err != nil || !s.replyProfile(*task, resolved) || len(s.Profiles.MattermostReply.Targets(resolved.Credentials.BaseURL, task.MattermostReply.Mode)) == 0 {
 			return state, replyDenied()
 		}
 		if task.MattermostReply.Mode == "public_text" {
