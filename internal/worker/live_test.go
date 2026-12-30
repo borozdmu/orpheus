@@ -28,8 +28,10 @@ import (
 
 type faultPlatform struct {
 	harness.Platform
-	ids  []string
-	lost bool
+	ids                    []string
+	lost                   bool
+	sessionID, operationID string
+	hidden, duplicated     bool
 }
 
 func (p *faultPlatform) Create(ctx context.Context, template string, timeout time.Duration, metadata map[string]string) (harness.Sandbox, error) {
@@ -38,11 +40,30 @@ func (p *faultPlatform) Create(ctx context.Context, template string, timeout tim
 		return nil, err
 	}
 	p.ids = append(p.ids, box.ID())
+	p.sessionID, p.operationID = metadata["orpheus_session_id"], metadata["orpheus_operation_id"]
 	if !p.lost {
 		p.lost = true
 		return nil, harness.ErrUncertain
 	}
 	return box, nil
+}
+
+// Hide one matched listing, then simulate overlapping pages using the
+// same real sandbox. Ambiguous results must never be treated as one.
+func (p *faultPlatform) Find(ctx context.Context, metadata map[string]string) ([]string, error) {
+	ids, err := p.Platform.Find(ctx, metadata)
+	if err != nil || len(ids) == 0 || p.duplicated {
+		return ids, err
+	}
+	if p.sessionID == "" || p.operationID == "" || metadata["orpheus_session_id"] != p.sessionID || metadata["orpheus_operation_id"] != p.operationID || len(p.ids) != 1 || len(ids) != 1 || ids[0] != p.ids[0] {
+		return nil, errors.New("unexpected AgentBox creation identity")
+	}
+	if !p.hidden {
+		p.hidden = true
+		return nil, nil
+	}
+	p.duplicated = true
+	return []string{ids[0], ids[0]}, nil
 }
 
 type faultDriver struct {
@@ -74,20 +95,32 @@ func (d *faultDriver) Steer(ctx context.Context, thread, turn, text string) erro
 	}
 	return err
 }
+
+// Lose only the test worker's observation after the model has finished.
+func (d *faultDriver) Snapshot(ctx context.Context, thread string, path *string, offset int64) (harness.Snapshot, error) {
+	snap, err := d.Driver.Snapshot(ctx, thread, path, offset)
+	if err == nil && !d.lost["result"] && len(snap.Turns) > 0 && snap.Turns[len(snap.Turns)-1].Status == session.Completed {
+		d.lost["result"] = true
+		return harness.Snapshot{}, harness.ErrUncertain
+	}
+	return snap, err
+}
+
 func TestLiveCodexRecoveryPauseResume(t *testing.T) {
+	events := captureCreationLog(t)
 	for _, name := range []string{"AGENTBOX_API_KEY", "OPENAI_API_KEY"} {
 		if os.Getenv(name) == "" {
-			t.Fatalf("%s is required for live tests", name)
+			t.Fatal("live test configuration missing")
 		}
 	}
 	platform, err := agentbox.New()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("platform configuration failed")
 	}
 	faults := &faultPlatform{Platform: platform}
 	sdkClient, err := sdk.NewClient()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("sandbox reader configuration failed")
 	}
 	t.Cleanup(func() {
 		for _, id := range faults.ids {
@@ -107,8 +140,8 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		binary := filepath.Join(runnerDir, "hook-runner-"+arch)
 		build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", binary, "github.com/orpheus-agents/orpheus/cmd/orpheus-hook-runner")
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build hook runner: %v: %s", err, output)
+		if err := build.Run(); err != nil {
+			t.Fatal("hook runner build failed")
 		}
 	}
 	model := os.Getenv("ORPHEUS_TEST_MODEL")
@@ -121,7 +154,7 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 	hooks := &session.HooksInput{AfterCreate: new("#!/bin/sh\nprintf 'created\\n'\n"), BeforeRun: new("#!/bin/sh\nprintf 'prepared\\n'\n"), AfterRun: new("#!/bin/sh\nprintf 'agent:%s\\n' \"$ORPHEUS_AGENT_STATUS\"\n")}
 	a, err := s.Accept(ctx, store.Admission{Key: uuid.New(), Create: &session.CreateSession{AllowMultipleRuns: true, Configuration: session.ConfigurationInput{Agent: session.AgentInput{Profile: "live"}, Sandbox: session.SandboxInput{Template: "codex"}, Limits: session.Limits{RunTimeoutSeconds: 300}, Hooks: hooks}, Messages: []session.TextMessage{{Text: "Work only in the current directory."}, {Text: "Do not access other directories or networks."}, {Text: "Create a file named orpheus-probe.txt in the current directory containing exactly ORPHEUS_OK. Then run sleep 20 in the shell to allow a follow-up. Finally include CREATED in your reply."}}}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("admission failed")
 	}
 	lost := map[string]bool{}
 	newExecutor := func() *Executor {
@@ -140,17 +173,18 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		t.Helper()
 		restarted := false
 		steered := false
-		lastStatus := session.Status("")
-		lastObservation := ""
-		var lastRunError *session.Error
-		var lastTickError error
+		restartedBeforeAdoption := false
 		for ctx.Err() == nil {
 			err := e.Tick(ctx)
-			lastTickError = err
+			if faults.hidden && !faults.duplicated && !restartedBeforeAdoption {
+				e.Disconnect()
+				e = newExecutor()
+				restartedBeforeAdoption = true
+			}
 			if err != nil {
 				if f, ok := errors.AsType[*harness.ExecutionError](err); ok {
 					if err := e.failure(ctx, f); err != nil {
-						t.Fatal(err)
+						t.Fatal("failure handling failed")
 					}
 				} else {
 					e.Disconnect()
@@ -158,27 +192,19 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 			}
 			run, err := s.Run(ctx, a.SessionID, id)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatal("run lookup failed")
 			}
-			observation := ""
-			if run.Observation != nil {
-				observation = *run.Observation
-			}
-			if run.Status != lastStatus || observation != lastObservation {
-				t.Logf("live run status=%s observation=%s faults=%v", run.Status, observation, lost)
-			}
-			lastStatus, lastObservation, lastRunError = run.Status, observation, run.Error
 			if run.Status.Terminal() {
 				if run.Status != session.Completed || run.FinalMessage == nil || !strings.Contains(run.FinalMessage.Text, marker) || id == a.RunID && !strings.Contains(run.FinalMessage.Text, "STEER_OK") || len(run.Hooks) == 0 || run.Hooks[len(run.Hooks)-1].Status != "completed" {
-					t.Fatalf("unexpected live run outcome: status=%s error=%v", run.Status, run.Error)
+					t.Fatal("unexpected live run outcome")
 				}
 				for ctx.Err() == nil {
 					if err := e.Tick(ctx); err != nil {
-						t.Fatal(err)
+						t.Fatal("settlement tick failed")
 					}
 					record, _, err := s.Read(ctx, a.SessionID)
 					if err != nil {
-						t.Fatal(err)
+						t.Fatal("session lookup failed")
 					}
 					if !record.SlotReserved {
 						return
@@ -190,7 +216,7 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 			if id == a.RunID && run.Status == session.Running && !steered {
 				_, err := s.Accept(ctx, store.Admission{SessionID: a.SessionID, RunID: a.RunID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "This is a follow-up for the current turn."}, {Text: "Keep the file contents exactly ORPHEUS_OK."}, {Text: "After the sleep, include STEER_OK with CREATED in your final reply."}}})
 				if err != nil {
-					t.Fatal(err)
+					t.Fatal("follow-up admission failed")
 				}
 				steered = true
 			}
@@ -204,12 +230,22 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 			case <-time.After(time.Second):
 			}
 		}
-		t.Fatalf("live run timed out: status=%s observation=%s error=%v last_tick=%v faults=%v restarted=%t steered=%t", lastStatus, lastObservation, lastRunError, lastTickError, lost, restarted, steered)
+		t.Fatal("live run timed out")
 	}
 	await(a.RunID, "CREATED")
+	if len(faults.ids) != 1 || faults.ids[0] == "" {
+		t.Fatal("expected one created sandbox")
+	}
+	op := checkCreation(t, ctx, s, a, sdkClient, faults.ids[0], true)
+	if faults.operationID != op.ID.String() {
+		t.Fatal("creation request differs from the journal")
+	}
+	if !loggedLostCreation(events, op) {
+		t.Fatal("lost creation not confirmed by the worker log")
+	}
 	completed, err := s.Run(ctx, a.SessionID, a.RunID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("completed run lookup failed")
 	}
 	if completed.FinalMessage == nil {
 		t.Fatal("completed run has no final message")
@@ -218,7 +254,7 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 	for cursor := ""; ; {
 		history, err := s.History(ctx, a.SessionID, &a.RunID, 100, cursor, nil)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal("history lookup failed")
 		}
 		items = append(items, history.Items...)
 		if history.NextCursor == nil {
@@ -242,14 +278,15 @@ func TestLiveCodexRecoveryPauseResume(t *testing.T) {
 		}
 	}
 	if !slices.Equal(got, want) || finalIndex <= lastUserIndex || !lost["steer"] {
-		t.Fatalf("live batched input or recovery failed: messages=%q final_index=%d last_user_index=%d steer_ack_lost=%t", got, finalIndex, lastUserIndex, lost["steer"])
+		t.Fatal("live batched input or recovery failed")
 	}
 	b, err := s.Accept(ctx, store.Admission{SessionID: a.SessionID, Key: uuid.New(), Messages: []session.TextMessage{{Text: "Read orpheus-probe.txt from the current directory and reply with only its contents."}}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("resume admission failed")
 	}
 	await(b.RunID, "ORPHEUS_OK")
-	if len(faults.ids) != 1 || !lost["launch"] || !lost["start"] || !lost["steer"] {
+	if !faults.duplicated || faults.sessionID != a.SessionID.String() || !lost["result"] || len(faults.ids) != 1 || !lost["launch"] || !lost["start"] || !lost["steer"] {
 		t.Fatal("fault/recovery contract not exercised")
 	}
+	t.Log("agentbox_info=matched operations=matched worker_event=matched operation=matched session=matched sandbox=matched adopted=true provider_audit=unverified")
 }
