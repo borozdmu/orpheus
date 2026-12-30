@@ -94,9 +94,11 @@ func (s *Store) decisionStatement(ctx context.Context, q db.DBTX, d replyApprova
 		return expectedReply(a, record, d.Run, box.Sandbox), nil
 	}
 	answer := d.Answer
+	audienceMatches := d.Mode == "public_text" && answer.Audience == "allowed-for-everyone" ||
+		d.Mode == "author_dm" && answer.Audience == "author-only"
 	if run.Status != session.Completed || run.FinalMessageID == nil || answer.Final == uuid.Nil || *run.FinalMessageID != answer.Final ||
 		run.FinishedAt == nil || run.FinishedAt.Unix() > d.Issued ||
-		!(d.Mode == "public_text" && answer.Audience == "allowed-for-everyone" || d.Mode == "author_dm" && answer.Audience == "author-only") {
+		!audienceMatches {
 		return empty, replyDenied()
 	}
 	m, err := GetMessage(ctx, q, answer.Final)

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestCounselProvision(t *testing.T) {
 		t.Helper()
 		e.replyMode = mode
 		p.allowed = nil
-		if _, err := e.createSandbox(t.Context(), r, uuid.New()); err != harness.ErrRejected || !slices.Equal(p.allowed, want) || p.ordinary != 0 {
+		if _, err := e.createSandbox(t.Context(), r, uuid.New()); !errors.Is(err, harness.ErrRejected) || !slices.Equal(p.allowed, want) || p.ordinary != 0 {
 			t.Fatal("unexpected fallback or targets", mode)
 		}
 	}
