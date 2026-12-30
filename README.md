@@ -190,6 +190,14 @@ a fresh claim. An independent part has its own identity. The session operation
 journal records technical IDs, part positions and fixed status codes. Never
 submit post text, file contents, credentials or remote error details.
 
+For a protected Counsel reply, build Core and the receiver with the same
+[verified Mattermost origin](agentcontract/counsel_reply_instance.txt).
+Only this exact origin uses the registered author namespace `mattermost:counsel`.
+All other installations retain the workflow namespace. Before changing the
+origin, verify the receiver registration, source, dedicated signing key and
+Provider binding, then rebuild both components. The origin alone grants no
+access. Session keys and invocation IDs still use the workflow name.
+
 ## Release compatibility
 
 The [schedule admission guide](docs/schedule-consumer-readiness.md) describes

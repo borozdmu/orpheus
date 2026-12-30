@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/orpheus-agents/orpheus/agentcontract"
 	"github.com/orpheus-agents/orpheus/internal/config"
 	"github.com/orpheus-agents/orpheus/internal/secret"
@@ -156,13 +157,20 @@ func (r replyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
-func TestCounselRestore(t *testing.T) { runCounsel(t, 0) }
+func TestCounselRestore(t *testing.T) { runCounsel(t, 0, "") }
+func TestCounselBoundRestore(t *testing.T) {
+	registered, err := os.ReadFile("../../agentcontract/counsel_reply_instance.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCounsel(t, 0, strings.TrimSuffix(string(registered), "\n"))
+}
 func TestCounselDelayedDelivery(t *testing.T) {
 	for _, delay := range []time.Duration{1199 * time.Second, 1200 * time.Second, 1201 * time.Second} {
-		t.Run(delay.String(), func(t *testing.T) { runCounsel(t, delay) })
+		t.Run(delay.String(), func(t *testing.T) { runCounsel(t, delay, "") })
 	}
 }
-func runCounsel(t *testing.T, delay time.Duration) {
+func runCounsel(t *testing.T, delay time.Duration, origin string) {
 	raw, err := os.ReadFile("../../agentcontract/testdata/mattermost_reply.json")
 	var tasks []agentcontract.Assignment
 	if err != nil || json.Unmarshal(raw, &tasks) != nil || len(tasks) != 2 {
@@ -173,6 +181,14 @@ func runCounsel(t *testing.T, delay time.Duration) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
 				connector, issuer := strings.Repeat("x", 40), strings.Repeat("y", 40)
+				if origin != "" {
+					task.Audience.Instance = origin
+					task.Author.Namespace = "mattermost:counsel"
+					task.Readers = []agentcontract.Principal{task.Author}
+					source := sha256.Sum256([]byte(origin + "\n" + strings.Repeat("b", 26)))
+					task.Delivery.Source = hex.EncodeToString(source[:16])
+					task.InvocationID = task.MattermostReply.Invocation(task.Delivery.Source)
+				}
 				task.Confirmation.ObservedAt = time.Now().UTC()
 				if err := task.Seal(connector); err != nil {
 					t.Fatal(err)
@@ -262,6 +278,31 @@ func runCounsel(t *testing.T, delay time.Duration) {
 					t.Fatal(err)
 				}
 				s := Store{Profiles: config.Profiles{Services: map[string]config.Service{"kord": {AssignmentProvider: &cfg}}}, Cipher: cipher, CredentialClient: client}
+				if delay == 0 {
+					// Start without pre-set invocation or reply flags. Stop at
+					// the first idempotency read, before any database connection.
+					pool, err := pgxpool.ParseConfig("host=/unused user=fixture sslmode=disable")
+					if err != nil {
+						t.Fatal(err)
+					}
+					reached := errors.New("reached idempotency read")
+					pool.BeforeConnect = func(context.Context, *pgx.ConnConfig) error { return reached }
+					probe := s
+					probe.Pool, err = pgxpool.NewWithConfig(ctx, pool)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer probe.Pool.Close()
+					req := Admission{Key: a.Key, Create: create}
+					if _, err := probe.Admit(ctx, req); !errors.Is(err, reached) {
+						t.Fatal("valid signed reply did not reach idempotency read", err)
+					}
+					probe.CredentialClient.LookupSecret = func(string) string { return strings.Repeat("z", 40) }
+					_, err = probe.Admit(ctx, req)
+					if problem, ok := errors.AsType[*session.APIError](err); !ok || problem.Problem.Code != "mattermost_reply_unconfirmed" {
+						t.Fatal("wrong key was not rejected before database access", err)
+					}
+				}
 				if _, err := s.issueCredentials(ctx, a); err == nil || calls != 0 {
 					t.Fatal("admitted without policy")
 				}
@@ -304,6 +345,11 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				if client.VerifyAssignment(missing, task) == nil {
 					t.Fatal("unbound source")
 				}
+				p.Source = strings.Repeat("0", 32)
+				if _, err := s.issueCredentials(ctx, a); err == nil || calls != 0 || checks != 0 {
+					t.Fatal("wrong installation reached issuer or witness")
+				}
+				p.Source = task.Delivery.Source
 				current = false
 				if _, err := s.issueCredentials(ctx, a); err == nil || calls != 0 {
 					t.Fatal("revoked before admission")
@@ -402,15 +448,19 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				if launch, err := s.CheckReplyStart(ctx, unprovisioned, rid, mismatched); err == nil || launch != nil {
 					t.Fatal("pre-provisioning accepted another namespace")
 				}
-				changedAuthor := *create
-				changedAuthor.AccessContext = &mismatched.Context
-				if _, err := s.Admit(ctx, Admission{Key: a.Key, Create: &changedAuthor}); err == nil {
-					t.Fatal("original key admitted a mismatched author")
-				} else if problem, ok := errors.AsType[*session.APIError](err); !ok || problem.Problem.Code != "invalid_assignment" {
-					t.Fatal("unexpected admission failure", err)
-				}
-				if launch, err := s.CheckReplyStart(ctx, record, rid, mismatched); err == nil || launch != nil {
-					t.Fatal("restored reply started with another author namespace")
+				stranger := saved
+				stranger.Context.Subject.ID = strings.Repeat("z", 26)
+				for _, other := range []servicecredentials.State{mismatched, stranger} {
+					changedAuthor := *create
+					changedAuthor.AccessContext = &other.Context
+					if _, err := s.Admit(ctx, Admission{Key: a.Key, Create: &changedAuthor}); err == nil {
+						t.Fatal("original key admitted a mismatched author")
+					} else if problem, ok := errors.AsType[*session.APIError](err); !ok || problem.Problem.Code != "invalid_assignment" {
+						t.Fatal("unexpected admission failure", err)
+					}
+					if launch, err := s.CheckReplyStart(ctx, record, rid, other); err == nil || launch != nil {
+						t.Fatal("restored reply started with another author or namespace")
+					}
 				}
 				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err != nil {
 					t.Fatal("verified launch", err)
@@ -612,12 +662,14 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				// A previously accepted request and an authentic review must
 				// still match both the saved author and the locked session.
 				priorAccess := tx.Row.AccessContext
-				wrongAuthor, err := json.Marshal(mismatched.Context)
-				if err != nil {
-					t.Fatal(err)
+				for _, other := range []servicecredentials.State{mismatched, stranger} {
+					wrongAuthor, err := json.Marshal(other.Context)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tx.Row.AccessContext = wrongAuthor
+					deny("different author or namespace at release", part)
 				}
-				tx.Row.AccessContext = wrongAuthor
-				deny("different author namespace at release", part)
 				tx.Row.AccessContext = priorAccess
 				// Keep the original in tx.Session for preflight, then simulate
 				// a different role being read under the session lock.
@@ -625,6 +677,9 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				record.Namespace = new("mattermost/unrelated-role")
 				deny("different session role after verification", part)
 				record.Namespace = priorRole
+				p.Source = strings.Repeat("0", 32)
+				deny("source changed after admission", part)
+				p.Source = task.Delivery.Source
 				current = false
 				deny("revoked before release", part)
 				current = true
