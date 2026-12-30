@@ -98,6 +98,29 @@ func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRe
 		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
 		return denied
 	}
+	// Only signed continuous Counsel and Finance routes can settle an audience check.
+	// Reviewed single replies and other agents retain their existing contract.
+	protected := (a.Agent == "counsel" || a.Agent == "finance") && a.ContinuousRun && a.MattermostReply == nil
+	if (u.Action == "audience_revoked" || u.Action == "send_not_started") && !protected {
+		return denied
+	}
+	if protected && u.Action == "claim" {
+		// Hold all remaining fragments of the same answer, even for an old
+		// receiver snapshot. Mutate already holds the session lock.
+		rows, err := db.New(tx).DeliveryAttempts(ctx, []uuid.UUID{rid})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Status != "failed" || row.Kind == deliveryPrefix+u.PartID {
+				continue
+			}
+			var prior session.DeliveryAttempt
+			if json.Unmarshal(row.Result, &prior) != nil || prior.Reason == "audience_revoked" {
+				return denied
+			}
+		}
+	}
 	if a.MattermostReply != nil {
 		if access.Validate() != nil || row.RunID != run.ID || record.ID != run.SessionID {
 			return denied
@@ -129,7 +152,7 @@ func (s *Store) RecordDelivery(ctx context.Context, sid, rid uuid.UUID, u Delive
 	}
 	preflight := false
 	switch u.Action {
-	case "claim", "receipt_verified", "send_rejected", "send_unconfirmed", "send_rate_limited":
+	case "claim", "receipt_verified", "send_rejected", "send_unconfirmed", "send_rate_limited", "audience_revoked", "send_not_started":
 	case "output_binding_invalid", "receipt_conflict", "pre_send_check", "attachment_missing":
 		preflight = true
 	default:
@@ -166,8 +189,14 @@ func (s *Store) deliveryTransition(ctx context.Context, sid, rid uuid.UUID, u De
 			if json.Unmarshal(o.Result, d) != nil || d.AttemptID != o.ID || d.Status != o.Status || d.PartID != u.PartID || d.Part != u.Part || d.Parts != u.Parts {
 				return bad
 			}
-			if preflight || u.Action == "claim" {
-				if d.Status != "failed" || d.Reason == "send_rejected" || u.AttemptID == o.ID || preflight {
+			// A definitive denial supersedes a failed preflight without a
+			// synthetic claim. Only the current sender may settle "sending".
+			if u.Action == "audience_revoked" && d.Status == "failed" {
+				if d.Reason == "audience_revoked" || d.Reason == "send_rejected" {
+					return nil
+				}
+			} else if preflight || u.Action == "claim" {
+				if d.Status != "failed" || d.Reason == "send_rejected" || d.Reason == "audience_revoked" || u.AttemptID == o.ID || preflight {
 					return nil
 				}
 			} else {
@@ -181,7 +210,7 @@ func (s *Store) deliveryTransition(ctx context.Context, sid, rid uuid.UUID, u De
 					return bad
 				}
 			}
-		} else if !preflight && u.Action != "claim" {
+		} else if !preflight && u.Action != "claim" && u.Action != "audience_revoked" {
 			return bad
 		}
 		if !found || u.Action == "claim" {

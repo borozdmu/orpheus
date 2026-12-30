@@ -193,10 +193,12 @@ func (e CodexProfileSummary) Valid() bool {
 // Defines values for DeliveryAttemptReason.
 const (
 	DeliveryAttemptReasonAttachmentMissing    DeliveryAttemptReason = "attachment_missing"
+	DeliveryAttemptReasonAudienceRevoked      DeliveryAttemptReason = "audience_revoked"
 	DeliveryAttemptReasonOutputBindingInvalid DeliveryAttemptReason = "output_binding_invalid"
 	DeliveryAttemptReasonPreSendCheck         DeliveryAttemptReason = "pre_send_check"
 	DeliveryAttemptReasonReceiptConflict      DeliveryAttemptReason = "receipt_conflict"
 	DeliveryAttemptReasonReceiptVerified      DeliveryAttemptReason = "receipt_verified"
+	DeliveryAttemptReasonSendNotStarted       DeliveryAttemptReason = "send_not_started"
 	DeliveryAttemptReasonSendRateLimited      DeliveryAttemptReason = "send_rate_limited"
 	DeliveryAttemptReasonSendRejected         DeliveryAttemptReason = "send_rejected"
 	DeliveryAttemptReasonSendUnconfirmed      DeliveryAttemptReason = "send_unconfirmed"
@@ -207,6 +209,8 @@ func (e DeliveryAttemptReason) Valid() bool {
 	switch e {
 	case DeliveryAttemptReasonAttachmentMissing:
 		return true
+	case DeliveryAttemptReasonAudienceRevoked:
+		return true
 	case DeliveryAttemptReasonOutputBindingInvalid:
 		return true
 	case DeliveryAttemptReasonPreSendCheck:
@@ -214,6 +218,8 @@ func (e DeliveryAttemptReason) Valid() bool {
 	case DeliveryAttemptReasonReceiptConflict:
 		return true
 	case DeliveryAttemptReasonReceiptVerified:
+		return true
+	case DeliveryAttemptReasonSendNotStarted:
 		return true
 	case DeliveryAttemptReasonSendRateLimited:
 		return true
@@ -253,11 +259,13 @@ func (e DeliveryAttemptStatus) Valid() bool {
 // Defines values for DeliveryUpdateAction.
 const (
 	DeliveryUpdateActionAttachmentMissing    DeliveryUpdateAction = "attachment_missing"
+	DeliveryUpdateActionAudienceRevoked      DeliveryUpdateAction = "audience_revoked"
 	DeliveryUpdateActionClaim                DeliveryUpdateAction = "claim"
 	DeliveryUpdateActionOutputBindingInvalid DeliveryUpdateAction = "output_binding_invalid"
 	DeliveryUpdateActionPreSendCheck         DeliveryUpdateAction = "pre_send_check"
 	DeliveryUpdateActionReceiptConflict      DeliveryUpdateAction = "receipt_conflict"
 	DeliveryUpdateActionReceiptVerified      DeliveryUpdateAction = "receipt_verified"
+	DeliveryUpdateActionSendNotStarted       DeliveryUpdateAction = "send_not_started"
 	DeliveryUpdateActionSendRateLimited      DeliveryUpdateAction = "send_rate_limited"
 	DeliveryUpdateActionSendRejected         DeliveryUpdateAction = "send_rejected"
 	DeliveryUpdateActionSendUnconfirmed      DeliveryUpdateAction = "send_unconfirmed"
@@ -268,6 +276,8 @@ func (e DeliveryUpdateAction) Valid() bool {
 	switch e {
 	case DeliveryUpdateActionAttachmentMissing:
 		return true
+	case DeliveryUpdateActionAudienceRevoked:
+		return true
 	case DeliveryUpdateActionClaim:
 		return true
 	case DeliveryUpdateActionOutputBindingInvalid:
@@ -277,6 +287,8 @@ func (e DeliveryUpdateAction) Valid() bool {
 	case DeliveryUpdateActionReceiptConflict:
 		return true
 	case DeliveryUpdateActionReceiptVerified:
+		return true
+	case DeliveryUpdateActionSendNotStarted:
 		return true
 	case DeliveryUpdateActionSendRateLimited:
 		return true
@@ -1530,7 +1542,7 @@ type DeliveryDecision struct {
 	Send bool `json:"send"`
 }
 
-// DeliveryUpdate Claim one part or reconcile an existing claim. Never include a message body or a remote error.
+// DeliveryUpdate Claim one part or reconcile an existing claim. An authenticated Counsel or Finance audience_revoked permanently withholds this output. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
 type DeliveryUpdate struct {
 	Action  DeliveryUpdateAction `json:"action"`
 	Part    int                  `json:"part"`
