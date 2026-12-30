@@ -46,6 +46,7 @@ type replyEvidence struct {
 func (s *Store) replyProfile(a agentcontract.Assignment, actual session.ResolvedConfiguration) bool {
 	p := s.Profiles.MattermostReply
 	if !p.Valid() || a.Delivery.Source != p.Source || actual.Harness != "codex" || actual.SandboxOwner != nil ||
+		actual.Credentials.Key != "" || actual.Credentials.Store != nil || actual.Credentials.AccountID != "" ||
 		actual.Credentials.Mode != "api_key" || actual.Credentials.BaseURL == "" || actual.Credentials.APIKeyEnv == "" ||
 		actual.Public.Agent.Profile != p.Profile || actual.Public.Sandbox.Template != p.Template ||
 		actual.Public.Agent.Instructions != "" || actual.InputMasked || s.Profiles.Profiles[p.Profile].MaskInput ||
@@ -208,6 +209,19 @@ func replyBinding(run RunRecord, u DeliveryUpdate) agentcontract.ReplyDelivery {
 // review covers the full final message, its audience and its original run.
 // No connector call takes place under the session lock.
 func (s *Store) MattermostReplyPolicy(ctx context.Context, q db.DBTX, r SessionRecord, run RunRecord, a agentcontract.Assignment, m MessageRecord, u DeliveryUpdate) error {
+	e, err := s.reviewStatement(ctx, q, r, run, a, m, u)
+	if err != nil {
+		return err
+	}
+	p := s.Profiles.MattermostReply
+	seal, err := readReplySeal(p, run.ID, "review")
+	if err != nil || seal.Issued < m.CreatedAt.Unix() || seal.Issued < run.FinishedAt.Unix() || !e.verify(p.ReviewKey, seal, time.Now()) {
+		return replyDenied()
+	}
+	return nil
+}
+
+func (s *Store) reviewStatement(ctx context.Context, q db.DBTX, r SessionRecord, run RunRecord, a agentcontract.Assignment, m MessageRecord, u DeliveryUpdate) (replyEvidence, error) {
 	h := sha256.Sum256([]byte(m.Text))
 	if u.TextSHA256 == nil || *u.TextSHA256 != hex.EncodeToString(h[:]) ||
 		!s.replyProfile(a, r.Configuration) || run.NativeTurnID == nil || run.ExecutionStartedAt == nil ||
@@ -215,12 +229,12 @@ func (s *Store) MattermostReplyPolicy(ctx context.Context, q db.DBTX, r SessionR
 		run.CreatedAt.Sub(a.Confirmation.ObservedAt) > 20*time.Minute || run.ExecutionStartedAt.Before(run.CreatedAt) ||
 		run.FinishedAt.Before(*run.ExecutionStartedAt) || run.FinishedAt.After(time.Now()) ||
 		run.Number != 1 || run.SessionID != r.ID || m.Text == "" {
-		return replyDenied()
+		return replyEvidence{}, replyDenied()
 	}
 	// The database also has to agree with the signed isolation statement.
 	rows, err := db.New(q).History(ctx, db.HistoryParams{SessionID: r.ID, Watermark: math.MaxInt64, FirstPage: true, PageLimit: 257})
 	if err != nil || len(rows) == 0 || len(rows) > 256 {
-		return replyDenied()
+		return replyEvidence{}, replyDenied()
 	}
 	var input uuid.UUID
 	var final bool
@@ -229,17 +243,17 @@ func (s *Store) MattermostReplyPolicy(ctx context.Context, q db.DBTX, r SessionR
 			// No action or source is available to public_text. A DM may only
 			// use the personal Kord projection enforced by the isolated runtime.
 			if a.MattermostReply.Mode != "author_dm" {
-				return replyDenied()
+				return replyEvidence{}, replyDenied()
 			}
 			var t session.ToolCall
 			if json.Unmarshal(row.Data, &t) != nil || t.RunID != run.ID || t.SessionID != r.ID || t.Name != "kord" || t.Status != "completed" {
-				return replyDenied()
+				return replyEvidence{}, replyDenied()
 			}
 			continue
 		}
 		var item session.Message
 		if row.Type != "message.updated" || json.Unmarshal(row.Data, &item) != nil || item.RunID != run.ID || item.SessionID != r.ID || item.Error != nil {
-			return replyDenied()
+			return replyEvidence{}, replyDenied()
 		}
 		switch {
 		case item.Role == "user" && input == uuid.Nil && item.Text == a.Text && item.DeliveryStatus != nil && *item.DeliveryStatus == "delivered":
@@ -248,11 +262,11 @@ func (s *Store) MattermostReplyPolicy(ctx context.Context, q db.DBTX, r SessionR
 		case item.Role == "assistant" && item.ID == m.ID && item.Text == m.Text && !final:
 			final = true
 		default:
-			return replyDenied()
+			return replyEvidence{}, replyDenied()
 		}
 	}
 	if input == uuid.Nil || !final {
-		return replyDenied()
+		return replyEvidence{}, replyDenied()
 	}
 	start, err := db.New(q).FindOperation(ctx, db.FindOperationParams{SessionID: r.ID, RunID: &run.ID, MessageID: &input, Kind: "start"})
 	var params struct {
@@ -263,21 +277,17 @@ func (s *Store) MattermostReplyPolicy(ctx context.Context, q db.DBTX, r SessionR
 	}
 	if err != nil || start.Status != "confirmed" || json.Unmarshal(start.Parameters, &params) != nil || params.Reply == nil ||
 		json.Unmarshal(start.Result, &result) != nil || result.Turn == "" || result.Turn != *run.NativeTurnID {
-		return replyDenied()
+		return replyEvidence{}, replyDenied()
 	}
 	p := s.Profiles.MattermostReply
 	e := expectedReply(a, r, run.ID, params.Reply.Sandbox)
 	if !e.verify(p.IsolationKey, params.Reply.Isolation, *run.ExecutionStartedAt) || params.Reply.Isolation.Until <= run.FinishedAt.Unix() {
-		return replyDenied()
+		return replyEvidence{}, replyDenied()
 	}
 	e.Final, e.Text = m.ID, m.Text
 	e.Purpose = "orpheus.mm.v1/review/author-only"
 	if a.MattermostReply.Mode == "public_text" {
 		e.Purpose = "orpheus.mm.v1/review/allowed-for-everyone"
 	}
-	seal, err := readReplySeal(p, run.ID, "review")
-	if err != nil || seal.Issued < m.CreatedAt.Unix() || seal.Issued < run.FinishedAt.Unix() || !e.verify(p.ReviewKey, seal, time.Now()) {
-		return replyDenied()
-	}
-	return nil
+	return e, nil
 }

@@ -1,10 +1,8 @@
 package codex
 
 import (
-	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,18 +18,7 @@ func TestCounselRuntime(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			box := gatewayFilesystem(t)
-			box.runCommand = func(ctx context.Context, command string) ([]byte, error) {
-				// BSD chmod treats a separator after the mode as a filename.
-				command = strings.Replace(command, "chmod 600 -- /", "chmod 600 /", 1)
-				command = strings.Replace(command, "chmod 600 -- '/", "chmod 600 '/", 1)
-				c := exec.CommandContext(ctx, "sh", "-c", command)
-				c.Env = []string{"PATH=/usr/bin:/bin", "CODEX_HOME=" + box.home, "HOME=" + box.home}
-				out, err := c.CombinedOutput()
-				if err != nil {
-					t.Logf("gateway shell %q", out)
-				}
-				return out, err
-			}
+
 			d := New(box, time.Second, 4096)
 			defer func() { _ = d.Close() }()
 			if d.RestrictReply(mode) != nil {
@@ -131,6 +118,57 @@ func TestCounselRuntime(t *testing.T) {
 						t.Fatal("steer")
 					}
 				})
+			}
+		})
+	}
+}
+
+// A shutdown may interrupt PrepareLaunch after its atomic rename but before
+// the worker sends Start. Reopening must accept only the same gateway.
+func TestCounselPreparedGatewayRecovery(t *testing.T) {
+	for _, mode := range []string{"public_text", "author_dm"} {
+		t.Run(mode, func(t *testing.T) {
+			box := gatewayFilesystem(t)
+
+			path := filepath.Join(box.home, "config.toml")
+			if mode == "author_dm" {
+				if err := os.WriteFile(path, []byte("[mcp_servers.kord]\ncommand='fixture'\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prepare := func(url string) error {
+				d := New(box, time.Second, 4096)
+				defer func() { _ = d.Close() }()
+				if err := d.RestrictReply(mode); err != nil {
+					t.Fatal(err)
+				}
+				return d.PrepareLaunch(t.Context(), session.Credentials{Mode: "api_key", APIKeyEnv: "MODEL", BaseURL: url})
+			}
+			const url = "https://model.invalid/v1"
+			if err := prepare(url); err != nil {
+				t.Fatal(err)
+			}
+			first, err := os.ReadFile(path)
+			if err != nil || len(first) == 0 {
+				t.Fatal("no prepared config")
+			}
+			if err := prepare(url); err != nil {
+				t.Fatal("lost rename response blocked recovery", err)
+			}
+			again, err := os.ReadFile(path)
+			if err != nil || string(first) != string(again) || box.startCalls != 0 {
+				t.Fatal("changed setup or started process")
+			}
+			if prepare("https://changed.invalid/v1") == nil {
+				t.Fatal("accepted different gateway")
+			}
+			for _, extra := range []string{"[model_providers.extra]\nname='other'", "[features]\nshell_tool=true", "[mcp_servers.extra]\ncommand='other'", "[model_providers.counsel_gateway.http_headers]\nextra='other'"} {
+				if err := os.WriteFile(path, []byte(string(first)+"\n"+extra+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if prepare(url) == nil {
+					t.Fatal("accepted additional configuration")
+				}
 			}
 		})
 	}

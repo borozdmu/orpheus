@@ -357,7 +357,7 @@ func (e *Executor) ensureProvision(ctx context.Context, record *store.SessionRec
 			return err
 		}
 		callCtx, cancel := e.provisionContext(ctx, o)
-		box, callErr := e.Platform.Create(callCtx, record.Configuration.Public.Sandbox.Template, sandboxLeaseTimeout, map[string]string{"orpheus_session_id": e.ID.String(), "orpheus_operation_id": o.ID.String()})
+		box, callErr := e.createSandbox(callCtx, record, o.ID)
 		cancel()
 		status := "confirmed"
 		if callErr != nil {
@@ -499,4 +499,21 @@ func adoptLegacyCreate(ctx context.Context, tx pgx.Tx, record *store.SessionReco
 		return false, err
 	}
 	return true, store.SaveOperation(ctx, tx, o)
+}
+
+func (e *Executor) createSandbox(ctx context.Context, r *store.SessionRecord, op uuid.UUID) (harness.Sandbox, error) {
+	labels := map[string]string{"orpheus_session_id": e.ID.String(), "orpheus_operation_id": op.String()}
+	template := r.Configuration.Public.Sandbox.Template
+	if e.replyMode == "" {
+		return e.Platform.Create(ctx, template, sandboxLeaseTimeout, labels)
+	}
+	platform, ok := e.Platform.(interface {
+		CreateReply(context.Context, string, time.Duration, map[string]string, []string) (harness.Sandbox, error)
+	})
+	p := e.Store.Profiles.MattermostReply
+	hosts := p.Targets(r.Configuration.Credentials.BaseURL, e.replyMode)
+	if !ok || !p.Valid() || p.Template != template || len(hosts) == 0 {
+		return nil, harness.ErrRejected
+	}
+	return platform.CreateReply(ctx, template, sandboxLeaseTimeout, labels, hosts)
 }

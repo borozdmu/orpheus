@@ -36,7 +36,7 @@ type replyTx struct {
 	pgx.Tx                      `json:"-"`
 	Session                     db.Session
 	Row                         db.RunServiceCredential
-	Start                       db.Operation
+	Creation, Start             db.Operation
 	History                     []db.HistoryRow
 	Run                         db.Run
 	Prior                       db.GetIdempotencyRow
@@ -67,6 +67,8 @@ func (r replyRow) Scan(dst ...any) error {
 }
 func (tx *replyTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch strings.Fields(sql)[2] {
+	case "CurrentSandboxCreate":
+		return replyRow{tx.Creation}
 	case "GetSession":
 		if args[0] == tx.Run.SessionID {
 			return replyRow{tx.Session}
@@ -269,7 +271,7 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				// is available to the policy, connector, model or delivery sender.
 				isoPub, isoKey, _ := ed25519.GenerateKey(nil)
 				reviewPub, reviewKey, _ := ed25519.GenerateKey(nil)
-				p := &config.ReplyPolicy{Source: task.Delivery.Source, Profile: "fictional", Template: "isolated", Evidence: t.TempDir(), IsolationKey: base64.StdEncoding.EncodeToString(isoPub), ReviewKey: base64.StdEncoding.EncodeToString(reviewPub)}
+				p := &config.ReplyPolicy{TemplateID: "immutable", KordHost: "kord.invalid", Source: task.Delivery.Source, Profile: "fictional", Template: "isolated", Evidence: t.TempDir(), IsolationKey: base64.StdEncoding.EncodeToString(isoPub), ReviewKey: base64.StdEncoding.EncodeToString(reviewPub)}
 				s.Profiles.MattermostReply = p
 				s.Profiles.Profiles = map[string]config.Profile{"fictional": {Harness: "codex", Model: new("fictional-model"), Auth: config.Auth{Mode: "api_key", APIKeyEnv: "MODEL", BaseURL: "https://model.invalid/v1"}}}
 				s.Profiles.Templates = map[string]config.Template{"isolated": {}}
@@ -357,16 +359,19 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				if err != nil || saved.Context.InvocationID != task.InvocationID || publicReply(saved) != public {
 					t.Fatal("encrypted restart", err)
 				}
+				if delay == 0 {
+					testOperator(t, s, tx, record, task, isoKey, true)
+				}
 				record.SandboxID = new("synthetic-box")
 				record.LaunchID = new(uuid.New())
 				record.ProcessID = new(101)
 				record.ThreadID = new("fresh")
-				if s.CheckReplyStart(ctx, record, rid, saved) == nil {
+				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil {
 					t.Fatal("absence of isolation proof")
 				}
 				iso := expectedReply(task, record, rid, *record.SandboxID)
 				sign(reviewKey, iso, "isolation")
-				if s.CheckReplyStart(ctx, record, rid, saved) == nil {
+				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil {
 					t.Fatal("reviewer attesting sandbox")
 				}
 				for _, alter := range []func(*replyEvidence){
@@ -378,16 +383,40 @@ func runCounsel(t *testing.T, delay time.Duration) {
 					bad := iso
 					alter(&bad)
 					sign(isoKey, bad, "isolation")
-					if s.CheckReplyStart(ctx, record, rid, saved) == nil {
+					if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil {
 						t.Fatal("isolation mismatch")
 					}
 				}
 				sign(isoKey, iso, "isolation")
-				if err := s.CheckReplyStart(ctx, record, rid, saved); err != nil {
+				// A restored reply cannot take its author from a different role,
+				// even when the subject ID and the signed assignment still match.
+				mismatched := saved
+				mismatched.Context.Subject.Namespace += "-unrelated"
+				// The initial check precedes sandbox provisioning and must bind
+				// the same author just as the post-provisioning check does.
+				unprovisioned := record
+				unprovisioned.SandboxID = nil
+				if launch, err := s.CheckReplyStart(ctx, unprovisioned, rid, saved); err != nil || launch != nil {
+					t.Fatal("valid provisioning stage rejected", err)
+				}
+				if launch, err := s.CheckReplyStart(ctx, unprovisioned, rid, mismatched); err == nil || launch != nil {
+					t.Fatal("pre-provisioning accepted another namespace")
+				}
+				changedAuthor := *create
+				changedAuthor.AccessContext = &mismatched.Context
+				if _, err := s.Admit(ctx, Admission{Key: a.Key, Create: &changedAuthor}); err == nil {
+					t.Fatal("original key admitted a mismatched author")
+				} else if problem, ok := errors.AsType[*session.APIError](err); !ok || problem.Problem.Code != "invalid_assignment" {
+					t.Fatal("unexpected admission failure", err)
+				}
+				if launch, err := s.CheckReplyStart(ctx, record, rid, mismatched); err == nil || launch != nil {
+					t.Fatal("restored reply started with another author namespace")
+				}
+				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err != nil {
 					t.Fatal("verified launch", err)
 				}
 				current = false
-				if s.CheckReplyStart(ctx, record, rid, saved) == nil {
+				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil {
 					t.Fatal("revoked before launch")
 				}
 				current = true
@@ -423,7 +452,7 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				outputRaw, _ := json.Marshal(projected.Message)
 				tx.History = []db.HistoryRow{{Type: "message.updated", Data: inputRaw}, {Type: "message.updated", Data: outputRaw}}
 				s.CredentialClient.LookupSecret = func(string) string { return "" }
-				if s.CheckReplyStart(ctx, record, rid, saved) == nil {
+				if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil {
 					t.Fatal("launch without key")
 				}
 				restart()
@@ -469,6 +498,52 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				}
 				requireReplayConflict("ordinary replay", s.checkCredentials(ctx, tx, record, Admission{Create: create}, ordinary))
 				requireReplayConflict("second acceptance", s.checkCredentials(ctx, tx, record, a, state))
+				// The same question can reappear after restart through the ordinary
+				// connector with a different author namespace and a valid new grant.
+				// Its invocation must still be consumed even without the early check.
+				again := task
+				again.MattermostReply = nil
+				again.Author.Namespace = mismatched.Context.Subject.Namespace
+				again.Readers = []agentcontract.Principal{again.Author}
+				again.Delivery.Chat, again.Delivery.Thread = r.OriginChat, r.OriginThread
+				again.Audience.ChannelID = r.OriginChat
+				again.Audience.Kind, again.Audience.ChannelType, again.Audience.Complete = "exact", "P", true
+				if again.Seal(connector) != nil || client.VerifyAssignment(cfg, again) != nil {
+					t.Fatal("invalid ordinary assignment")
+				}
+				raw, err := json.Marshal(again)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ordinary.Context = mismatched.Context
+				ordinary.Context.Assignment = new(json.RawMessage(raw))
+				retryCreate := *create
+				retryCreate.Configuration.Sandbox.Services = []string{"kord"}
+				retryCreate.AccessContext = &ordinary.Context
+				retry := Admission{Key: a.Key, Create: &retryCreate}
+				retry.normalize()
+				if err := retry.validate(); err != nil {
+					t.Fatal(err)
+				}
+				changedDigest, err := fingerprint(retry)
+				if err != nil || changedDigest == digest {
+					t.Fatal("changed author not represented in fingerprint", err)
+				}
+				if _, found, err := s.replay(ctx, tx, retry, "create", "sessions", changedDigest); found || err == nil {
+					t.Fatal("receipt exposed to another namespace")
+				} else if problem, ok := errors.AsType[*session.APIError](err); !ok || problem.Problem.Code != "idempotency_conflict" {
+					t.Fatal("unexpected replay failure", err)
+				}
+				retry.Key = uuid.New()
+				if _, found, err := s.replay(ctx, tx, retry, "create", "sessions", changedDigest); found || err != nil {
+					t.Fatal("new key must reach the invocation guard", err)
+				}
+				tx.Locked = 0
+				requireReplayConflict("re-keyed ordinary replay after namespace change", s.checkCredentials(ctx, tx, record, retry, ordinary))
+				if tx.Locked != LockKey("invocation:"+task.InvocationID.String()) || tx.Accepted != 1 || tx.Claims != 0 {
+					t.Fatal("replay changed the original acceptance")
+				}
+				t.Log("restart: mismatched author rejected, re-keyed ordinary retry blocked, original acceptance retained")
 				b, _ := json.Marshal([]any{task.Delivery.Source, agentcontract.CounselWorkflow, sid.String(), rid.String(), mid.String(), 0})
 				h := sha256.Sum256(b)
 				part := hex.EncodeToString(h[:])
@@ -500,6 +575,9 @@ func runCounsel(t *testing.T, delay time.Duration) {
 					}
 				}
 				deny("missing independent approval", part)
+				if delay == 0 {
+					testOperator(t, s, tx, record, task, reviewKey, false)
+				}
 				review := iso
 				review.Final = mid
 				review.Text = answer
@@ -531,6 +609,22 @@ func runCounsel(t *testing.T, delay time.Duration) {
 				sentText = strings.Repeat("a", 64)
 				deny("changed submitted bytes", part)
 				sentText = hex.EncodeToString(outputHash[:])
+				// A previously accepted request and an authentic review must
+				// still match both the saved author and the locked session.
+				priorAccess := tx.Row.AccessContext
+				wrongAuthor, err := json.Marshal(mismatched.Context)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx.Row.AccessContext = wrongAuthor
+				deny("different author namespace at release", part)
+				tx.Row.AccessContext = priorAccess
+				// Keep the original in tx.Session for preflight, then simulate
+				// a different role being read under the session lock.
+				priorRole := record.Namespace
+				record.Namespace = new("mattermost/unrelated-role")
+				deny("different session role after verification", part)
+				record.Namespace = priorRole
 				current = false
 				deny("revoked before release", part)
 				current = true
@@ -561,7 +655,7 @@ func runCounsel(t *testing.T, delay time.Duration) {
 					deny("expired or withdrawn permission", part)
 					current = true
 					if delay > 20*time.Minute {
-						if client.VerifyAssignment(cfg, task) == nil || client.Confirm(ctx, cfg, "kord", *access) == nil || s.CheckReplyStart(ctx, record, rid, saved) == nil {
+						if _, err := s.CheckReplyStart(ctx, record, rid, saved); err == nil || client.VerifyAssignment(cfg, task) == nil || client.Confirm(ctx, cfg, "kord", *access) == nil {
 							t.Fatal("stale accepted for new work")
 						}
 						if _, err := s.issueCredentials(ctx, a); err == nil {

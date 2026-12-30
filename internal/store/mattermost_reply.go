@@ -77,27 +77,33 @@ func unusedInvocation(ctx context.Context, q db.DBTX, id uuid.UUID) error {
 
 // Recheck the accepted route before starting the harness, including after a
 // worker restart. A public run has no grant to drive the ordinary lease check.
-func (s *Store) CheckReplyStart(ctx context.Context, record SessionRecord, runID uuid.UUID, state servicecredentials.State) error {
+func (s *Store) CheckReplyStart(ctx context.Context, record SessionRecord, runID uuid.UUID, state servicecredentials.State) (*ReplyLaunch, error) {
 	if state.Context.Assignment == nil {
-		return nil
+		return nil, nil
 	}
 	task, err := agentcontract.Decode(*state.Context.Assignment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if task.MattermostReply == nil {
-		return nil
+		return nil, nil
 	}
 	if err := s.checkReply(&task, state, record); err != nil {
-		return err
+		return nil, err
 	}
 	if record.SandboxID == nil {
-		return nil
+		return nil, nil
 	} // Provisioning only, no credential publication.
-	if _, err := s.replyIsolation(record, runID, task); err != nil {
-		return err
+	launch, err := s.replyIsolation(record, runID, task)
+	if err != nil {
+		return nil, err
 	}
-	return s.confirmReply(ctx, state.Context)
+	// The witness can arrive after the independently attested window.
+	// Keep the original bound for subsequent lease checks and publication.
+	if s.confirmReply(ctx, state.Context) != nil || time.Now().Unix() >= launch.Isolation.Until {
+		return nil, replyDenied()
+	}
+	return launch, nil
 }
 
 func (s *Store) checkReply(task *agentcontract.Assignment, state servicecredentials.State, record SessionRecord) error {
@@ -117,7 +123,7 @@ func (s *Store) checkReply(task *agentcontract.Assignment, state servicecredenti
 		if len(services) != 0 || !publicReply(state) {
 			return replyDenied()
 		}
-	} else if len(services) != 1 || services[0].Code != "kord" || len(state.Entries) != 1 ||
+	} else if state.Context.Validate() != nil || len(services) != 1 || services[0].Code != "kord" || len(state.Entries) != 1 ||
 		state.Entries["kord"].Config.Protocol != agentcontract.Version || state.Entries["kord"].Grant.ContinuousRun {
 		return replyDenied()
 	}
@@ -125,6 +131,12 @@ func (s *Store) checkReply(task *agentcontract.Assignment, state servicecredenti
 		return replyDenied()
 	}
 	return nil
+}
+
+func replyPart(task agentcontract.Assignment, sid, rid, mid uuid.UUID) string {
+	raw, _ := json.Marshal([]any{task.Delivery.Source, agentcontract.CounselWorkflow, sid.String(), rid.String(), mid.String(), 0})
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:])
 }
 
 func (s *Store) checkReplyDelivery(ctx context.Context, q db.DBTX, record *SessionRecord, run RunRecord, task agentcontract.Assignment, u DeliveryUpdate) error {
@@ -135,9 +147,7 @@ func (s *Store) checkReplyDelivery(ctx context.Context, q db.DBTX, record *Sessi
 	}
 	// This is the connector's original pending_post_id. Do not let a caller
 	// select a second operation by varying the part number, route or final ID.
-	raw, _ := json.Marshal([]any{task.Delivery.Source, agentcontract.CounselWorkflow, record.ID.String(), run.ID.String(), run.FinalMessageID.String(), 0})
-	h := sha256.Sum256(raw)
-	if u.PartID != hex.EncodeToString(h[:]) {
+	if u.PartID != replyPart(task, record.ID, run.ID, *run.FinalMessageID) {
 		return replyDenied()
 	}
 	if u.Action != "claim" {

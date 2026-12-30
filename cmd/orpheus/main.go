@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -119,7 +120,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return serveShared(ctx, args[1])
 	}
-	if args[0] != "serve" && args[0] != "worker" && args[0] != "migrate" {
+	operator := args[0] == "attest-counsel-isolation" || args[0] == "approve-counsel-answer"
+	if operator && len(args) != 1 {
+		return errors.New("unexpected approval arguments")
+	}
+	if !operator && args[0] != "serve" && args[0] != "worker" && args[0] != "migrate" {
 		return errors.New("unknown command")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -179,12 +184,29 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return errors.New("invalid database configuration")
 	}
+	if operator {
+		poolConfig.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return errors.New("invalid database configuration")
 	}
 	defer pool.Close()
 	storage := &store.Store{Pool: pool, Settings: settings, Profiles: profiles, Cipher: cipher}
+	if operator {
+		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		var observer store.ReplyObserver
+		socket := os.Getenv("ORPHEUS_MM_REVIEW_SIGNER_SOCKET")
+		if args[0] == "attest-counsel-isolation" {
+			socket = os.Getenv("ORPHEUS_MM_ISOLATION_SIGNER_SOCKET")
+			observer, err = agentbox.New()
+		}
+		if err != nil || !filepath.IsAbs(socket) || storage.ApproveCounsel(ctx, os.Stdin, observer, sourceSigner(ctx, socket)) != nil {
+			return errors.New("reply decision unavailable")
+		}
+		return nil
+	}
 	if args[0] == "worker" {
 		configureWorkerSchedule(storage)
 		platform, err := agentbox.New()

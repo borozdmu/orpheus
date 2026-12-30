@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,21 @@ func (d *Driver) PrepareLaunch(ctx context.Context, source session.Credentials) 
 	if !gatewayTemplateAllowed(config) {
 		return harness.Failure("environment_unavailable", "Codex gateway template has conflicting provider or MCP credential settings.")
 	}
+	gateway := map[string]any{
+		"name": "Counsel gateway", "base_url": source.BaseURL,
+		"env_key": "COUNSEL_GATEWAY_KEY", "wire_api": "responses",
+		"requires_openai_auth": false, "supports_websockets": false,
+		"request_max_retries": int64(0), "stream_max_retries": int64(0),
+	}
+	if d.replyMode != "" && config["model_provider"] == "counsel_gateway" {
+		// A previous attempt may have completed the rename before shutdown.
+		// Accept only our exact gateway, then check the original template.
+		if !reflect.DeepEqual(config["model_providers"], map[string]any{"counsel_gateway": gateway}) {
+			return harness.ErrRejected
+		}
+		delete(config, "model_provider")
+		delete(config, "model_providers")
+	}
 	if d.replyMode != "" && len(config) > 0 {
 		// Do not inherit profiles, skills, hooks or extra providers.
 		// Only the personal transport may have a pinned Kord MCP server.
@@ -67,12 +83,7 @@ func (d *Driver) PrepareLaunch(ctx context.Context, source session.Credentials) 
 	config["model_providers"] = providers
 	// This reserved provider is owned entirely by Orpheus; retain all other
 	// provider, MCP and template settings. Replace stale gateway auth options.
-	providers["counsel_gateway"] = map[string]any{
-		"name": "Counsel gateway", "base_url": source.BaseURL,
-		"env_key": "COUNSEL_GATEWAY_KEY", "wire_api": "responses",
-		"requires_openai_auth": false, "supports_websockets": false,
-		"request_max_retries": 0, "stream_max_retries": 0,
-	}
+	providers["counsel_gateway"] = gateway
 	raw, err := toml.Marshal(config)
 	if err != nil {
 		return harness.Failure("environment_unavailable", "Codex configuration cannot be encoded.")
@@ -91,7 +102,7 @@ func (d *Driver) PrepareLaunch(ctx context.Context, source session.Credentials) 
 		return err
 	}
 	// Both paths share a directory: readers see either complete old or new TOML.
-	if _, err := d.rpc.sandbox.Run(ctx, "set -eu; chmod 600 -- "+harness.Quote(temporary)+"; mv -f -- "+harness.Quote(temporary)+" "+harness.Quote(path)); err != nil {
+	if _, err := d.rpc.sandbox.Run(ctx, "set -eu; chmod -- 600 "+harness.Quote(temporary)+"; mv -f -- "+harness.Quote(temporary)+" "+harness.Quote(path)); err != nil {
 		return err
 	}
 	d.preparedGateway = source.BaseURL

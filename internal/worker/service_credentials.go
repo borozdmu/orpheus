@@ -38,8 +38,9 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 			}
 		}
 	}
+	var launch *store.ReplyLaunch
 	if e.replyMode != "" && run.CancelRequestedAt == nil && run.ExecutionStartedAt == nil {
-		if err := e.Store.CheckReplyStart(ctx, record, run.ID, state); err != nil {
+		if launch, err = e.Store.CheckReplyStart(ctx, record, run.ID, state); err != nil {
 			return true, err
 		}
 	}
@@ -117,7 +118,7 @@ func (e *Executor) serviceCredentials(ctx context.Context, record store.SessionR
 	if e.credentialsRunID != run.ID {
 		e.credentialsPublished = make(map[string]time.Time, len(state.Entries))
 		for code, entry := range state.Entries {
-			if err := e.installCredentialFile(ctx, run.ID, state.Context.InvocationID, entry); err != nil {
+			if err := e.installRunCredential(ctx, run, launch, state.Context.InvocationID, entry); err != nil {
 				return false, err
 			}
 			e.credentialsPublished[code] = entry.Grant.RunExpiresAt
@@ -150,8 +151,50 @@ type credentialMetadata struct {
 	RunExpiresAt   time.Time `json:"run_expires_at"`
 }
 
+// A slow audience/lease check must not extend the window for installing
+// personal access. Recovery uses the deadline saved at the original start.
+func (e *Executor) installRunCredential(ctx context.Context, run store.RunRecord, launch *store.ReplyLaunch, invocation uuid.UUID, entry servicecredentials.Entry) error {
+	if e.replyMode != "" {
+		if e.replyMode != "author_dm" {
+			return harness.ErrRejected
+		}
+		deadline := run.DeadlineAt
+		if run.ExecutionStartedAt == nil {
+			if launch == nil || launch.Sandbox == "" || launch.Sandbox != e.sandbox.ID() {
+				return harness.ErrRejected
+			}
+			deadline = new(time.Unix(launch.Isolation.Until, 0))
+		}
+		if deadline == nil {
+			return harness.ErrRejected
+		}
+		until := *deadline
+		for _, bound := range []time.Time{entry.Grant.ExpiresAt, entry.Grant.RunExpiresAt} {
+			if bound.Before(until) {
+				until = bound
+			}
+		}
+		if !time.Now().Before(until) {
+			return context.DeadlineExceeded
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, until)
+		defer cancel()
+	}
+	return e.installCredentialFile(ctx, run.ID, invocation, entry)
+}
+
 func (e *Executor) installCredentialFile(ctx context.Context, runID, invocationID uuid.UUID, entry servicecredentials.Entry) error {
 	return e.publishCredential(ctx, runID, invocationID, entry, false)
+}
+
+// A timer callback can lag the actual deadline. Check the clock before
+// sending a token or committing staged files, even if Err still returns nil.
+func credentialWindow(ctx context.Context) error {
+	if until, ok := ctx.Deadline(); ok && !time.Now().Before(until) {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
 }
 
 func (e *Executor) publishCredential(ctx context.Context, runID, invocationID uuid.UUID, entry servicecredentials.Entry, metadataOnly bool) error {
@@ -182,12 +225,18 @@ func (e *Executor) publishCredential(ctx context.Context, runID, invocationID uu
 		_, _ = e.sandbox.Run(cleanup, "rm -f -- "+harness.Quote(path.Join(temporary, "run.token"))+" "+harness.Quote(path.Join(temporary, "run.json"))+"; rmdir -- "+harness.Quote(temporary))
 	}()
 	tokenFile, metadataFile := path.Join(temporary, "run.token"), path.Join(temporary, "run.json")
+	if err := credentialWindow(ctx); err != nil {
+		return err
+	}
 	if !metadataOnly {
 		if err := e.sandbox.Write(ctx, tokenFile, []byte(entry.Grant.AccessToken)); err != nil {
 			return err
 		}
 	}
 	if err := e.sandbox.Write(ctx, metadataFile, metadata); err != nil {
+		return err
+	}
+	if err := credentialWindow(ctx); err != nil {
 		return err
 	}
 	// Publish the new metadata last. A partial replacement must not leave the
