@@ -191,15 +191,16 @@ func (s *Store) deliveryTransition(ctx context.Context, sid, rid uuid.UUID, u De
 			}
 			// A definitive denial supersedes a failed preflight without a
 			// synthetic claim. Only the current sender may settle "sending".
-			if u.Action == "audience_revoked" && d.Status == "failed" {
+			switch {
+			case u.Action == "audience_revoked" && d.Status == "failed":
 				if d.Reason == "audience_revoked" || d.Reason == "send_rejected" {
 					return nil
 				}
-			} else if preflight || u.Action == "claim" {
+			case preflight || u.Action == "claim":
 				if d.Status != "failed" || d.Reason == "send_rejected" || d.Reason == "audience_revoked" || u.AttemptID == o.ID || preflight {
 					return nil
 				}
-			} else {
+			default:
 				if u.AttemptID != o.ID {
 					return bad
 				}
