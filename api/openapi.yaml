@@ -1012,10 +1012,10 @@ components:
                 part: {type: integer, minimum: 0}
                 parts: {type: integer, minimum: 1}
                 status: {type: string, enum: [sending, uncertain, confirmed, failed]}
-                reason: {type: string, enum: [send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check]}
+                reason: {type: string, enum: [send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check, audience_revoked, send_not_started]}
                 reply_id: {type: string, pattern: '^[a-z0-9]{26}$'}
         DeliveryUpdate:
-            description: Claim one part or reconcile an existing claim. Never include a message body or a remote error.
+            description: Claim one part or reconcile an existing claim. An authenticated Counsel or Finance audience_revoked permanently withholds this output. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
             type: object
             additionalProperties: false
             required: [part_id, part, parts, action]
@@ -1028,7 +1028,7 @@ components:
                 part_id: {type: string, pattern: '^[0-9a-f]{64}$'}
                 part: {type: integer, minimum: 0}
                 parts: {type: integer, minimum: 1}
-                action: {type: string, enum: [claim, send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check]}
+                action: {type: string, enum: [claim, send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check, audience_revoked, send_not_started]}
                 reply_id: {type: string, pattern: '^[a-z0-9]{26}$'}
         DeliveryDecision:
             type: object
