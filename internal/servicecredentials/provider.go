@@ -241,7 +241,7 @@ func (c Client) request(ctx context.Context, cfg Config, body any) ([]byte, erro
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
-	case http.StatusForbidden, http.StatusUnauthorized:
+	case http.StatusForbidden:
 		return nil, session.Problem(403, "service_access_denied", "Provider denied access.")
 	case http.StatusConflict:
 		return nil, session.Problem(409, "service_credentials_conflict", "Invocation context conflicts with the existing grant.")
