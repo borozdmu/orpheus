@@ -98,9 +98,9 @@ func (s *Store) verifyDelivery(ctx context.Context, tx pgx.Tx, record *SessionRe
 		!s.CredentialClient.VerifyAssignmentEnvelope(*cfg, a, agentcontract.DeliveryPath(record.ID, rid), u.AttemptID, u.Digest, u.Signature) {
 		return denied
 	}
-	// Only signed continuous Counsel and Finance routes can settle an audience check.
-	// Reviewed single replies and other agents retain their existing contract.
-	protected := (a.Agent == "counsel" || a.Agent == "finance") && a.ContinuousRun && a.MattermostReply == nil
+	// The signed assignment already binds this run to a Mattermost route.
+	// Reviewed replies and ordinary delivery journals retain their contract.
+	protected := a.ContinuousRun && a.MattermostReply == nil && a.CorporateMessenger()
 	if (u.Action == "audience_revoked" || u.Action == "send_not_started") && !protected {
 		return denied
 	}

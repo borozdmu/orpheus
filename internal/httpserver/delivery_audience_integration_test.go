@@ -19,14 +19,13 @@ import (
 )
 
 func TestProtectedDeliveryJournal(t *testing.T) {
-	for _, agent := range []string{"counsel", "finance"} {
+	for _, agent := range []string{"counsel", "finance", "mark", "devkord", "cxassist"} {
 		for _, scenario := range []string{"revoked_before_claim", "revoked_after_claim", "revoked_after_preflight", "revoked_after_failure", "send_not_started"} {
 			t.Run(agent+"/"+scenario, func(t *testing.T) {
 				testProtectedDelivery(t, agent, scenario)
 			})
 		}
 	}
-	t.Run("other_agent", func(t *testing.T) { testProtectedDelivery(t, "mark", "other_agent") })
 	t.Run("ordinary_journal", func(t *testing.T) { testProtectedDelivery(t, "counsel", "ordinary_journal") })
 }
 
@@ -135,7 +134,7 @@ func testProtectedDelivery(t *testing.T, agent, scenario string) {
 
 	first := uuid.New()
 	current := session.DeliveryAttempt{AttemptID: first, PartID: parts[0], Part: 0, Parts: 2, Status: "sending", Reason: "send_unconfirmed"}
-	if scenario == "other_agent" || scenario == "ordinary_journal" {
+	if scenario == "ordinary_journal" {
 		if d := post("claim", 0, first, 200); !d.Send || d.Attempt != current {
 			t.Fatalf("unprotected claim: %+v", d)
 		}

@@ -1542,7 +1542,7 @@ type DeliveryDecision struct {
 	Send bool `json:"send"`
 }
 
-// DeliveryUpdate Claim one part or reconcile an existing claim. An authenticated Counsel or Finance audience_revoked permanently withholds this output. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
+// DeliveryUpdate Claim one part or reconcile an existing claim. An authenticated audience_revoked for a continuous corporate Mattermost run permanently withholds this output. Reviewed single replies and ordinary delivery journals do not accept this action. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
 type DeliveryUpdate struct {
 	Action  DeliveryUpdateAction `json:"action"`
 	Part    int                  `json:"part"`

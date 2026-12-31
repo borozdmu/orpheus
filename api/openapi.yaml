@@ -1015,7 +1015,7 @@ components:
                 reason: {type: string, enum: [send_unconfirmed, receipt_verified, send_rejected, send_rate_limited, output_binding_invalid, receipt_conflict, attachment_missing, pre_send_check, audience_revoked, send_not_started]}
                 reply_id: {type: string, pattern: '^[a-z0-9]{26}$'}
         DeliveryUpdate:
-            description: Claim one part or reconcile an existing claim. An authenticated Counsel or Finance audience_revoked permanently withholds this output. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
+            description: Claim one part or reconcile an existing claim. An authenticated audience_revoked for a continuous corporate Mattermost run permanently withholds this output. Reviewed single replies and ordinary delivery journals do not accept this action. Only the current owner may record send_not_started before any outbound write. Never include a message body or a remote error.
             type: object
             additionalProperties: false
             required: [part_id, part, parts, action]
