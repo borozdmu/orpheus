@@ -190,7 +190,7 @@ a fresh claim. An independent part has its own identity. The session operation
 journal records technical IDs, part positions and fixed status codes. Never
 submit post text, file contents, credentials or remote error details.
 
-For continuous Counsel and Finance runs, record a confirmed loss of audience
+For signed continuous corporate Mattermost runs, record a confirmed loss of audience
 access as `audience_revoked`. It closes the rest of that answer, including
 unsent parts, across restarts. A new question has its own delivery history.
 If a temporary check fails after a claim but before any outgoing write,
